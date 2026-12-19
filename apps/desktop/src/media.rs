@@ -1,4 +1,5 @@
 //! Local speech workspace. Audio never crosses into the WebView.
+mod destination;
 mod gate;
 mod providers;
 pub use gate::Gate;
@@ -69,6 +70,7 @@ struct Review {
     expires: Instant,
 }
 struct Segment {
+    origin: destination::Origin,
     wait: Option<standby::Wait>,
     span: Option<Scope>,
     prior: Option<PriorSample>,
@@ -94,6 +96,7 @@ struct Segment {
 
 #[derive(Default)]
 pub struct Media {
+    destination: destination::Destination,
     book: Book,
     preview: Option<Review>,
     probe: Option<providers::Probe>,
@@ -147,7 +150,7 @@ impl Media {
         let rows:Vec<Value>=self.slots.iter().enumerate().map(|(i,s)|{
             let output=self.book.preview(s.ticket);
             let risk=output.map(|out|text::risks(&s.original,out)).unwrap_or_default();
-            json!({"job":s.job,"order":i+1,"text":output,"original":s.original,"service":s.service.name,"serviceId":s.service.id,"attempt":s.attempt,
+            json!({"job":s.job,"from":s.origin.tag(),"intended":s.origin.caption(),"moved":s.origin.number()!=self.destination_number(),"order":i+1,"text":output,"original":s.original,"service":s.service.name,"serviceId":s.service.id,"attempt":s.attempt,
                 "span":s.span.as_ref().map(Scope::summary),"group":s.group,"retaking":s.retaking,"undo":s.undo,"kind":s.service.kind,"time":s.timing.snapshot(),
                 "risk":risk,"error":s.failure,"adopted":s.adopted,"capturing":self.capture.as_ref()==Some(&s.job),
                 "deferred":s.deferred(),"retry":!s.token.stopped()&&s.failure.is_some() && s.sample.is_some() && s.started.elapsed()<KEEP})
@@ -156,7 +159,7 @@ impl Media {
             .battery
             .filter(|(_, time)| time.elapsed() < Duration::from_secs(120))
             .map(|(v, t)| (v, t.elapsed().as_secs()));
-        json!({"type":"voice","probe":self.probe.as_ref().map(providers::Probe::status),"group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
+        json!({"type":"voice","destination":self.destination.summary(),"probe":self.probe.as_ref().map(providers::Probe::status),"group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
             "label":self.label,"level":self.level,"rows":rows,"battery":battery.map(|t|t.0),"batteryAge":battery.map(|t|t.1)})
     }
     pub fn deadline(&self) -> Option<Instant> {
@@ -177,10 +180,12 @@ impl Media {
                 }
             })
             .chain(self.preview.as_ref().map(|v| v.expires))
+            .chain(self.destination.deadline())
             .chain(self.battery.map(|(_, t)| t + Duration::from_secs(120)))
             .min()
     }
     pub fn expire(&mut self, session: &Session) {
+        self.expire_destination(session);
         if self
             .preview
             .as_ref()
@@ -265,6 +270,7 @@ impl Media {
         }
     }
     pub fn stop(&mut self, session: &Session, clear: bool) {
+        self.leave_destination(session);
         self.stop_probe(None);
         self.preview = None;
         self.close_group();
@@ -285,6 +291,7 @@ impl Media {
         }
         for slot in &mut self.slots {
             slot.token.stop();
+            slot.origin.redact();
             slot.wait = None;
             slot.sample = None;
             slot.prior = None;
@@ -320,7 +327,7 @@ impl Media {
         if token.stopped() {
             return Err("处理已取消");
         }
-        let dest = Self::identify(session);
+        let dest = Self::identify(session, self.destination_number());
         if !original.is_empty() {
             self.close_group();
         }
@@ -331,6 +338,7 @@ impl Media {
         };
         let ticket = self.book.begin(dest, mode).ok_or("请先处理已有草稿")?;
         self.slots.push(Segment {
+            origin: self.destination.origin(),
             wait: None,
             prior: None,
             span: None,
@@ -609,6 +617,12 @@ impl Media {
     ) -> Result<Option<Value>> {
         let cmd = r["type"].as_str().unwrap_or("");
         self.expire(session);
+        if cmd.starts_with("destination_") {
+            return self.destination_request(session, r).map(Some);
+        }
+        if cmd == "voice_leave" {
+            self.leave_destination(session);
+        }
         if matches!(
             cmd,
             "draft"
@@ -638,11 +652,36 @@ impl Media {
             cmd,
             "lock" | "private" | "emergency" | "save" | "rollback" | "import_apply"
         ) {
+            let privacy_change = cmd == "save"
+                && r["preferences"]["private_apps"] != json!(session.preferences.private_apps);
+            if privacy_change && r["clear_session"] != true {
+                return Err("调整私密清单前需要确认清除本次草稿、片段和历史");
+            }
             self.stop(session, session.no_retention() || cmd == "private");
             if cmd == "save" {
-                let saved = session.handle(r)?;
-                if session.no_retention() {
+                let previous = session.preferences.private_apps.clone();
+                let saved = match session.handle(r) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        if privacy_change
+                            && !session
+                                .store
+                                .settings()
+                                .is_ok_and(|(_, p)| p.private_apps == previous)
+                        {
+                            self.stop(session, true);
+                            session.clear_draft();
+                            return Err(
+                                "私密设置状态未能确认，已清除本次临时内容。请重新打开轻遥核对。",
+                            );
+                        }
+                        return Err(e);
+                    }
+                };
+                if privacy_change || session.no_retention() {
                     self.stop(session, true);
+                    session.clear_draft();
+                    return Ok(Some(session.snapshot()?));
                 }
                 return Ok(Some(saved));
             }
@@ -717,6 +756,20 @@ impl Media {
                 | "service_probe"
         ) {
             Self::require_front(session)?;
+        }
+        if matches!(cmd, "voice_start" | "voice_retake")
+            && r["destination"]
+                .as_str()
+                .and_then(|n| n.parse::<u64>().ok())
+                != Some(self.destination_number())
+        {
+            return Err("本次去向已变化，请重新准备");
+        }
+        if matches!(
+            cmd,
+            "voice_start" | "voice_retake" | "voice_retry" | "rewrite_preview" | "rewrite"
+        ) {
+            self.check_pin(session)?;
         }
         if cmd == "inputs" {
             return session.call(json!({"type":"inputs"})).map(Some);
@@ -827,6 +880,9 @@ impl Media {
                     return Err("本段已添加过");
                 }
                 let text = self.book.preview(s.ticket).ok_or("文字未完成")?;
+                if !self.destination.permits_move(s, r, text, session.edit) {
+                    return Err("这一段属于先前的去向，请逐段重新确认");
+                }
                 if r["before"].as_str() != Some(session.scratch.as_str()) {
                     return Err("草稿已经变化，请重新核对");
                 }
@@ -1366,7 +1422,7 @@ mod sequence_tests {
             let mut next = s.preferences.clone();
             next.private_apps = vec!["MoteShift".into()];
             next.history_minutes = 1;
-            let update = json!({"type":"save","preferences":next,"revision":s.revision});
+            let update = json!({"type":"save","preferences":next,"revision":s.revision,"clear_session":true});
             m.handle(s, &update, |_| {})?;
             assert!(s.private_context() && s.scratch.is_empty() && m.slots.is_empty());
             assert!(s.handle(&json!({"type":"history"})).is_err());

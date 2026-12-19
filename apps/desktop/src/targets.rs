@@ -1,6 +1,24 @@
-//! The receiving host owns all native references. Only a new random ticket
-//! and the recipient's short alias may be offered on the authenticated link.
-use super::*;
+//! In-memory, foreground-only references to exact local windows.
+//! The network adapter sees only aliases and per-offer tickets.
+use crate::session::Session;
+use moteshift::{
+    link::Switch,
+    storage::{Result, local_ref},
+};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+const CHANGED: &str = "窗口、草稿或有效期已变化，请重新核对";
+
+fn token() -> Result<String> {
+    Ok(format!("{:016x}{:016x}", local_ref()?, local_ref()?))
+}
+fn foreground(s: &Session) -> bool {
+    !s.testing
+        && !s.private_context()
+        && s.call(json!({"type":"foreground"}))
+            .is_ok_and(|v| v["active"] == true)
+}
 use moteshift::link::WindowChoice;
 use moteshift_core::input::WindowPermit;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,8 +32,9 @@ fn eligible(record: &Value, private: &[String]) -> bool {
         &&!title.chars().any(|c|c.is_control()||matches!(c,'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
 }
 
-fn check(s: &Session, target: &Value, activation: Option<(&Switch, Instant)>) -> bool {
-    if !active(s) || !eligible(target, &s.preferences.private_apps) {
+type Permit = Box<dyn FnOnce() -> bool>;
+fn check(s: &Session, target: &Value, activation: Option<Permit>) -> bool {
+    if !foreground(s) || !eligible(target, &s.preferences.private_apps) {
         return false;
     }
     let blocked: Vec<&str> = s
@@ -26,11 +45,8 @@ fn check(s: &Session, target: &Value, activation: Option<(&Switch, Instant)>) ->
         .collect();
     let request = json!({"type":if activation.is_some(){"peerFocus"}else{"peerPin"},
         "title":target["title"],"id":target["id"],"bundle":target["bundle"],"app":target["app"],"private":blocked});
-    if let Some((gate, until)) = activation {
-        let control = gate.clone();
-        let result = moteshift_platform::guarded(&request.to_string(), move || {
-            control.check().is_ok() && Instant::now() < until
-        });
+    if let Some(permit) = activation {
+        let result = moteshift_platform::guarded(&request.to_string(), permit);
         return result
             .is_ok_and(|raw| serde_json::from_str::<Value>(&raw).is_ok_and(|v| v["ok"] == true));
     }
@@ -63,7 +79,7 @@ pub(super) struct Inventory {
 }
 impl Inventory {
     pub(super) fn query(s: &Session) -> Result<Self> {
-        if !active(s) {
+        if !foreground(s) {
             return Err(CHANGED);
         }
         let blocked: Vec<&str> = s
@@ -168,6 +184,68 @@ impl Inventory {
     }
 }
 
+/// Name and title stay on this machine. Binding authorizes neither copying
+/// nor switching; each handoff is reviewed independently.
+pub struct Local {
+    _handles: HostHandles,
+    row: Value,
+    until: Instant,
+}
+impl Inventory {
+    pub fn bind(self, s: &Session, r: &Value) -> Result<Local> {
+        if !self.matches(&r["list"]) || self.until <= Instant::now() {
+            return Err(CHANGED);
+        }
+        let row = self
+            .candidates
+            .get(r["id"].as_str().ok_or(CHANGED)?)
+            .ok_or(CHANGED)?;
+        if r["app"] != row["app"] || r["title"] != row["title"] || !check(s, row, None) {
+            return Err(CHANGED);
+        }
+        Ok(Local {
+            _handles: self.handles,
+            row: row.clone(),
+            until: Instant::now() + WINDOW_TTL,
+        })
+    }
+}
+impl Local {
+    pub fn summary(&self) -> Value {
+        json!({"app":self.row["app"],"title":self.row["title"],
+            "remaining":self.until.saturating_duration_since(Instant::now()).as_secs()})
+    }
+    pub fn label(&self) -> String {
+        format!(
+            "{} · {}",
+            self.row["app"].as_str().unwrap_or("本机窗口"),
+            self.row["title"].as_str().unwrap_or("未命名")
+        )
+    }
+    pub fn expires(&self) -> Instant {
+        self.until
+    }
+    pub fn valid(&self, s: &Session) -> bool {
+        self.until > Instant::now() && check(s, &self.row, None) && self.until > Instant::now()
+    }
+    pub fn raise(&self, s: &Session, permit: impl FnOnce() -> bool + 'static) -> bool {
+        let until = self.until;
+        check(
+            s,
+            &self.row,
+            Some(Box::new(move || until > Instant::now() && permit())),
+        )
+    }
+    #[cfg(test)]
+    pub fn example(name: &str) -> Self {
+        Self {
+            _handles: HostHandles(false),
+            row: json!({"app":name,"title":"synthetic"}),
+            until: Instant::now() + WINDOW_TTL,
+        }
+    }
+}
+
 pub(super) struct WindowSet {
     _handles: HostHandles,
     pub(super) public: Vec<WindowChoice>,
@@ -203,7 +281,19 @@ impl WindowSet {
         let Some(until) = self.deadline() else {
             return false;
         };
-        self.dispatch(gate, |target| check(s, target, Some((gate, until))))
+        if s.preferences.boundary < moteshift::config::Boundary::Lan {
+            return false;
+        }
+        let control = gate.clone();
+        self.dispatch(gate, |target| {
+            check(
+                s,
+                target,
+                Some(Box::new(move || {
+                    control.check().is_ok() && Instant::now() < until
+                })),
+            )
+        })
     }
 }
 

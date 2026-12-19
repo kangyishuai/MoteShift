@@ -75,6 +75,8 @@ async function checkLocalView(){
     await denied('peer_focus',{confirmed:true,revision:state.revision});
     await denied('peer_prepare',{revision:state.revision});
     await denied('inputs');
+    await denied('destination_list',{confirmed:true,revision:state.revision});
+    await denied('destination_return',{confirmed:true,revision:state.revision});
     await denied('standby_open',{seconds:900,confirmed:true,revision:state.revision});
     await denied('desktop_quit',{confirmed:true,revision:state.revision});
     await denied('compact_open',{confirmed:true,revision:state.revision});

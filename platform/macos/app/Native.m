@@ -240,10 +240,12 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
         }];
         return ok();
     }
-    if([cmd isEqual:@"copy"]){
+    if([cmd isEqual:@"copy"]||[cmd isEqual:@"targetCopy"]){
         NSString *body=r[@"text"];
         if(![body isKindOfClass:NSString.class]||!body.length||body.length>65536)return fail(@"没有可复制的内容");
         NSPasteboard *pb=NSPasteboard.generalPasteboard;
+        if([cmd isEqual:@"targetCopy"]&&(!NSApp.active||!NSApp.keyWindow||
+            NSApp.keyWindow!=NSApp.mainWindow||!check||!check()))return fail(@"复制许可已过期");
         [pb clearContents];
         return [pb setString:body forType:NSPasteboardTypeString]?ok():fail(@"剪贴板不可用");
     }

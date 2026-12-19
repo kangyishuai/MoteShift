@@ -85,6 +85,9 @@ impl Media {
                     .min(session.preferences.boundary)
                     .min(s.service.boundary),
             )?;
+            if r["type"] == "voice_retake" && s.origin.number() != self.destination_number() {
+                return Err("原去向已变化。请另起一段，或核对后手动修订。");
+            }
             if r["type"] != "voice_retry" && current != &s.service {
                 return Err("重说时不能更换识别服务");
             }
