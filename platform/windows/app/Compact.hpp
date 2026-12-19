@@ -26,6 +26,7 @@ struct State {
     std::wstring token;
     Emitter emit{};
     LONG width=0;
+    bool interrupted=false;
 };
 static State panel{};
 static void fontsOff(){
@@ -41,6 +42,7 @@ static LRESULT CALLBACK controls(HWND parent,UINT msg,WPARAM w,LPARAM l,UINT_PTR
         if(panel.owner==parent){fontsOff();panel=State{};}
     }
     if(panel.owner!=parent)return DefSubclassProc(parent,msg,w,l);
+    if(msg==WM_ACTIVATEAPP&&!w)panel.interrupted=true;
     if(msg==WM_ERASEBKGND){
         RECT r{};
         GetClientRect(parent,&r);
@@ -103,7 +105,18 @@ static JsonObject run(JsonObject const& request,Emitter callback){
     if(!panel.owner||panel.token!=token)return error(L"面板已失效");
     if(type==L"compactEnd"){closePanel();return done();}
     if(type==L"compactState"){
-        JsonObject out;out.SetNamedValue(L"front",JsonValue::CreateBooleanValue(front()));return out;
+        const bool here=front();
+        if(request.GetNamedBoolean(L"claim",false)&&here)panel.interrupted=false;
+        bool moved=false;
+        if(request.HasKey(L"into")&&!panel.interrupted){
+            const auto target=reinterpret_cast<HWND>(std::stoull(std::wstring(request.GetNamedString(L"into"))));
+            DWORD pid=0;
+            moved=target&&target!=panel.owner&&GetForegroundWindow()==target&&IsWindowVisible(target)&&!IsIconic(target)&&
+                GetWindowThreadProcessId(target,&pid)==GetCurrentThreadId()&&pid==GetCurrentProcessId();
+        }
+        JsonObject out;out.SetNamedValue(L"front",JsonValue::CreateBooleanValue(here));
+        out.SetNamedValue(L"interrupted",JsonValue::CreateBooleanValue(panel.interrupted));
+        out.SetNamedValue(L"moved",JsonValue::CreateBooleanValue(moved));return out;
     }
     if(type!=L"compactPaint")return error(L"未知面板命令");
     RECT r{};
@@ -126,13 +139,17 @@ static JsonObject run(JsonObject const& request,Emitter callback){
         SetWindowTextW(child,text);
     };
     const bool on=request.GetNamedBoolean(L"enabled",false)&&front();
+    const auto action=request.GetNamedString(L"action",L"");
+    const bool single=!action.empty();
     const int selected=static_cast<int>(request.GetNamedNumber(L"selected"));
     layout(panel.title,panel.head,20,17,432,27,request.GetNamedString(L"title").c_str());
     layout(panel.hint,panel.hintFont,20,119,432,32,request.GetNamedString(L"hint").c_str());
     for(int i=0;i<5;++i){
         const auto child=panel.buttons[i];
-        std::wstring caption=(i==selected?L"● ":L"")+panel.labels[i];
-        layout(child,panel.normal,18+89*i,52,80,47,caption.c_str());
+        if(single&&i!=1&&i!=selected){ShowWindow(child,SW_HIDE);EnableWindow(child,FALSE);continue;}
+        const std::wstring caption=single?(i==1?std::wstring(L"取消并收起"):std::wstring(action)):(i==selected?L"● ":L"")+panel.labels[i];
+        layout(child,panel.normal,single?(i==1?300:18):18+89*i,52,single?(i==1?154:272):80,47,caption.c_str());
+        if(single)ShowWindow(child,SW_SHOWNA);
         EnableWindow(child,on);
         SendMessageW(child,BM_SETSTYLE,i==selected?BS_DEFPUSHBUTTON:BS_PUSHBUTTON,TRUE);
     }

@@ -9,19 +9,20 @@ function audioRoute(){
 function mediaButtons(){
     const live=voiceStatus.phase!=='idle',mic=state.preferences.microphone;
     const stop=live&&mic==='computer'&&voiceStatus.phase==='listening'?btn('finishAudio','完成','check','primary'):'';
-    return stop+btn(live?'cancelAudio':'record',live?'取消':state.capture?'准备听写':'音源未就绪',live?'stop':'voice',live?'danger':'primary',state.private||!state.capture?'disabled':'');
+    const wait=!live&&mic==='remote'&&state.capture?btn('standby','等下一句','','quiet',state.private?'disabled':''):'';
+    return stop+wait+btn(live?'cancelAudio':'record',live?'取消':state.capture?'准备听写':'音源未就绪',live?'stop':'voice',live?'danger':'primary',state.private||!state.capture?'disabled':'');
 }
 function mediaRows(){
     if(!voiceStatus.rows?.length||state.private||state.locked)return '';
     return '<section class="panel stack"><div class="spread"><h2>待核对的片段</h2><span class="small">按开始顺序排列</span></div>'+
         voiceStatus.rows.map(s=>{
             const data='data-key="'+h(s.job)+'"';
-            const body=s.error?'<p class="badtext">'+h(s.error)+'</p>':s.text?'<p class="limit">'+h(s.text)+'</p>':'<p class="small">'+(s.capturing?'收音中':'处理中…')+'</p>';
+            const body=s.deferred?'<p class="tip">'+h(s.error)+'</p>':s.error?'<p class="badtext">'+h(s.error)+'</p>':s.text?'<p class="limit">'+h(s.text)+'</p>':'<p class="small">'+(s.capturing?'收音中':'处理中…')+'</p>';
             const before=s.original?'<details><summary>处理前</summary><p class="limit">'+h(s.original)+'</p></details>':'';
             const risk=s.risk?.length?'<div class="alert">'+h(s.risk.join('、'))+'</div>':'';
             const adopt=s.text&&!s.adopted&&!s.group?btn('adopt',s.original?'核对改写':'添加到草稿','plus','chip',data):s.adopted?badge('已采用','good'):'';
             return (s.group?groupActions(s):'')+'<article class="panel inset stack"><div class="spread"><strong>第 '+h(s.order)+' 段</strong><small>'+h(s.service)+'</small></div>'+
-                before+body+risk+timeInfo(s.time)+'<div class="actions">'+adopt+takeControls(s,data)+(s.retry?btn('retryAudio','重新识别','refresh','chip',data):'')+
+                before+body+risk+timeInfo(s.time)+'<div class="actions">'+adopt+takeControls(s,data)+(s.retry?btn('retryAudio',s.deferred?'确认识别':'重新识别','refresh','chip',data):'')+
                 btn(s.retaking?'cancelRetake':'discardAudio',s.retaking?'取消重说':s.text||s.error?'移除':'取消此段','close','quiet chip',data)+'</div></article>';
         }).join('')+'</section>';
 }
@@ -58,8 +59,8 @@ async function transferPrompt(kind,job){
     const available=p.services.filter(s=>s.kind==='asr'&&order.indexOf(s.boundary)<=scope&&(retry||s.id===current.id));
     if(!available.includes(current))throw Error('所选服务超出当前处理范围');
     const source=p.microphone==='remote'?'遥控器':'电脑麦克风';
-    const action=retry?'重新识别':retake?'仅重说这段':'开始听写';
-    const hint=retry?'只重试第 '+slot.order+' 段。可切到同范围或更小范围的服务。上一次可能已计费，请先核对。':
+    const action=retry?(slot?.deferred?'确认识别':'重新识别'):retake?'仅重说这段':'开始听写';
+    const hint=retry&&slot?.deferred?'第 '+slot.order+' 段声音仍在这台电脑的内存中。确认后才发送给下方选定的服务。':retry?'只重试第 '+slot.order+' 段。可切到同范围或更小范围的服务。上一次可能已计费，请先核对。':
         source==='遥控器'?'请等准备完成，再按住遥控器语音键，说完松开。只在轻遥前台收音。':
         '确认后开始使用电脑麦克风。说完点击完成，离开窗口将自动取消。';
     let sources='';
@@ -108,6 +109,17 @@ function manageKey(id){
 }
 function mediaActions(){return {
     record:()=>transferPrompt('voice_start'),
+    standby:()=>{
+        const revision=state.revision;
+        if(state.private||state.locked||state.preferences.microphone!=='remote'||!state.capture)throw Error('请回到前台并选择遥控器麦克风');
+        if(!state.monitored)throw Error('请在设置里重新检查系统休眠和会话通知');
+        if(!state.preferences.selected.asr)throw Error('请先选用一项识别服务');
+        const choice=field('最多等待',select('standbyDuration',{900:'15 分钟',3600:'1 小时',90000:'25 小时（隔夜验证）'},900));
+        confirmDialog('等下一句','<p>轻面板会替代主窗口。请在面板内再确认一次，看到「等待语音键」后再按住说话。</p>'+choice+
+            '<div class="tip"><b>只等一段，松开后先留在本机</b><p class="small">不启用电脑麦克风。录音只在内存中保留 5 分钟，只有再次确认才交给识别服务。</p></div>'+
+            '<p class="small">需要保持前台。失焦、休眠、断连、关闭或按 Esc 都会停止等待。不会主动唤醒遥控器，长时间保持蓝牙连接可能额外耗电。</p>',
+            '前往轻面板',()=>api('standby_open',{confirmed:true,revision,seconds:Number($('#standbyDuration').value)}));
+    },
     finishAudio:async()=>voiceEvent(await api('voice_finish',{job:voiceStatus.job})),
     cancelAudio:async()=>voiceEvent(await api('voice_cancel',{job:voiceStatus.job})),
     retryAudio:b=>transferPrompt('voice_retry',b.dataset.key),

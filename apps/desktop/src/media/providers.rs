@@ -193,6 +193,7 @@ impl Media {
             }
             s.token.stop();
             s.sample = None;
+            s.wait = None;
             s.prior = None;
             s.retaking = false;
             if self.book.preview(s.ticket).is_none() {

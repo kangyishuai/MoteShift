@@ -725,6 +725,46 @@
         "panel": 0,
         "confirm_hint": 0
       }
+    },
+    {
+      "id": "wait-one-reply",
+      "rule": "audio",
+      "scenario": "T37",
+      "context": "等待中首次按住，重复回执仅允许形成一个本机待审片段",
+      "setup": "voice_wait",
+      "events": [
+        "ready",
+        "elapsed_day",
+        "physical_start",
+        "first_frame",
+        "sealed_pcm",
+        "sealed_pcm"
+      ],
+      "expect": {
+        "ready": 1,
+        "first_audio": 1,
+        "accepted": 1
+      }
+    },
+    {
+      "id": "wait-late-after-blur",
+      "rule": "audio",
+      "scenario": "T37",
+      "context": "等待中失焦，迟到的完整录音也不能变成可重试的片段",
+      "setup": "voice_wait",
+      "events": [
+        "ready",
+        "elapsed_day",
+        "physical_start",
+        "first_frame",
+        "lost_focus",
+        "sealed_pcm"
+      ],
+      "expect": {
+        "ready": 1,
+        "first_audio": 1,
+        "accepted": 0
+      }
     }
   ]
 }

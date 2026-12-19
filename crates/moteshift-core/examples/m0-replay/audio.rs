@@ -71,7 +71,45 @@ impl Path {
     }
 }
 
+fn standby(events: &[&str]) -> Result<Counts> {
+    use moteshift_core::standby::Wait;
+    use std::time::{Duration, Instant};
+    let mut now = Instant::now();
+    let mut permit = Wait::new(90000, now)?;
+    let mut counts = Counts::from([("ready", 0), ("first_audio", 0), ("accepted", 0)]);
+    for event in events {
+        match *event {
+            "ready" => {
+                if permit.change("ready", now) {
+                    increment(&mut counts, "ready");
+                }
+            }
+            "elapsed_day" => now += Duration::from_secs(86400),
+            "physical_start" => {
+                permit.change("starting", now);
+            }
+            "first_frame" => {
+                if permit.change("listening", now) {
+                    increment(&mut counts, "first_audio");
+                }
+            }
+            "lost_focus" => {
+                permit.change("cancelled", now);
+            }
+            "sealed_pcm" => {
+                if permit.seal(now) {
+                    increment(&mut counts, "accepted");
+                }
+            }
+            _ => return Err("unknown standby event"),
+        }
+    }
+    Ok(counts)
+}
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
+    if setup == "voice_wait" {
+        return standby(events);
+    }
     let mut path = Path {
         tx: Sender::default(),
         rx: Receiver::new(1),

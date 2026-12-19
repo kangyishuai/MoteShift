@@ -56,7 +56,7 @@ const SCRIPT: &str = concat!(
 
 enum Message {
     Menu(String),
-    Compact(u64, u64),
+    Compact(u64, u64, u64),
     Key(crate::keys::KeyEvent),
     Browser(u64, String, Arc<std::sync::atomic::AtomicUsize>, u64, u64),
     Native(String),
@@ -543,13 +543,24 @@ pub fn launch() -> Result<()> {
                 serde_json::from_str::<Value>(raw).map_or(Outcome::Stay,|r|p.click(&r)),
             _=>Outcome::Stay,
         };
+        let wait_offer=match &event{
+            Event::UserEvent(Message::Compact(_,guard,seconds)) if *seconds!=0=>Some((*seconds,*guard)),
+            _=>None
+        };
+        let handoff=matches!(compact_event,Outcome::Open("voice"))&&panel.as_ref().is_some_and(Panel::standby_panel);
         let event=match compact_event {
-            Outcome::Close=>{panel.take();Event::MainEventsCleared}
+            Outcome::Arm=>{
+                if let Some(p)=panel.as_mut()&&p.arm(&mut media,session).is_err(){
+                    p.cancel(&mut media,session);panel.take();
+                }
+                Event::MainEventsCleared
+            }
+            Outcome::Close=>{if let Some(mut p)=panel.take(){p.cancel(&mut media,session);}Event::MainEventsCleared}
             Outcome::Open(page) if !session.private_context()=>Event::UserEvent(Message::Menu(page.into())),
             _=>event,
         };
         let event=match event{
-            Event::UserEvent(Message::Compact(epoch,guard)) if epoch==generation&&guard==service_gate.epoch()
+            Event::UserEvent(Message::Compact(epoch,guard,_)) if epoch==generation&&guard==service_gate.epoch()
                 &&view.is_some()&&session.call(json!({"type":"foreground"})).is_ok_and(|r|r["active"]==true)=>
                 Event::UserEvent(Message::Menu("compact".into())) ,
             Event::UserEvent(Message::Key(raw))=>match keys.hot(raw,session){
@@ -649,10 +660,14 @@ pub fn launch() -> Result<()> {
             }
             #[cfg(target_os = "macos")]
             Event::Reopen { .. } if !testing => {
+                if panel.as_ref().is_some_and(Panel::standby_panel)&&let Some(mut p)=panel.take(){p.cancel(&mut media,session);}
                 display(&mut view, &mut generation);
                 if view.is_some(){panel.take();}else if let Some(p)=panel.as_mut(){p.warn();}
             },
             Event::UserEvent(Message::Menu(id)) => {
+                if !handoff && panel.as_ref().is_some_and(Panel::standby_panel)&&let Some(mut p)=panel.take(){
+                    p.cancel(&mut media,session);
+                }
                 if id=="compact" {
                     if session.private_context()||menu.is_none()||media.needs_foreground()||inbox.busy()||peer.deadline().is_some()||
                         keys.deadline().is_some()||players.deadline().is_some()||pointer.deadline().is_some()||cable.deadline().is_some()||actions.deadline().is_some(){
@@ -663,7 +678,12 @@ pub fn launch() -> Result<()> {
                     }
                     if let Some(p)=&panel{p.show();return;}
                     match Panel::open(target,session.preferences.scale,true){
-                        Ok(p)=>{
+                        Ok(mut p)=>{
+                            if let Some((seconds,epoch))=wait_offer&&
+                                (epoch!=service_gate.epoch()||media.standby_check(session,seconds).is_err()||p.offer(seconds,epoch).is_err()){
+                                tell(&view,json!({"type":"error","message":"无法准备等待，请重新核对"}));
+                                return;
+                            }
                             keys.forget_context();
                             inbox.invalidate();media.close_group();session.end_view();
                             actions.stop(true);peer.stop(true);
@@ -713,7 +733,11 @@ pub fn launch() -> Result<()> {
                     opening = id;
                     let existing = view.is_some();
                     display(&mut view, &mut generation);
-                    if view.is_some(){panel.take();}
+                    if let Some(v)=view.as_ref(){
+                        if let Some(mut p)=panel.take()&&handoff&&!p.transfer(&v.window,&media){
+                            p.cancel(&mut media,session);
+                        }
+                    }
                     else if let Some(p)=panel.as_mut(){p.warn();}
                     else if let Some(icon)=menu.as_ref(){let _=icon.set_tooltip(Some("轻遥 · 主窗口打开失败，请检查系统网页组件"));}
                     if existing {tell(&view,json!({"type":"page","page":opening}));}
@@ -770,13 +794,18 @@ pub fn launch() -> Result<()> {
                 if !cmd.starts_with("cable_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state") &&
                     let Some(report)=cable.stop(session,"当前操作已变化，停止转接"){tell(&view,report);}
                 let result = (|| {
-                    if cmd=="compact_open"{
+                    if matches!(cmd,"compact_open"|"standby_open"){
+                        let seconds=if cmd=="standby_open"{
+                            let n=request["seconds"].as_u64().ok_or("请选择等待时长")?;
+                            media.standby_check(session,n)?;
+                            n
+                        }else{0};
                         if testing||request["confirmed"]!=true||menu.is_none()||session.private_context()
                             ||session.revision!=request["revision"]||service_epoch!=service_gate.epoch()||
                             session.call(json!({"type":"foreground"}))?["active"]!=true{
                             return Err("请先解锁并回到轻遥前台");
                         }
-                        proxy.send_event(Message::Compact(epoch,service_epoch)).map_err(|_|"无法打开轻面板")?;
+                        proxy.send_event(Message::Compact(epoch,service_epoch,seconds)).map_err(|_|"无法打开轻面板")?;
                         return Ok(Value::Null);
                     }
                     media.entered=service_epoch;
@@ -879,6 +908,10 @@ pub fn launch() -> Result<()> {
             }
             Event::MainEventsCleared=>{if let Some(report)=actions.tick(session){tell(&view,report);}}
             _ => {}
+        }
+        if let Some(p)=panel.as_mut()&&p.check(&media).is_err(){
+            p.cancel(&mut media,session);
+            panel.take();
         }
         if let Some(report)=cable.tick(session){tell(&view,report);}
         if let Some(report)=pointer.expire(session){tell(&view,report);}

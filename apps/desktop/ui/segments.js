@@ -1,7 +1,7 @@
 // Segment actions always refer to the immutable take ID. Display order is
 // independent of which provider response completed first.
 function timeInfo(t={}){
-    const entries=[['ready','准备就绪'],['first','确认至首帧'],['audio','录音长度'],['response','等到服务响应'],['total','请求全程'],['model','服务自报模型用时']];
+    const entries=[['ready','准备就绪'],['first','准备请求至首帧'],['pressFrame','语音起流至首帧'],['audio','录音长度'],['response','等到服务响应'],['total','请求全程'],['model','服务自报模型用时']];
     if(!entries.some(([key])=>t[key]!=null))return '';
     const fmt=n=>n==null?'未提供':n>=1000?(n/1000).toFixed(2)+' 秒':n+' 毫秒';
     return '<details class="time-info"><summary>查看用时</summary><dl class="measure">'+entries.map(([key,label])=>

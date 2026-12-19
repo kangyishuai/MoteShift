@@ -91,6 +91,8 @@ struct Recording {
     }
 
     bool feedOnly=false;
+    int holdSeconds=45;
+    std::chrono::steady_clock::time_point armedAt=std::chrono::steady_clock::now();
     uint32_t sequence=0;
     Emitter emit;
     std::wstring job;
@@ -283,6 +285,8 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
     if(request.GetNamedString(L"source")==L"remote"){
         capture=op;
         op->feedOnly=request.GetNamedBoolean(L"feed",false);
+        const double hold=request.GetNamedNumber(L"wait",45);
+        if(!op->feedOnly&&(hold==900||hold==3600||hold==90000))op->holdSeconds=static_cast<int>(hold);
         mote_ble::start(op);
         return done();
     }

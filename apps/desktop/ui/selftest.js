@@ -69,6 +69,7 @@ async function checkLocalView(){
     await denied('player_command',{action:'list',confirmed:true});
     await denied('peer_prepare',{revision:state.revision});
     await denied('inputs');
+    await denied('standby_open',{seconds:900,confirmed:true,revision:state.revision});
     await denied('compact_open',{confirmed:true,revision:state.revision});
     await api('task_remove',key);
     const locked=await api('lock');

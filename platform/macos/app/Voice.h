@@ -2,20 +2,21 @@
 #import "../m0/Signal.h"
 #import <stdatomic.h>
 #import <IOKit/IOKitLib.h>
+#import <IOKit/IOMessage.h>
 #import <CoreMedia/CoreMedia.h>
 
 static CBUUID *voiceUUID(unsigned n) {
     return [CBUUID UUIDWithString:[NSString stringWithFormat:@"AB5E%04X-5A21-4F05-BC7D-AF01F617B664",n]];
 }
 
-static NSUUID *chosenRemote(void) {
+static NSUUID *chosenRemote(uint64_t *entry) {
     NSSet *set=remotes();
     if (set.count!=1) return nil;
     IOHIDDeviceRef device=(__bridge IOHIDDeviceRef)set.anyObject;
     NSString *name=(__bridge NSString *)IOHIDDeviceGetProperty(device,CFSTR("Product"));
     if(![name isKindOfClass:NSString.class]||![name containsString:@"小米"]||![name containsString:@"遥控器"])return nil;
     io_service_t service=IOHIDDeviceGetService(device);
-    if (!service)return nil;
+    if (!service||IORegistryEntryGetRegistryEntryID(service,entry)!=KERN_SUCCESS||!*entry)return nil;
     NSString *identifier=CFBridgingRelease(IORegistryEntryCreateCFProperty(service,CFSTR("PhysicalDeviceUniqueID"),kCFAllocatorDefault,0));
     return [identifier isKindOfClass:NSString.class]?[[NSUUID alloc] initWithUUIDString:identifier]:nil;
 }
@@ -41,16 +42,32 @@ static NSDictionary *inputInventory(void) {
 
 
 @interface MSRecorder : NSObject<CBCentralManagerDelegate,CBPeripheralDelegate,AVCaptureAudioDataOutputSampleBufferDelegate>
-- (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice feed:(BOOL)passthrough;
+- (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice feed:(BOOL)passthrough wait:(int)seconds;
 - (BOOL)owns:(NSString*)token;
 - (void)discard:(NSString*)message;
 - (void)finishComputer;
 @end
 
+// Keep only a monotonically increasing generation in the notification
+// context. A delayed notification never dereferences a released recorder.
+static uintptr_t sourceGeneration;
+static void sourceRemoved(void *context,io_service_t service,natural_t kind,void *data){
+    (void)service;(void)data;
+    if((uintptr_t)context!=sourceGeneration)return;
+    if(kind==kIOMessageServiceIsTerminated||kind==kIOMessageServiceIsSuspended||
+       kind==kIOMessageServiceIsRequestingClose){
+        [currentRecording discard:@"遥控器通道发生变化，请重新确认"];
+    }
+}
 @implementation MSRecorder {
+    uint64_t bindingEntry;
+    IONotificationPortRef sourcePort;
+    io_object_t sourceWatch;
+    CFTimeInterval holdUntil;
     NSString *job;
     __weak NSWindow *origin;
     MSStage stage;
+    int holdSeconds;
     BOOL computer,model,manufacturer,pnp,feedOnly;
     NSMutableData *pcm;
     unsigned pendingServices,pendingReads,streamID,frameSize,frameCount;
@@ -76,7 +93,9 @@ static NSDictionary *inputInventory(void) {
     return central.state==CBManagerStatePoweredOn && CBManager.authorization==CBManagerAuthorizationAllowedAlways;
 }
 - (BOOL)bound {
-    return [self authorized] && [binding isEqual:remote.identifier] && [binding isEqual:chosenRemote()];
+    uint64_t current=0;
+    return [self authorized] && [binding isEqual:remote.identifier] && [binding isEqual:chosenRemote(&current)] &&
+        current==bindingEntry;
 }
 - (void)state:(NSString*)phase label:(NSString*)label level:(double)level {
     emitEvent(@{@"type":@"capture",@"phase":phase,@"job":job,@"label":label,@"level":@(level)});
@@ -89,13 +108,14 @@ static NSDictionary *inputInventory(void) {
     });
 }
 - (BOOL)owns:(NSString*)token { return [job isEqual:token]; }
-- (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice feed:(BOOL)passthrough {
+- (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice feed:(BOOL)passthrough wait:(int)seconds {
     job=token;
     origin=NSApp.keyWindow;
     input=inputChoices[choice];
     inputChoices=nil;
     computer=[source isEqual:@"computer"];
     feedOnly=passthrough && !computer;
+    holdSeconds=!feedOnly&&!computer&&(seconds==900||seconds==3600||seconds==90000)?seconds:45;
     pcm=[NSMutableData data];
     stage=Linking;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(inactive:)
@@ -122,8 +142,21 @@ static NSDictionary *inputInventory(void) {
     if(![NSBundle.mainBundle objectForInfoDictionaryKey:@"NSBluetoothAlwaysUsageDescription"]){
         [self discard:@"请从应用包启动蓝牙收音"];return;
     }
-    binding=chosenRemote();
+    binding=chosenRemote(&bindingEntry);
     if(!binding){[self discard:@"请仅连接一只可核对的遥控器"];return;}
+    if(holdSeconds>45){
+        holdUntil=NSProcessInfo.processInfo.systemUptime+holdSeconds;
+        sourcePort=IONotificationPortCreate(kIOMainPortDefault);
+        if(!sourcePort){[self discard:@"暂时无法观察遥控器断连"];return;}
+        IONotificationPortSetDispatchQueue(sourcePort,dispatch_get_main_queue());
+        CFMutableDictionaryRef matching=IORegistryEntryIDMatching(bindingEntry);
+        io_service_t entity=matching?IOServiceGetMatchingService(kIOMainPortDefault,matching):IO_OBJECT_NULL;
+        ++sourceGeneration;
+        BOOL attached=entity&&IOServiceAddInterestNotification(sourcePort,entity,kIOGeneralInterest,
+            sourceRemoved,(void*)sourceGeneration,&sourceWatch)==KERN_SUCCESS;
+        if(entity)IOObjectRelease(entity);
+        if(!attached){[self discard:@"无法确认遥控器连接代次"];return;}
+    }
     central=[[CBCentralManager alloc] initWithDelegate:self queue:dispatch_get_main_queue()
         options:@{CBCentralManagerOptionShowPowerAlertKey:@NO}];
 }
@@ -316,8 +349,10 @@ static NSDictionary *inputInventory(void) {
                      type:CBCharacteristicWriteWithoutResponse];
     }else if(c==audio && ctl.isNotifying && frameSize==120){
         stage=Waiting;
+        if(holdSeconds==45)holdUntil=NSProcessInfo.processInfo.systemUptime+45;
+        if(NSProcessInfo.processInfo.systemUptime>=holdUntil){[self discard:@"本次等待已到期"];return;}
         [self state:@"ready" label:@"请按住遥控器语音键，说完松开" level:0];
-        [self expire:Waiting seconds:45];
+        [self expire:Waiting seconds:holdSeconds];
     }
 }
 - (void)peripheral:(CBPeripheral*)p didUpdateValueForCharacteristic:(CBCharacteristic*)c error:(NSError*)err {
@@ -350,7 +385,7 @@ static NSDictionary *inputInventory(void) {
             frameSize=b[6];
             [p setNotifyValue:YES forCharacteristic:audio];
         }else if(b[0]==4){
-            if(stage!=Waiting||n<4||b[1]!=3||b[2]!=2||!b[3]||b[3]>128||![self bound]){
+            if(stage!=Waiting||NSProcessInfo.processInfo.systemUptime>=holdUntil||n<4||b[1]!=3||b[2]!=2||!b[3]||b[3]>128||![self bound]){
                 [self discard:@"起流信息异常，本段已停止"];return;
             }
             streamID=b[3];stage=Streaming;started=NSProcessInfo.processInfo.systemUptime;
@@ -408,6 +443,11 @@ static NSDictionary *inputInventory(void) {
 - (void)close {
     atomic_store(&revoked,true);
     stage=Closed;
+    if(sourcePort){
+        ++sourceGeneration;
+        if(sourceWatch){IOObjectRelease(sourceWatch);sourceWatch=IO_OBJECT_NULL;}
+        IONotificationPortDestroy(sourcePort);sourcePort=NULL;
+    }
     [NSNotificationCenter.defaultCenter removeObserver:self];
     if(capture&&audioQueue){
         [output setSampleBufferDelegate:nil queue:NULL];
@@ -459,7 +499,7 @@ static NSDictionary *voiceAction(NSDictionary *r) {
         if(currentRecording||!NSApp.active||!NSApp.keyWindow)return fail(@"请先回到轻遥并结束上一段");
         [speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
         currentRecording=[MSRecorder new];
-        [currentRecording begin:r[@"source"] job:r[@"job"] input:r[@"input"] feed:[r[@"feed"] boolValue]];
+        [currentRecording begin:r[@"source"] job:r[@"job"] input:r[@"input"] feed:[r[@"feed"] boolValue] wait:[r[@"wait"] intValue]];
         return ok();
     }
     return nil;
