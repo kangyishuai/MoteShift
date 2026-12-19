@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>MoteShiftVoice</string>
+    <key>CFBundleIdentifier</key><string>io.github.kangyishuai.MoteShift.M0</string>
+    <key>CFBundleName</key><string>MoteShift M0</string>
+    <key>CFBundleDisplayName</key><string>MoteShift M0</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.0.0</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>核对已连接的小米遥控器。仅在你同意短测并按键后检查语音数据，不使用电脑麦克风，不保存或上传录音。</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>LSMultipleInstancesProhibited</key><true/>
+</dict>
+</plist>

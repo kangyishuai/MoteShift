@@ -1,6 +1,6 @@
 [package]
 name = "moteshift-core"
-description = "Reserved workspace boundary for portable MoteShift policies"
+description = "Portable MoteShift policies for offline feasibility checks"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

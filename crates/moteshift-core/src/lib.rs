@@ -1,4 +1,8 @@
-//! Portable policy boundary for MoteShift.
-//!
-//! Reserved for the implementation phase. No device I/O, service calls,
-//! runtime initialization, or product behavior is provided here.
+//! Offline M0 policies. Adapters own all system calls and supply monotonic times.
+//! A policy decision alone is never evidence of a successful external action.
+
+pub mod agent;
+pub mod audio;
+pub mod draft;
+pub mod input;
+pub mod timing;

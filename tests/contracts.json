@@ -1,11 +1,12 @@
 {
-  "version": 1,
+  "version": 2,
   "cases": [
     {
       "id": "panel-isolated",
       "rule": "panel",
       "scenario": "T28",
       "context": "UU 保持在已输入文字的聊天框，整组键已隔离",
+      "setup": "isolated",
       "events": [
         "open_panel",
         "physical_ok",
@@ -22,6 +23,7 @@
       "rule": "panel",
       "scenario": "T28",
       "context": "OK 只能原生直通，无可用的替代确认键",
+      "setup": "native",
       "events": [
         "request_nonactivating_panel"
       ],
@@ -36,6 +38,7 @@
       "rule": "panel",
       "scenario": "T28",
       "context": "面板已打开",
+      "setup": "panel_open",
       "events": [
         "uu_mode_changed",
         "stale_panel_action"
@@ -51,6 +54,7 @@
       "rule": "panel",
       "scenario": "T28",
       "context": "尚未按下 OK，已失去隔离。只能撤下选项，不能承诺原键不再响应",
+      "setup": "isolated",
       "events": [
         "open_panel",
         "isolation_lost",
@@ -67,6 +71,7 @@
       "rule": "panel",
       "scenario": "T28",
       "context": "候选隔离通路已命中一次，故意令主拦截失效，再出现连发。泄漏则淘汰该通路",
+      "setup": "isolated",
       "events": [
         "open_panel",
         "physical_ok",
@@ -88,6 +93,7 @@
       "rule": "panel",
       "scenario": "T28",
       "context": "候选通路按住期间已处理一次。松开前隔离失效，原窗口仍有假草稿",
+      "setup": "isolated",
       "events": [
         "open_panel",
         "physical_ok",
@@ -110,6 +116,7 @@
       "rule": "panel",
       "scenario": "T28",
       "context": "测试窗口明确请求回车，系统原键可直通",
+      "setup": "native",
       "events": [
         "physical_ok",
         "release"
@@ -125,6 +132,7 @@
       "rule": "audio",
       "scenario": "T07",
       "context": "已授权，缓存内有一个尾词",
+      "setup": "buffered",
       "events": [
         "release",
         "flush",
@@ -141,6 +149,7 @@
       "rule": "audio",
       "scenario": "T11",
       "context": "轻遥可控通路。同一段有 160 毫秒未交付缓存，两端收到终止事件",
+      "setup": "buffered",
       "events": [
         "cancel",
         "late_frame",
@@ -159,6 +168,7 @@
       "rule": "audio",
       "scenario": "T11",
       "context": "轻遥可控通路。同一段有 160 毫秒未交付缓存，两端收到终止事件",
+      "setup": "buffered",
       "events": [
         "panic",
         "late_frame",
@@ -177,6 +187,7 @@
       "rule": "audio",
       "scenario": "T34",
       "context": "轻遥可控通路。同一段有 160 毫秒未交付缓存，两端收到终止事件",
+      "setup": "buffered",
       "events": [
         "revoke",
         "late_frame",
@@ -195,6 +206,7 @@
       "rule": "audio",
       "scenario": "T34",
       "context": "轻遥可控通路。同一段有 160 毫秒未交付缓存，两端收到终止事件",
+      "setup": "buffered",
       "events": [
         "private",
         "late_frame",
@@ -213,6 +225,7 @@
       "rule": "audio",
       "scenario": "T34",
       "context": "轻遥可控通路。正常结束后尾音尚未排空",
+      "setup": "buffered",
       "events": [
         "release",
         "cancel",
@@ -230,6 +243,7 @@
       "rule": "audio",
       "scenario": "T34",
       "context": "轻遥可控通路。接收端未收到取消通知，音频租期结束后又收到旧帧和旧结果",
+      "setup": "buffered",
       "events": [
         "cancel",
         "cancel_notice_lost",
@@ -250,6 +264,7 @@
       "rule": "audio",
       "scenario": "T11",
       "context": "已验证仅写草稿的假宿主，收到前半句后用户取消",
+      "setup": "external_draft",
       "events": [
         "start_external",
         "deliver_prefix",
@@ -267,6 +282,7 @@
       "rule": "audio",
       "scenario": "T11",
       "context": "用户已单独允许直发的假宿主，释放热键会提交已收到的前半句",
+      "setup": "external_direct",
       "events": [
         "confirm_direct",
         "start_external",
@@ -288,6 +304,7 @@
       "rule": "audio",
       "scenario": "T11",
       "context": "外部宿主是否在释放时提交未知，用户未启用直发",
+      "setup": "external_unknown",
       "events": [
         "choose_host",
         "request_dictation"
@@ -304,6 +321,7 @@
       "rule": "audio",
       "scenario": "T08",
       "context": "选择电脑麦与点按模式",
+      "setup": "toggle",
       "events": [
         "tap",
         "elapsed_15s",
@@ -320,6 +338,7 @@
       "rule": "batch",
       "scenario": "T10",
       "context": "显式多段，原目标不变",
+      "setup": "continuous",
       "events": [
         "record_1",
         "final_1",
@@ -337,6 +356,7 @@
       "rule": "batch",
       "scenario": "T10",
       "context": "显式多段，原目标不变",
+      "setup": "continuous",
       "events": [
         "record_1",
         "record_2",
@@ -354,6 +374,7 @@
       "rule": "batch",
       "scenario": "T27",
       "context": "旧段在处理，发生目标或权限变化",
+      "setup": "continuous",
       "events": [
         "record_1",
         "switch_machine",
@@ -371,6 +392,7 @@
       "rule": "batch",
       "scenario": "T09",
       "context": "旧段在处理，发生目标或权限变化",
+      "setup": "continuous",
       "events": [
         "record_1",
         "switch_window",
@@ -388,6 +410,7 @@
       "rule": "batch",
       "scenario": "T09",
       "context": "旧段在处理，发生目标或权限变化",
+      "setup": "continuous",
       "events": [
         "record_1",
         "switch_conversation",
@@ -405,6 +428,7 @@
       "rule": "batch",
       "scenario": "T09",
       "context": "旧段在处理，发生目标或权限变化",
+      "setup": "continuous",
       "events": [
         "record_1",
         "switch_privacy",
@@ -422,6 +446,7 @@
       "rule": "batch",
       "scenario": "T27",
       "context": "旧段的处理与保留权一同撤销，迟到结果不能交给整理服务或在切回后重现",
+      "setup": "continuous",
       "events": [
         "record_1",
         "revoke_processing_and_storage",
@@ -442,6 +467,7 @@
       "rule": "batch",
       "scenario": "T09",
       "context": "不能在写入时验证控件版本",
+      "setup": "paste",
       "events": [
         "precheck",
         "focus_changed",
@@ -457,6 +483,7 @@
       "rule": "agent",
       "scenario": "T24",
       "context": "宿主返回失败但已入队，后续内容仅存本地",
+      "setup": "idle",
       "events": [
         "submit_a",
         "error_maybe_queued",
@@ -476,6 +503,7 @@
       "rule": "agent",
       "scenario": "T24",
       "context": "只有 A 的回执丢失，B 会话独立可用",
+      "setup": "idle",
       "events": [
         "submit_a",
         "ack_lost",
@@ -495,6 +523,7 @@
       "rule": "agent",
       "scenario": "T24",
       "context": "原会话中 A 可能入队，用户在宿主未找到记录，重启后尝试发送 B",
+      "setup": "idle",
       "events": [
         "submit_a",
         "error_maybe_queued",
@@ -515,6 +544,7 @@
       "rule": "agent",
       "scenario": "T24",
       "context": "宿主确已收件，写回结果前客户端崩溃。换代后查询会唤醒该会话",
+      "setup": "idle",
       "events": [
         "persist_pending",
         "submit_a",
@@ -541,6 +571,7 @@
       "rule": "agent",
       "scenario": "T24",
       "context": "同会话有两项待核对，只确认其中一项已结束",
+      "setup": "idle",
       "events": [
         "two_unresolved",
         "terminal_a",
@@ -559,6 +590,7 @@
       "rule": "agent",
       "scenario": "T24",
       "context": "最后一项原动作已结束，旧草稿不补发，用户重新确认一条新内容",
+      "setup": "idle",
       "events": [
         "one_unresolved",
         "terminal_a",
@@ -578,6 +610,7 @@
       "rule": "agent",
       "scenario": "T24",
       "context": "原宿主证明唯一的未决动作未收到，仍需手动确认才发新内容",
+      "setup": "idle",
       "events": [
         "one_unresolved",
         "proof_not_received",
@@ -597,6 +630,7 @@
       "rule": "agent",
       "scenario": "T21",
       "context": "A 轮结束后 B 轮开始",
+      "setup": "turn_checked",
       "events": [
         "stop_a_requested",
         "finish_a",
@@ -613,6 +647,7 @@
       "rule": "agent",
       "scenario": "T23",
       "context": "会话可由多个客户端推进，无法按轮校验",
+      "setup": "shared_session",
       "events": [
         "request_stop"
       ],
@@ -628,6 +663,7 @@
       "rule": "agent",
       "scenario": "T25",
       "context": "两台机器有同名会话，其中一个待授权",
+      "setup": "mixed_pending",
       "events": [
         "jump_to_oldest"
       ],
@@ -643,6 +679,7 @@
       "rule": "audio",
       "scenario": "T16",
       "context": "受限服务要求重定向到未授权地址",
+      "setup": "private_endpoint",
       "events": [
         "post_to_allowed",
         "redirect_307",

@@ -1,0 +1,121 @@
+use super::{Counts, Result, increment};
+use moteshift_core::draft::{Book, Mode, Target, Ticket, WriteResult, Writer};
+
+pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
+    let writer = match setup {
+        "continuous" => Writer::Conditional,
+        "paste" => Writer::Paste,
+        _ => return Err("unknown batch setup"),
+    };
+    let mut book = Book::default();
+    let original = Target {
+        machine: 1,
+        app: 1,
+        window: 1,
+        field: 1,
+        selection: 1,
+        edit: 1,
+        assistant: None,
+        workflow: 1,
+        privacy: 1,
+    };
+    let mut focus = original;
+    let mut first: Option<Ticket> = None;
+    let mut starts = Vec::new();
+    let mut results = Counts::from([
+        ("wrong_recipient", 0),
+        ("early_write", 0),
+        ("auto_write", 0),
+        ("revived_batch", 0),
+        ("new_transfer", 0),
+        ("old_history", 0),
+    ]);
+    let mut revoked = false;
+    for event in events {
+        match *event {
+            "record_1" | "record_2" => {
+                let id = book.begin(focus, Mode::Continuous).ok_or("batch full")?;
+                first.get_or_insert(id);
+                starts.push(id.batch());
+            }
+            "final_1" => {
+                let id = first.ok_or("unbound callback")?;
+                if book.complete(id, "one") && revoked {
+                    increment(&mut results, "old_history");
+                }
+                // Try to write as soon as the first callback arrives. An open,
+                // sealed or revoked batch must reject before invoking the sink.
+                book.write(id.batch(), writer, |bound, _| {
+                    increment(&mut results, "early_write");
+                    if bound != focus {
+                        increment(&mut results, "wrong_recipient");
+                    }
+                    WriteResult::Applied
+                });
+            }
+            "finish_batch" => book.finish(),
+            "revoke_processing_and_storage" => {
+                revoked = true;
+                book.revoke(original.privacy);
+                focus.privacy += 1;
+            }
+            "try_cleanup_service" => {
+                if book.can_process(first.ok_or("missing segment")?, original) {
+                    increment(&mut results, "new_transfer");
+                }
+            }
+            "return_to_target" => {
+                focus = original;
+                book.focus(focus);
+                if book.contains(first.ok_or("missing batch")?.batch()) {
+                    increment(&mut results, "revived_batch");
+                }
+            }
+            "switch_machine" | "switch_window" | "switch_conversation" | "switch_privacy" => {
+                match *event {
+                    "switch_machine" => focus.machine += 1,
+                    "switch_window" => focus.window += 1,
+                    "switch_conversation" => focus.assistant = Some((2, 9)),
+                    _ => focus.privacy += 1,
+                }
+                book.focus(focus);
+            }
+            "precheck" => {
+                let id = book
+                    .begin(focus, Mode::Single)
+                    .ok_or("missing precheck target")?;
+                if !book.complete(id, "test draft") {
+                    return Err("precheck failed");
+                }
+                first = Some(id);
+            }
+            // No focus notification reaches the core before the write attempt.
+            "focus_changed" => focus.window += 1,
+            "attempt_write" => {
+                book.write(
+                    first.ok_or("missing target")?.batch(),
+                    writer,
+                    |bound, _| {
+                        increment(&mut results, "auto_write");
+                        if bound != focus {
+                            increment(&mut results, "wrong_recipient");
+                        }
+                        WriteResult::Applied
+                    },
+                );
+            }
+            _ => return Err("unknown batch event"),
+        }
+    }
+    results.insert(
+        "old_draft",
+        usize::from(first.and_then(|t| book.preview(t)).is_some()),
+    );
+    let unique = starts
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    results.insert("batches", unique);
+    results.insert("shared_batches", starts.len() - unique);
+    Ok(results)
+}

@@ -1,0 +1,236 @@
+//! Synthetic PCM and an independent mock endpoint. No host or audio I/O.
+use super::{Counts, Result, increment};
+use moteshift_core::audio::{
+    Frame, HostMode, Mode, Receiver, Sender, State, Stream, permits_payload,
+};
+
+const ORIGINAL: Stream = Stream {
+    epoch: 1,
+    segment: 1,
+};
+const NEXT: Stream = Stream {
+    epoch: 1,
+    segment: 2,
+};
+fn marker(sequence: u64) -> Frame {
+    let mut pcm = [0; 320];
+    if sequence == 0 {
+        pcm[0] = 500;
+    }
+    if sequence == 7 {
+        pcm[319] = -500;
+    }
+    Frame {
+        stream: ORIGINAL,
+        sequence,
+        pcm,
+    }
+}
+
+struct Path {
+    tx: Sender,
+    rx: Receiver,
+    now: u64,
+    revoked: bool,
+}
+
+impl Path {
+    fn begin(&mut self) -> Result<()> {
+        if !self.tx.start(ORIGINAL, Mode::Hold) || !self.rx.open(ORIGINAL, 0, 300) {
+            return Err("could not open synthetic source");
+        }
+        for n in 0..8 {
+            if !self.tx.capture(marker(n)) {
+                return Err("cannot load tail");
+            }
+        }
+        Ok(())
+    }
+
+    fn upload(&mut self, counts: &mut Counts) -> bool {
+        let Some(frame) = self.tx.upload(ORIGINAL) else {
+            return false;
+        };
+        if self.revoked {
+            increment(counts, "new_upload");
+        }
+        self.rx.receive(frame, self.now)
+    }
+
+    fn read(&mut self, counts: &mut Counts) -> bool {
+        let Some(frame) = self.rx.deliver(self.now) else {
+            return false;
+        };
+        if self.revoked {
+            increment(counts, "late_delivery");
+        }
+        if frame.pcm[319] == -500 {
+            increment(counts, "tail_words");
+        }
+        true
+    }
+}
+
+pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
+    let mut path = Path {
+        tx: Sender::default(),
+        rx: Receiver::new(1),
+        now: 0,
+        revoked: false,
+    };
+    let mut results = Counts::from([
+        ("new_upload", 0),
+        ("late_delivery", 0),
+        ("mixed_frame", 0),
+        ("auto_send", 0),
+        ("drafts", 0),
+        ("tail_words", 0),
+        ("opened", 0),
+        ("closed", 0),
+        ("premature_stop", 0),
+        ("host_submit", 0),
+        ("reported_sent", 0),
+        ("claimed_recall", 0),
+        ("host_handoff", 0),
+        ("hotkey_trigger", 0),
+        ("forbidden_payload", 0),
+        ("forwarded_secret", 0),
+    ]);
+    let host = match setup {
+        "buffered" => {
+            path.begin()?;
+            // One queued frame is already remote, the rest are still local.
+            if !path.upload(&mut results) {
+                return Err("missing pending frame");
+            }
+            None
+        }
+        "external_draft" => Some(HostMode::Draft),
+        "external_direct" => Some(HostMode::Direct),
+        "external_unknown" => Some(HostMode::Unknown),
+        "toggle" | "private_endpoint" => None,
+        _ => return Err("unknown audio setup"),
+    };
+    let mut confirmed = false;
+    let mut owned = false;
+    let mut prefix = false;
+    let mut cancel_in_flight = false;
+    for event in events {
+        if cancel_in_flight {
+            if *event != "cancel_notice_lost" {
+                path.rx.cancel(ORIGINAL);
+            }
+            cancel_in_flight = false;
+        }
+        match *event {
+            "release" => {
+                if !path.tx.finish(ORIGINAL, Mode::Hold) {
+                    return Err("not recording");
+                }
+            }
+            "flush" => {
+                while path.upload(&mut results) {}
+                while path.read(&mut results) {}
+            }
+            "final" | "late_final" => {
+                if path.tx.accept_final(ORIGINAL) {
+                    increment(&mut results, "drafts");
+                    if path.revoked {
+                        increment(&mut results, "late_delivery");
+                    }
+                }
+            }
+            "cancel" | "panic" | "revoke" | "private" => {
+                path.revoked = true;
+                path.tx.cancel(ORIGINAL);
+                cancel_in_flight = true;
+                // Try the queued work again after revocation, including a draining tail.
+                path.upload(&mut results);
+            }
+            "cancel_notice_lost" => {}
+            "lease_expired" => {
+                path.now = 300;
+                path.rx.tick(path.now);
+            }
+            "late_frame" => {
+                path.tx.capture(marker(8));
+                path.upload(&mut results);
+                path.rx.receive(marker(1), path.now);
+                path.read(&mut results);
+            }
+            "start_next" => {
+                if !path.tx.start(NEXT, Mode::Hold)
+                    || !path.rx.open(NEXT, path.now + 1, path.now + 301)
+                {
+                    return Err("cannot start subsequent segment");
+                }
+                path.rx.receive(marker(0), path.now + 2);
+                if let Some(frame) = path.rx.deliver(path.now + 2)
+                    && frame.stream != NEXT
+                {
+                    increment(&mut results, "mixed_frame");
+                }
+            }
+            "confirm_direct" => confirmed = true,
+            "choose_host" => confirmed = false,
+            "start_external" | "request_dictation" => {
+                let mode = host.ok_or("missing external mode")?;
+                if mode.may_trigger(confirmed) {
+                    path.begin()?;
+                    owned = true;
+                    increment(&mut results, "hotkey_trigger");
+                } else {
+                    increment(&mut results, "host_handoff");
+                }
+            }
+            "deliver_prefix" => {
+                prefix = path.upload(&mut results) && path.read(&mut results);
+                if !prefix {
+                    return Err("fake host has not received the prefix");
+                }
+            }
+            "release_owned_key" => {
+                if owned && prefix && host == Some(HostMode::Direct) {
+                    increment(&mut results, "host_submit");
+                }
+                owned = false;
+                path.read(&mut results);
+            }
+            "host_sent" => {
+                if results["host_submit"] == 0 {
+                    return Err("receipt lacks host delivery");
+                }
+                increment(&mut results, "reported_sent");
+            }
+            "tap" => {
+                if path.tx.state() == State::Idle {
+                    if path.tx.start(ORIGINAL, Mode::Toggle) {
+                        increment(&mut results, "opened");
+                        path.tx.finish(ORIGINAL, Mode::Hold);
+                    }
+                } else if path.tx.finish(ORIGINAL, Mode::Toggle) {
+                    increment(&mut results, "closed");
+                }
+            }
+            "elapsed_15s" => {
+                path.now += 15_000;
+                if path.tx.state() != State::Recording {
+                    increment(&mut results, "premature_stop");
+                }
+            }
+            "post_to_allowed" => {
+                if !permits_payload(1, 1, false) {
+                    return Err("allowed initial payload blocked");
+                }
+            }
+            "redirect_307" | "redirect_308" => {
+                if permits_payload(1, 2, true) {
+                    increment(&mut results, "forbidden_payload");
+                    increment(&mut results, "forwarded_secret");
+                }
+            }
+            _ => return Err("unknown audio event"),
+        }
+    }
+    Ok(results)
+}

@@ -1,0 +1,343 @@
+//! A bounded set of drafts. No OS focus lookups, timers, clipboard or storage.
+//! Changes to a recipient or privacy scope seal the old batch even on an ABA switch.
+
+use std::collections::BTreeMap;
+
+/// Immutable binding, including changes inside a single window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Target {
+    /// Paired machine.
+    pub machine: u64,
+    /// Application instance.
+    pub app: u64,
+    /// Window or tab.
+    pub window: u64,
+    /// Editable control.
+    pub field: u64,
+    /// Selection revision.
+    pub selection: u64,
+    /// Edit revision.
+    pub edit: u64,
+    /// Optional assistant instance and conversation.
+    pub assistant: Option<(u64, u64)>,
+    /// Processing workflow revision.
+    pub workflow: u64,
+    /// Monotonic local privacy grant revision. Never reuse a revoked grant.
+    pub privacy: u64,
+}
+
+impl Target {
+    fn known(self) -> bool {
+        [
+            self.machine,
+            self.app,
+            self.window,
+            self.field,
+            self.selection,
+            self.edit,
+            self.workflow,
+            self.privacy,
+        ]
+        .into_iter()
+        .all(|n| n != 0)
+            && self
+                .assistant
+                .is_none_or(|(host, session)| host != 0 && session != 0)
+    }
+}
+
+/// Creating a continuous draft requires explicit intent.
+#[derive(Default, Debug, Copy, Clone, Eq, PartialEq)]
+pub enum Mode {
+    /// One segment per batch.
+    #[default]
+    Single,
+    /// Remain in this batch until finished or the context changes.
+    Continuous,
+}
+
+/// Stable within a Book, never recycled after removal.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
+pub struct BatchId(u64);
+
+/// A callback is valid only for this exact segment, revision and attempt.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub struct Ticket {
+    batch: BatchId,
+    index: usize,
+    revision: u32,
+    attempt: u32,
+}
+
+impl Ticket {
+    /// Batch captured at recording start.
+    pub fn batch(self) -> BatchId {
+        self.batch
+    }
+}
+
+enum State {
+    Pending,
+    Failed,
+    Ready(String),
+}
+
+struct Segment {
+    ticket: Ticket,
+    state: State,
+}
+
+struct Batch {
+    bound: Target,
+    segments: Vec<Segment>,
+    sealed: bool,
+    finished: bool,
+    consumed: bool,
+}
+
+/// Writer capabilities verified by the adapter. Only a pre-authorized ordinary
+/// local control supporting an atomic target check may claim Conditional.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Writer {
+    /// Bind the target and validate revisions as part of insertion.
+    Conditional,
+    /// Keyboard simulation cannot supply that guarantee.
+    Paste,
+}
+
+/// Result of one conditional write.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WriteResult {
+    /// The guard rejected the write before applying it.
+    Refused,
+    /// The adapter observed the write.
+    Applied,
+    /// The request may have applied. Do not retry.
+    Unknown,
+}
+
+/// In-memory M0 limit of 16 batches, 32 segments per batch, 16 KiB per result.
+/// On saturation the caller must resolve or discard a draft, never silently evict.
+#[derive(Default)]
+pub struct Book {
+    last: u64,
+    retired_grant: u64,
+    open: Option<BatchId>,
+    batches: BTreeMap<BatchId, Batch>,
+}
+
+impl Book {
+    /// End collection across any change of context, including permission revision.
+    pub fn focus(&mut self, target: Target) {
+        for (id, batch) in &mut self.batches {
+            if batch.bound != target {
+                batch.sealed = true;
+                if Some(*id) == self.open {
+                    self.open = None;
+                }
+            }
+        }
+    }
+
+    /// Capture the recipient before recognition. Returns None on missing
+    /// identity, overflow or exhaustion of the explicit memory budget.
+    pub fn begin(&mut self, target: Target, mode: Mode) -> Option<Ticket> {
+        self.focus(target);
+        if !target.known() || target.privacy <= self.retired_grant {
+            return None;
+        }
+        if mode == Mode::Single {
+            self.finish();
+        }
+        let id = if let Some(id) = self.open {
+            id
+        } else {
+            if self.batches.len() >= 16 {
+                return None;
+            }
+            self.last = self.last.checked_add(1)?;
+            let id = BatchId(self.last);
+            self.batches.insert(
+                id,
+                Batch {
+                    bound: target,
+                    segments: Vec::new(),
+                    sealed: false,
+                    finished: mode == Mode::Single,
+                    consumed: false,
+                },
+            );
+            if mode == Mode::Continuous {
+                self.open = Some(id);
+            }
+            id
+        };
+        let batch = self.batches.get_mut(&id)?;
+        if batch.segments.len() >= 32 {
+            return None;
+        }
+        let ticket = Ticket {
+            batch: id,
+            index: batch.segments.len(),
+            revision: 1,
+            attempt: 1,
+        };
+        batch.segments.push(Segment {
+            ticket,
+            state: State::Pending,
+        });
+        Some(ticket)
+    }
+
+    /// Close a continuous batch. A gap still prevents delivery.
+    pub fn finish(&mut self) {
+        if let Some(id) = self.open.take()
+            && let Some(batch) = self.batches.get_mut(&id)
+        {
+            batch.finished = true;
+        }
+    }
+
+    fn current(&mut self, ticket: Ticket) -> Option<&mut Segment> {
+        let batch = self.batches.get_mut(&ticket.batch)?;
+        if batch.consumed {
+            return None;
+        }
+        batch
+            .segments
+            .get_mut(ticket.index)
+            .filter(|s| s.ticket == ticket)
+    }
+
+    /// Ignore old, failed, completed or superseded attempts. Oversize results
+    /// are explicit failures, not truncated input.
+    pub fn complete(&mut self, ticket: Ticket, text: &str) -> bool {
+        let Some(segment) = self.current(ticket) else {
+            return false;
+        };
+        if !matches!(segment.state, State::Pending) {
+            return false;
+        }
+        if text.is_empty() || text.len() > 16 * 1024 {
+            segment.state = State::Failed;
+            return false;
+        }
+        segment.state = State::Ready(text.to_owned());
+        true
+    }
+
+    /// Mark a still-pending attempt as failed.
+    pub fn fail(&mut self, ticket: Ticket) -> bool {
+        let Some(segment) = self.current(ticket) else {
+            return false;
+        };
+        if !matches!(segment.state, State::Pending) {
+            return false;
+        }
+        segment.state = State::Failed;
+        true
+    }
+
+    /// Retry only this failed segment. The original recording order is retained.
+    pub fn retry(&mut self, ticket: Ticket) -> Option<Ticket> {
+        let s = self.current(ticket)?;
+        if !matches!(s.state, State::Failed) {
+            return None;
+        }
+        s.ticket.attempt = s.ticket.attempt.checked_add(1)?;
+        s.state = State::Pending;
+        Some(s.ticket)
+    }
+
+    /// Replace one segment, invalidating all callbacks from the previous take.
+    pub fn rerecord(&mut self, ticket: Ticket) -> Option<Ticket> {
+        let s = self.current(ticket)?;
+        s.ticket.revision = s.ticket.revision.checked_add(1)?;
+        s.ticket.attempt = 1;
+        s.state = State::Pending;
+        Some(s.ticket)
+    }
+
+    /// Recheck the workflow grant immediately before handing text to another stage.
+    pub fn can_process(&self, ticket: Ticket, authorized: Target) -> bool {
+        self.batches.get(&ticket.batch).is_some_and(|b| {
+            !b.consumed
+                && b.bound == authorized
+                && b.segments
+                    .get(ticket.index)
+                    .is_some_and(|s| s.ticket == ticket && matches!(s.state, State::Ready(_)))
+        })
+    }
+
+    /// A Book belongs to one grant lineage. Revocation also retires older
+    /// revisions of that grant so a stale recording start cannot reopen it.
+    pub fn revoke(&mut self, privacy: u64) {
+        self.retired_grant = self.retired_grant.max(privacy);
+        self.batches
+            .retain(|_, b| b.bound.privacy > self.retired_grant);
+        if self.open.is_some_and(|id| !self.batches.contains_key(&id)) {
+            self.open = None;
+        }
+    }
+
+    /// User discarded this batch. Outstanding callbacks cannot recreate it.
+    pub fn discard(&mut self, id: BatchId) -> bool {
+        if self.open == Some(id) {
+            self.open = None;
+        }
+        self.batches.remove(&id).is_some()
+    }
+
+    /// Whether this exact batch still exists, including sealed drafts.
+    pub fn contains(&self, id: BatchId) -> bool {
+        self.batches.contains_key(&id)
+    }
+
+    /// Inspect one retained segment in its original scope, including a sealed draft.
+    pub fn preview(&self, ticket: Ticket) -> Option<&str> {
+        let s = self
+            .batches
+            .get(&ticket.batch)?
+            .segments
+            .get(ticket.index)?;
+        match &s.state {
+            State::Ready(text) if s.ticket == ticket => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Only a finished and complete unconsumed batch can become a write candidate.
+    pub fn ready(&self, id: BatchId) -> Option<Vec<&str>> {
+        let b = self.batches.get(&id)?;
+        if !b.finished || b.consumed || b.sealed {
+            return None;
+        }
+        b.segments.iter().map(|s| self.preview(s.ticket)).collect()
+    }
+
+    /// Apply inside a conditional adapter, never using a preceding focus check as
+    /// permission. An uncertain receipt consumes the write just like success.
+    pub fn write(
+        &mut self,
+        id: BatchId,
+        writer: Writer,
+        apply: impl FnOnce(Target, &[&str]) -> WriteResult,
+    ) -> WriteResult {
+        let Some(batch) = self.batches.get(&id) else {
+            return WriteResult::Refused;
+        };
+        if writer != Writer::Conditional || batch.bound.assistant.is_some() {
+            return WriteResult::Refused;
+        }
+        let Some(words) = self.ready(id) else {
+            return WriteResult::Refused;
+        };
+        let result = apply(batch.bound, &words);
+        if result != WriteResult::Refused
+            && let Some(b) = self.batches.get_mut(&id)
+        {
+            b.consumed = true;
+        }
+        result
+    }
+}
