@@ -223,7 +223,7 @@ JsonObject devices() {
 namespace {
 JsonObject dispatch(JsonObject const& request,Emitter callback) {
     auto kind=request.GetNamedString(L"type");
-    if(kind==L"ping") return done();
+    if(kind==L"ping") return signalTest()?done():error(L"解码检查失败");
     if(kind==L"vaultGet"||kind==L"vaultSet"||kind==L"vaultForget")return credential(request);
     if(kind==L"foreground"||kind==L"inputs"||kind==L"speech_stop"||kind==L"voice_start"||kind==L"voice_finish"||kind==L"voice_cancel"||kind==L"speak")
         return voiceAction(request,callback);

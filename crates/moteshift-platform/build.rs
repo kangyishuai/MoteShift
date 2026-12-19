@@ -45,6 +45,7 @@ fn main() {
                 "ole32",
                 "windowsapp",
                 "winmm",
+                "cfgmgr32",
                 "sapi",
                 "uuid",
                 "oleaut32",

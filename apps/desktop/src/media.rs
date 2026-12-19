@@ -114,11 +114,30 @@ impl Media {
     pub fn deadline(&self) -> Option<Instant> {
         self.slots
             .iter()
-            .filter(|s| s.sample.is_some() && s.failure.is_some())
-            .map(|s| s.started + KEEP)
+            .filter_map(|s| {
+                if self.capture.as_ref() == Some(&s.job) {
+                    Some(s.started + Duration::from_secs(190))
+                } else if s.sample.is_some() && s.failure.is_some() {
+                    Some(s.started + KEEP)
+                } else {
+                    None
+                }
+            })
             .min()
     }
-    pub fn expire(&mut self) {
+    pub fn expire(&mut self, session: &Session) {
+        if let Some(job) = self.capture.clone()
+            && self
+                .slots
+                .iter()
+                .any(|s| s.job == job && s.started.elapsed() >= Duration::from_secs(190))
+        {
+            self.capture = None;
+            self.remove(&job);
+            self.label = "收音没有完成回执，已在本机停止".into();
+            self.level = 0;
+            let _ = session.call(json!({"type":"voice_cancel","job":job}));
+        }
         for slot in &mut self.slots {
             if slot.failure.is_some() && slot.started.elapsed() >= KEEP {
                 slot.sample = None;
@@ -400,7 +419,7 @@ impl Media {
         callback: impl FnOnce(Reply) + Send + 'static,
     ) -> Result<Option<Value>> {
         let cmd = r["type"].as_str().unwrap_or("");
-        self.expire();
+        self.expire(session);
         if matches!(
             cmd,
             "lock" | "private" | "emergency" | "save" | "rollback" | "import_apply"

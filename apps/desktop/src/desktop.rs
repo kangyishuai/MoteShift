@@ -273,7 +273,7 @@ pub fn launch() -> Result<()> {
         };
         if let Some(until) = media.deadline() {
             if Instant::now() >= until {
-                media.expire();
+                media.expire(session);
                 tell(&view, media.state());
             }
             if !testing && let Some(next) = media.deadline() {

@@ -208,6 +208,9 @@ void computerCapture(std::shared_ptr<Recording> op){
     } catch(...) {op->erase();op->finished=true;}
 }
 
+} // namespace
+#include "Bluetooth.hpp"
+namespace {
 JsonObject voiceAction(const JsonObject& request,Emitter callback) {
     auto kind=request.GetNamedString(L"type");
     if(kind==L"inputs")return microphoneList();
@@ -246,6 +249,11 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
         std::thread(computerCapture,op).detach();
         return done();
     }
-    return error(L"尚未确认遥控器声音来源");
+    if(request.GetNamedString(L"source")==L"remote"){
+        capture=op;
+        mote_ble::start(op);
+        return done();
+    }
+    return error(L"未知音源");
 }
 }
