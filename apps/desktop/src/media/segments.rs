@@ -68,11 +68,13 @@ impl Media {
         s.job = id.clone();
         s.token.stop();
         s.token = permit;
+        let wait = s.wait.take();
         s.prior = s
             .sample
             .take()
             .filter(|_| s.started.elapsed() < KEEP)
             .map(|sample| PriorSample {
+                wait,
                 sample,
                 started: s.started,
                 hints: std::mem::take(&mut s.hints),
@@ -114,6 +116,7 @@ impl Media {
                 && old.started.elapsed() < KEEP
             {
                 s.sample = Some(old.sample);
+                s.wait = old.wait;
                 s.started = old.started;
                 s.hints = old.hints;
                 s.failure = old.reason;
@@ -151,6 +154,7 @@ impl Media {
         }
         s.token.stop();
         s.job = next;
+        s.wait = None;
         s.failure = None;
         s.sample = None;
         s.retaking = false;

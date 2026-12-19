@@ -1,6 +1,9 @@
-//! A separate, native foreground panel. It can only navigate to a page.
-//! Its controls do not subscribe to global input, type or confirm actions.
-use crate::session::native;
+//! Separate foreground panel. Navigation never approves a task. Optional
+//! standby requires a second action here, then a physical remote press.
+use crate::{
+    media::{Media, Stage},
+    session::{Session, native},
+};
 use moteshift::storage::{Result, local_ref};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -24,6 +27,7 @@ const ERROR: &str = "无法打开前台轻面板，请从菜单直接选择功�
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Stay,
+    Arm,
     Close,
     Open(&'static str),
 }
@@ -85,14 +89,104 @@ impl Navigation {
     }
 }
 
+struct Standby {
+    seconds: u64,
+    epoch: u64,
+    job: Option<String>,
+    stage: Option<Stage>,
+    pressed: Option<usize>,
+}
+impl Standby {
+    // Each physical control keeps its role even across the final PCM callback.
+    fn selected(&self) -> usize {
+        match self.stage {
+            None => 0,
+            Some(Stage::Review) => 2,
+            Some(Stage::Ended) => 3,
+            _ => 1,
+        }
+    }
+    fn choose(&self, index: usize) -> Outcome {
+        if index == 1 {
+            return Outcome::Close;
+        }
+        if index != self.selected() {
+            return Outcome::Stay;
+        }
+        match index {
+            0 => Outcome::Arm,
+            2 | 3 => Outcome::Open("voice"),
+            _ => Outcome::Stay,
+        }
+    }
+    fn release(&mut self) -> Outcome {
+        self.pressed
+            .take()
+            .map_or(Outcome::Stay, |v| self.choose(v))
+    }
+    fn caption(&self) -> (&'static str, &'static str, &'static str) {
+        match self.stage {
+            None => (
+                "轻遥    ·    等下一句",
+                "确认后核对遥控器。请保持这个面板在前台。",
+                match self.seconds {
+                    900 => "开始等待 15 分钟",
+                    3600 => "开始等待 1 小时",
+                    _ => "开始等待 25 小时",
+                },
+            ),
+            Some(Stage::Connecting) => ("正在核对遥控器", "请稍等，蓝牙就绪后再开口。", "取消等待"),
+            Some(Stage::Ready) => (
+                "等待语音键    ·    仅收一段",
+                "按住遥控器语音键说话，松开后先留在本机。",
+                "取消等待",
+            ),
+            Some(Stage::Starting) => (
+                "已收到语音键    ·    等待声音",
+                "准备接收第一帧，松开语音键结束。",
+                "取消本段",
+            ),
+            Some(Stage::Hearing) => (
+                "正在听    ·    遥控器麦克风",
+                "说完松开，录音只在本机内存中保留。",
+                "取消本段",
+            ),
+            Some(Stage::Review) => (
+                "收到一段声音    ·    尚未发送",
+                "保留 5 分钟。失焦、关闭和超时会清除本段。",
+                "核对识别服务",
+            ),
+            Some(Stage::Ended) => (
+                "等待已结束    ·    没有发送声音",
+                "请检查连接、身份与蓝牙权限，再重新开始。",
+                "返回语音草稿",
+            ),
+        }
+    }
+}
+
 pub struct Panel {
     window: Window,
     epoch: String,
     nav: Navigation,
+    standby: Option<Standby>,
     warning: Option<&'static str>,
 }
 
 impl Panel {
+    fn handle(window: &Window) -> usize {
+        #[cfg(target_os = "macos")]
+        let handle = {
+            use tao::platform::macos::WindowExtMacOS;
+            window.ns_window() as usize
+        };
+        #[cfg(target_os = "windows")]
+        let handle = {
+            use tao::platform::windows::WindowExtWindows;
+            window.hwnd() as usize
+        };
+        handle
+    }
     pub fn open<M: 'static>(
         target: &EventLoopWindowTarget<M>,
         scale: u16,
@@ -111,20 +205,12 @@ impl Panel {
             .build(target)
             .map_err(|_| ERROR)?;
         let epoch = format!("{:016x}", local_ref()?);
-        #[cfg(target_os = "macos")]
-        let handle = {
-            use tao::platform::macos::WindowExtMacOS;
-            window.ns_window() as usize
-        };
-        #[cfg(target_os = "windows")]
-        let handle = {
-            use tao::platform::windows::WindowExtWindows;
-            window.hwnd() as usize
-        };
+        let handle = Self::handle(&window);
         let mut panel = Self {
             window,
             epoch,
             nav: Navigation::default(),
+            standby: None,
             warning: None,
         };
         let labels = PAGES.map(|(_, title)| title);
@@ -146,7 +232,9 @@ impl Panel {
         Ok(panel)
     }
     fn front(&self) -> bool {
-        native(json!({"type":"compactState","token":self.epoch})).is_ok_and(|r| r["front"] == true)
+        let armed = self.standby.as_ref().is_some_and(|w| w.job.is_some());
+        native(json!({"type":"compactState","token":self.epoch}))
+            .is_ok_and(|r| r["front"] == true && (!armed || r["interrupted"] == false))
     }
     pub fn id(&self) -> WindowId {
         self.window.id()
@@ -162,6 +250,76 @@ impl Panel {
         self.window.set_focus();
     }
 
+    pub fn offer(&mut self, seconds: u64, epoch: u64) -> Result<()> {
+        self.nav.selection = 0;
+        self.nav.held = None;
+        self.standby = Some(Standby {
+            seconds,
+            epoch,
+            job: None,
+            stage: None,
+            pressed: None,
+        });
+        self.paint()
+    }
+    pub fn arm(&mut self, media: &mut Media, session: &Session) -> Result<()> {
+        if !native(json!({"type":"compactState","token":self.epoch,"claim":true}))
+            .is_ok_and(|r| r["front"] == true && r["interrupted"] == false)
+        {
+            return Err("请先回到轻面板");
+        }
+        let Some(wait) = self.standby.as_mut().filter(|v| v.stage.is_none()) else {
+            return Err(ERROR);
+        };
+        match media.standby(session, wait.seconds, wait.epoch) {
+            Ok(job) => {
+                wait.job = Some(job);
+                wait.stage = Some(Stage::Connecting);
+            }
+            Err(_) => wait.stage = Some(Stage::Ended),
+        }
+        self.paint()
+    }
+    pub fn check(&mut self, media: &Media) -> Result<()> {
+        let Some(w) = self.standby.as_mut() else {
+            return Ok(());
+        };
+        let Some(job) = w.job.as_deref() else {
+            return Ok(());
+        };
+        let stage = media.standby_state(job);
+        if w.stage != Some(stage) {
+            w.stage = Some(stage);
+            self.paint()?;
+        }
+        if !self.front() {
+            return Err("面板已失焦");
+        }
+        Ok(())
+    }
+    pub fn cancel(&mut self, media: &mut Media, session: &Session) {
+        if let Some(w) = self.standby.take()
+            && let Some(job) = w.job
+        {
+            media.cancel_standby(session, &job);
+        }
+    }
+    pub fn transfer(&self, window: &Window, media: &Media) -> bool {
+        let Some(w) = self.standby.as_ref() else {
+            return false;
+        };
+        let Some(job) = w.job.as_deref() else {
+            return false;
+        };
+        if w.epoch != media.gate.epoch() || media.standby_state(job) != Stage::Review {
+            return false;
+        }
+        native(json!({"type":"compactState","token":self.epoch,"into":Self::handle(window).to_string()}))
+            .is_ok_and(|r|r["moved"]==true)
+    }
+    pub fn standby_panel(&self) -> bool {
+        self.standby.is_some()
+    }
     fn paint(&self) -> Result<()> {
         let active = self.nav.since.is_some() && self.front();
         let hint = if active {
@@ -170,10 +328,20 @@ impl Panel {
         } else {
             "请先点面板获得焦点，原按键仍可能作用于其他窗口"
         };
+        let (title, help, action) = self.standby.as_ref().map(Standby::caption).unwrap_or((
+            "轻遥    ·    仅控制本机",
+            hint,
+            "",
+        ));
+        let selected = self
+            .standby
+            .as_ref()
+            .map_or(self.nav.selection, Standby::selected);
         let info = native(json!({"type":"compactPaint","token":self.epoch,
-            "title":if active{"轻遥    ·    仅控制本机"}else{"轻遥    ·    前台操作已暂停"},
-            "hint":hint,"selected":self.nav.selection,"enabled":active}))?;
-        if info["selected"].as_u64() != Some(self.nav.selection as u64) {
+            "title":if active{title}else{"轻遥    ·    前台操作已暂停"},
+            "hint":if active{self.warning.unwrap_or(help)}else{hint},"action":action,
+            "selected":selected,"enabled":active}))?;
+        if info["selected"].as_u64() != Some(selected as u64) {
             return Err(ERROR);
         }
         Ok(())
@@ -213,6 +381,11 @@ impl Panel {
                 if !self.front() {
                     self.nav.focus(false, now);
                 } else {
+                    if event.state == ElementState::Pressed
+                        && let Some(w) = self.standby.as_mut()
+                    {
+                        w.pressed = Some(w.selected());
+                    }
                     outcome = self.nav.edge(
                         event.physical_key,
                         event.state == ElementState::Pressed,
@@ -223,12 +396,28 @@ impl Panel {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {}
             _ => return Outcome::Stay,
         }
+        if let Some(wait) = self.standby.as_mut() {
+            self.nav.selection = 0;
+            if self.nav.since.is_none() && wait.job.is_some() {
+                return Outcome::Close;
+            }
+            if matches!(outcome, Outcome::Open(_)) {
+                return wait.release();
+            }
+        }
         if outcome == Outcome::Stay && self.paint().is_err() {
             return Outcome::Close;
         }
         outcome
     }
     pub fn click(&self, r: &Value) -> Outcome {
+        if r["type"] == "compactPick"
+            && r["token"] == self.epoch
+            && self.standby.is_some()
+            && r["index"] == 1
+        {
+            return Outcome::Close;
+        }
         if r["type"] == "compactPick"
             && r["token"] == self.epoch
             && self.nav.held.is_none()
@@ -239,6 +428,9 @@ impl Panel {
             && let Some((key, _)) = PAGES.get(i)
             && self.front()
         {
+            if let Some(w) = &self.standby {
+                return w.choose(i);
+            }
             return Outcome::Open(key);
         }
         Outcome::Stay
@@ -246,6 +438,20 @@ impl Panel {
     pub fn verify(&mut self) -> Result<()> {
         for i in 0..PAGES.len() {
             self.nav.selection = i;
+            self.paint()?;
+        }
+        self.offer(900, 0)?;
+        for stage in [
+            Stage::Connecting,
+            Stage::Ready,
+            Stage::Starting,
+            Stage::Hearing,
+            Stage::Review,
+            Stage::Ended,
+        ] {
+            if let Some(w) = self.standby.as_mut() {
+                w.stage = Some(stage);
+            }
             self.paint()?;
         }
         if self.front()
@@ -266,6 +472,28 @@ impl Drop for Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cancel_survives_last_frame_and_stale_review_cannot_arm() {
+        let mut w = Standby {
+            seconds: 900,
+            epoch: 0,
+            job: None,
+            stage: None,
+            pressed: None,
+        };
+        assert_eq!(w.choose(0), Outcome::Arm);
+        w.stage = Some(Stage::Hearing);
+        w.pressed = Some(w.selected());
+        w.stage = Some(Stage::Review);
+        assert_eq!(w.release(), Outcome::Close);
+        assert_eq!(w.choose(1), Outcome::Close);
+        assert_eq!(w.choose(0), Outcome::Stay);
+        assert_eq!(w.choose(2), Outcome::Open("voice"));
+        w.pressed = Some(w.selected());
+        w.stage = Some(Stage::Ended);
+        assert_eq!(w.release(), Outcome::Stay);
+        assert_eq!(w.choose(1), Outcome::Close);
+    }
     #[test]
     fn foreground_only_release_once_and_disarm_on_focus_loss() {
         use KeyCode::{ArrowLeft, Enter, Escape};

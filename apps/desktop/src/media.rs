@@ -4,6 +4,7 @@ mod providers;
 pub use gate::Gate;
 use gate::Permit;
 mod segments;
+mod standby;
 use crate::{selection::Scope, session::Session};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use moteshift::{
@@ -14,6 +15,7 @@ use moteshift::{
 };
 use moteshift_core::draft::{Book, Mode, Target, Ticket};
 use serde_json::{Value, json};
+pub use standby::Stage;
 use std::{
     collections::BTreeMap,
     sync::Arc,
@@ -43,17 +45,19 @@ enum Source {
 struct Timing {
     ready: Option<u64>,
     first: Option<u64>,
+    press: Option<u64>,
     duration: Option<u64>,
     transfer: Option<Measurement>,
 }
 impl Timing {
     fn snapshot(&self) -> Value {
-        json!({"ready":self.ready,"first":self.first,"audio":self.duration,
+        json!({"ready":self.ready,"first":self.first,"pressFrame":self.first.zip(self.press).and_then(|(f,p)|f.checked_sub(p)),"audio":self.duration,
             "response":self.transfer.map(|m|m.response_ms),
             "total":self.transfer.map(|m|m.total_ms),"model":self.transfer.and_then(|m|m.model_ms)})
     }
 }
 struct PriorSample {
+    wait: Option<standby::Wait>,
     sample: Arc<Vec<u8>>,
     started: Instant,
     hints: Vec<String>,
@@ -65,6 +69,7 @@ struct Review {
     expires: Instant,
 }
 struct Segment {
+    wait: Option<standby::Wait>,
     span: Option<Scope>,
     prior: Option<PriorSample>,
     group: Option<String>,
@@ -145,7 +150,7 @@ impl Media {
             json!({"job":s.job,"order":i+1,"text":output,"original":s.original,"service":s.service.name,"serviceId":s.service.id,"attempt":s.attempt,
                 "span":s.span.as_ref().map(Scope::summary),"group":s.group,"retaking":s.retaking,"undo":s.undo,"kind":s.service.kind,"time":s.timing.snapshot(),
                 "risk":risk,"error":s.failure,"adopted":s.adopted,"capturing":self.capture.as_ref()==Some(&s.job),
-                "retry":s.failure.is_some() && s.sample.is_some() && s.started.elapsed()<KEEP})
+                "deferred":s.deferred(),"retry":!s.token.stopped()&&s.failure.is_some() && s.sample.is_some() && s.started.elapsed()<KEEP})
         }).collect();
         let battery = self
             .battery
@@ -163,9 +168,7 @@ impl Media {
                         s.prior
                             .as_ref()
                             .map(|a| a.started + KEEP)
-                            .map_or(s.started + Duration::from_secs(190), |t| {
-                                t.min(s.started + Duration::from_secs(190))
-                            }),
+                            .map_or(s.cutoff(), |t| t.min(s.cutoff())),
                     )
                 } else if s.sample.is_some() && s.failure.is_some() {
                     Some(s.started + KEEP)
@@ -195,7 +198,7 @@ impl Media {
             && self
                 .slots
                 .iter()
-                .any(|s| s.job == job && s.started.elapsed() >= Duration::from_secs(190))
+                .any(|s| s.job == job && Instant::now() >= s.cutoff())
         {
             self.capture = None;
             self.cancel_take(&job);
@@ -212,6 +215,9 @@ impl Media {
                 slot.prior = None;
             }
             if slot.failure.is_some() && slot.started.elapsed() >= KEEP {
+                if slot.wait.take().is_some() {
+                    slot.failure = Some("录音已过期，未发送声音");
+                }
                 slot.sample = None;
             }
         }
@@ -275,6 +281,7 @@ impl Media {
         }
         for slot in &mut self.slots {
             slot.token.stop();
+            slot.wait = None;
             slot.sample = None;
             slot.prior = None;
             if self.book.preview(slot.ticket).is_none() {
@@ -320,6 +327,7 @@ impl Media {
         };
         let ticket = self.book.begin(dest, mode).ok_or("请先处理已有草稿")?;
         self.slots.push(Segment {
+            wait: None,
             prior: None,
             span: None,
             group: self.group.clone(),
@@ -471,6 +479,16 @@ impl Media {
         if self.capture.as_deref() != Some(job) || session.locked || session.no_retention() {
             return Ok(false);
         }
+        if event["type"] == "capture"
+            && let Some(slot) = self.slots.iter_mut().find(|s| s.job == job)
+            && let Some(hold) = slot.wait.as_mut()
+            && (slot.token.stopped()
+                || !hold.change(event["phase"].as_str().unwrap_or(""), Instant::now()))
+        {
+            self.cancel_standby(session, job);
+            self.label = event["label"].as_str().unwrap_or("等待已中断").to_string();
+            return Ok(true);
+        }
         match event["type"].as_str() {
             Some("capture") => {
                 let phase = event["phase"].as_str().ok_or("声音状态缺失")?;
@@ -480,6 +498,9 @@ impl Media {
                     let ms = s.started.elapsed().as_millis() as u64;
                     if phase == "ready" && s.timing.ready.is_none() {
                         s.timing.ready = Some(ms);
+                    }
+                    if phase == "starting" && s.timing.press.is_none() {
+                        s.timing.press = Some(ms);
                     }
                     if phase == "listening" && s.timing.first.is_none() {
                         s.timing.first = Some(ms);
@@ -510,6 +531,9 @@ impl Media {
                     self.cancel_take(job);
                     return Err("音频格式不正确");
                 };
+                if self.slots.iter().any(|s| s.job == job && s.wait.is_some()) {
+                    return self.retain_standby(session, job, bytes);
+                }
                 let s = self
                     .slots
                     .iter_mut()
@@ -838,6 +862,7 @@ impl Media {
                 s.token.stop();
                 s.token = token;
                 s.service = service;
+                s.wait = None;
                 s.hints.clone_from(&hotwords);
                 s.timing.transfer = None;
                 s.failure = None;
@@ -929,7 +954,7 @@ mod tests {
     use super::*;
     use moteshift::storage::Store;
 
-    fn fixture(run: impl FnOnce(&mut Media, &mut Session) -> Result<()>) -> Result<()> {
+    pub(super) fn fixture(run: impl FnOnce(&mut Media, &mut Session) -> Result<()>) -> Result<()> {
         let path = std::env::temp_dir().join(format!("mote-media-{}", local_ref()?));
         let mut session = Session::new(Store::open(&path)?, true)?;
         let result = run(&mut Media::default(), &mut session);

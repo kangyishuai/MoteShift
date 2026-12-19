@@ -14,12 +14,14 @@ static NSDictionary *measureHost(void){
 }
 @interface MSCompact : NSObject
 @property(nonatomic,weak) NSWindow *owner;
+@property(nonatomic) BOOL interrupted;
 @property(nonatomic,copy) NSString *token;
 @property(nonatomic,strong) NSTextField *headline;
 @property(nonatomic,strong) NSTextField *hint;
 @property(nonatomic,strong) NSMutableArray<NSButton *> *buttons;
 @end
 @implementation MSCompact
+- (void)left:(NSNotification*)note {(void)note; self.interrupted=YES;}
 - (void)pressed:(NSButton *)sender {
     if(!NSApp.active||self.owner!=NSApp.keyWindow||![self.buttons containsObject:sender]||!sender.enabled)return;
     emitEvent(@{@"type":@"compactPick",@"token":self.token,@"index":@(sender.tag)});
@@ -38,6 +40,7 @@ static NSDictionary *compactOperation(NSDictionary *r) {
         }
         if(!window || window.visible || !window.contentView)return fail(@"窗口已变化");
         msPanel=[MSCompact new];msPanel.owner=window;msPanel.token=token;
+        [NSNotificationCenter.defaultCenter addObserver:msPanel selector:@selector(left:) name:NSApplicationDidResignActiveNotification object:NSApp];
         msPanel.headline=[NSTextField labelWithString:@""];
         msPanel.hint=[NSTextField labelWithString:@""];
         msPanel.hint.textColor=NSColor.secondaryLabelColor;
@@ -56,6 +59,7 @@ static NSDictionary *compactOperation(NSDictionary *r) {
     }
     if(![msPanel.token isEqual:token])return fail(@"面板已关闭");
     if([cmd isEqual:@"compactEnd"]){
+        [NSNotificationCenter.defaultCenter removeObserver:msPanel];
         for(NSButton *b in msPanel.buttons){b.target=nil;[b removeFromSuperview];}
         [msPanel.headline removeFromSuperview];[msPanel.hint removeFromSuperview];msPanel=nil;
         return ok();
@@ -63,7 +67,17 @@ static NSDictionary *compactOperation(NSDictionary *r) {
     NSWindow *owner=msPanel.owner;
     if(!owner)return fail(@"面板不可用");
     BOOL front=NSApp.active&&owner.keyWindow&&owner.visible&&!owner.miniaturized;
-    if([cmd isEqual:@"compactState"])return @{@"front":@(front)};
+    if([cmd isEqual:@"compactState"]){
+        if([r[@"claim"] boolValue]&&front)msPanel.interrupted=NO;
+        NSWindow *current=NSApp.keyWindow;
+        BOOL moved=NO;
+        if(r[@"into"]&&current){
+            uint64_t into=strtoull([r[@"into"] UTF8String],NULL,10);
+            moved=NSApp.active&&current!=owner&&current.visible&&!current.miniaturized&&
+                !msPanel.interrupted&&(uintptr_t)(__bridge void*)current==into;
+        }
+        return @{@"front":@(front),@"interrupted":@(msPanel.interrupted),@"moved":@(moved)};
+    }
     if(![cmd isEqual:@"compactPaint"])return fail(@"不支持该面板操作");
     NSRect bounds=owner.contentView.bounds;
     CGFloat z=MIN(bounds.size.width/472.0,bounds.size.height/156.0);
@@ -74,10 +88,18 @@ static NSDictionary *compactOperation(NSDictionary *r) {
     msPanel.hint.font=[NSFont systemFontOfSize:12*z];
     msPanel.hint.frame=NSMakeRect(20*z,14*z,432*z,22*z);
     msPanel.hint.stringValue=r[@"hint"];
+    NSString *action=r[@"action"];
+    BOOL one=[action isKindOfClass:NSString.class]&&action.length>0;
     for(NSButton *b in msPanel.buttons){
-        b.frame=NSMakeRect((18+89*b.tag)*z,52*z,80*z,47*z);
+        b.hidden=one&&b.tag!=1&&b.tag!=selected;
+        if(one&&!b.hidden){
+            NSString *label=b.tag==1?@"取消并收起":action;
+            b.title=label;b.accessibilityLabel=label;
+        }
+        b.frame=one?NSMakeRect((b.tag==1?300:18)*z,52*z,(b.tag==1?154:272)*z,47*z)
+                   :NSMakeRect((18+89*b.tag)*z,52*z,80*z,47*z);
         b.font=[NSFont systemFontOfSize:14*z weight:NSFontWeightMedium];
-        b.enabled=[r[@"enabled"] boolValue]&&front;
+        b.enabled=!b.hidden&&[r[@"enabled"] boolValue]&&front;
         BOOL focus=selected==b.tag;
         b.bezelColor=focus?[NSColor colorWithSRGBRed:0.0 green:0.45 blue:0.39 alpha:1]:nil;
         b.contentTintColor=focus?NSColor.whiteColor:nil;

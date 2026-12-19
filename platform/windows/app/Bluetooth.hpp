@@ -6,6 +6,7 @@
 extern "C" const DEVPROPKEY* ms_instance_key() noexcept;
 extern "C" const DEVPROPKEY* ms_container_key() noexcept;
 #include <mutex>
+#include <condition_variable>
 #include <winrt/Windows.Devices.Bluetooth.h>
 #include <winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h>
 #include <winrt/Windows.Devices.Enumeration.h>
@@ -74,6 +75,8 @@ struct StreamState {
     enum class Stage {Negotiating, Offer, Ready, Active, Ending, Closed};
     Stage stage=Stage::Negotiating;
     std::mutex guard;
+    std::condition_variable wake;
+    Clock::time_point readyUntil{};
     std::shared_ptr<Recording> recording;
     Signal decoder{};
     unsigned serial=0;
@@ -99,10 +102,11 @@ struct StreamState {
                     }
                     stage=Stage::Offer;
                 }else if (b[0]==4){
-                    if(stage!=Stage::Ready || b.size()<4 || b[1]!=3 || b[2]!=2 || !b[3] || b[3]>128){
+                    if(stage!=Stage::Ready || now>=readyUntil || b.size()<4 || b[1]!=3 || b[2]!=2 || !b[3] || b[3]>128){
                         reject();return;
                     }
                     serial=b[3];started=now;stage=Stage::Active;
+                    wake.notify_one();
                     recording->state(L"starting",L"按键已收到，等待首帧");
                 }else if(b[0]==10 && (stage==Stage::Active||stage==Stage::Ending)) {
                     if(b.size()<7 || b[1]!=2 || b[2]*256u+b[3]!=decoder.samples/240 ||
@@ -178,7 +182,7 @@ struct HidWatch {
         return ERROR_SUCCESS;
     }
     bool begin(const std::shared_ptr<Recording>& op){
-        if(!op->feedOnly)return true;
+        if(!op->feedOnly&&op->holdSeconds==45)return true;
         CM_NOTIFY_FILTER filter{};
         filter.cbSize=sizeof(filter);
         filter.FilterType=CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;
@@ -252,17 +256,20 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
         if(bounded(tx.WriteValueAsync(packet,GattWriteOption::WriteWithoutResponse))!=GattCommunicationStatus::Success)
             throw std::runtime_error("offer");
         auto deadline=Clock::now()+seconds(10);
-        while(Clock::now()<deadline && op->active() && !op->cancelled &&
+        while(op->active() && !op->cancelled &&
               device.ConnectionStatus()==BluetoothConnectionStatus::Connected) {
             bool enable=false;
             {
                 std::lock_guard<std::mutex> lock(state->guard);
                 if(!state->valid())break;
+                auto now=Clock::now();
+                if(state->stage==StreamState::Stage::Ending){
+                    if(state->stopped-state->started>=seconds(65))break;
+                    if(now-state->stopped>=milliseconds(80)){ok=state->decoder.peak>0;break;}
+                }else if(state->stage==StreamState::Stage::Active){
+                    if(now-state->started>=seconds(65))break;
+                }else if(now>=deadline)break;
                 if(state->stage==StreamState::Stage::Offer) enable=true;
-                if(state->stage==StreamState::Stage::Ending && Clock::now()-state->stopped>=milliseconds(80)){
-                    ok=state->decoder.peak>0;break;
-                }
-                if(state->stage==StreamState::Stage::Active) deadline=state->started+seconds(65);
             }
             if(enable){
                 if(!same())break;
@@ -273,10 +280,20 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
                 std::lock_guard<std::mutex> lock(state->guard);
                 if(!state->valid())break;
                 state->stage=StreamState::Stage::Ready;
-                deadline=Clock::now()+seconds(45);
+                deadline=(op->holdSeconds>45?op->armedAt:Clock::now())+seconds(op->holdSeconds);
+                if(Clock::now()>=deadline)break;
+                state->readyUntil=deadline;
                 op->state(L"ready",L"按住遥控器语音键，说完松开");
             }
-            std::this_thread::sleep_for(milliseconds(20));
+            std::unique_lock<std::mutex> waitLock(state->guard);
+            if(state->stage==StreamState::Stage::Ready&&op->holdSeconds>45){
+                state->wake.wait_for(waitLock,milliseconds(240),[&](){
+                    return state->stage!=StreamState::Stage::Ready||op->cancelled.load();
+                });
+            }else{
+                waitLock.unlock();
+                std::this_thread::sleep_for(milliseconds(20));
+            }
         }
     }catch(...){ok=false;}
     unsigned stream=0;
