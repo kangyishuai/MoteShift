@@ -36,7 +36,7 @@ jobs:
   check:
     name: Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 22
     strategy:
       fail-fast: false
       matrix:
@@ -57,10 +57,16 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
           key: crates-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Use the desktop deployment target for all macOS builds
+        if: runner.os == 'macOS'
+        run: echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
       - name: Inspect toolchain
         run: python -B tools/dev.py doctor
       - name: Verify specification, tooling and Rust workspace
         run: python -B tools/dev.py check
+      - name: Verify the temporary desktop ZIP and unpacked program
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        run: python -B tools/build_desktop.py --debug --verify-only
 
   gate:
     name: Gate
