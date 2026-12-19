@@ -17,7 +17,7 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const urgentAudio=new Map();
 function native(type,data={}){
-    const key=type==='voice_unlist'?data.list:type==='voice_cancel'?data.job:null;
+    const key=type==='voice_unlist'?data.list:type==='voice_cancel'?data.job:type==='live_drop'?data.token:null;
     if(!key)return postNative(type,data,false);
     const id=type+'-'+key;
     if(urgentAudio.has(id))return urgentAudio.get(id);
@@ -29,7 +29,7 @@ function native(type,data={}){
 }
 const postNative=(type,data,retire)=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_unlist','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
+    const urgent=['lock','private','emergency','voice_unlist','live_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
     if(!retire&&!['practice_stop','routine_stop','player_stop','speech_stop','emergency','lock'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
     const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:120000);
     calls.set(id,{resolve,reject,timeout});
@@ -73,6 +73,7 @@ window.moteReceive=payload=>{
     }
     if(payload.type==='peer')peerState(payload);
     if(payload.type==='peerStep')peerNavigate(payload.token).catch(report);
+    if(payload.type==='livePulse'){liveHeartbeat(payload);return;}
     if(payload.type==='voice')voiceEvent(payload);
     if(payload.type==='tasksRefresh'&&state&&!state.locked&&!state.private){
         if(payload.message)notify(payload.message);
@@ -100,6 +101,7 @@ function row(action,ico,title,caption,extra='',style=''){
 const empty=(name,title,description,actions='')=>'<div class="empty">'+tile(name)+'<h3>'+h(title)+'</h3><p>'+h(description)+'</p>'+actions+'</div>';
 const title=(name,sub,controls='')=>'<header><div><h1>'+h(name)+'</h1><p class="lead">'+h(sub)+'</p></div><div class="actions">'+controls+'</div></header>';
 function confirmDialog(name,body,accept,run,destructive=false,owner=null){
+    if((livePrompt||liveOwner)&&owner!=='stream')leaveLive();
     if(inputSession&&inputSession!==owner)endInput();
     if((computerPanel||micSheet)&&owner!=='mic')closeComputer();
     if((outputJob||speechPreview)&&owner!=='speech')dropSpeech();
@@ -110,10 +112,11 @@ function confirmDialog(name,body,accept,run,destructive=false,owner=null){
     if(!dom.dialog.open)dom.dialog.showModal();
     newDialogFocus();
 }
-function dismiss(){if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
-dom.dialog.addEventListener('cancel',()=>{if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
+function dismiss(){if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
+dom.dialog.addEventListener('cancel',()=>{if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
+    if(livePrompt)closeLivePrompt();
     focusCycle++;cancelGestures();
     if(computerPanel||micSheet)closeComputer();
     dropSpeech();endInput();discardQuestions();dropRewrite();dropReport();stopVersionCheck();patchConfirmation=false;
@@ -142,7 +145,7 @@ function appearance(){
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>state&&appearance());
 function cover(){
-    contextVersion++;dismiss();cancelGestures();
+    leaveLive();contextVersion++;dismiss();cancelGestures();
     activeView++;winList=[];voiceStatus={phase:'idle'};delete actions.restoreText;
     leaveCable();leavePointer();leavePlayers();clearRoutines();leaveLayer();keySource=null;peerClear();clearTasks();state.locked=true;state.draft='';
     render();
@@ -160,6 +163,7 @@ function render(){
 function go(key){
     if(!Object.hasOwn(pages,key))return;
     if(inputSession)endInput();
+    if(page==='voice')leaveLive();
     if(page==='cable')leaveCable();
     if(page==='pointer')leavePointer();
     if(page==='players')leavePlayers();
@@ -168,7 +172,7 @@ function go(key){
         dropSpeech();api('speech_stop').catch(()=>{});
     }
     if(page==='voice'&&key!=='voice'&&(voiceStatus.group||voiceStatus.destination?.bound||destinationReview))api('voice_leave').then(voiceEvent).catch(report);
-    if(page==='voice'&&key!=='voice'&&voiceStatus.phase!=='idle'){api('voice_cancel',{job:voiceStatus.job}).then(voiceEvent).catch(report);}
+    if(page==='voice'&&key!=='voice'&&!voiceStatus.live&&voiceStatus.phase!=='idle'){api('voice_cancel',{job:voiceStatus.job}).then(voiceEvent).catch(report);}
     if(page==='windows'&&key!=='windows'){api('leave_windows').catch(()=>{});}
     if(page==='peer'&&key!=='peer'&&(windowGrantPending||peers.offering||peers.sharing?.length||peers.choices?.length)){
         windowGrantPending=null;peerDo('stop').catch(report);
@@ -197,6 +201,7 @@ async function refresh(){
     return true;
 }
 async function save(prefs,clearSession=false){
+    if(livePrompt||liveOwner)leaveLive();
     let updated;
     try{updated=await api('save',{revision:state.revision,preferences:prefs,clear_session:clearSession});}
     catch(e){
@@ -293,16 +298,18 @@ function agents(){
 }
 function voice(){
     const p=state.preferences;
-    const editable=['W01','W02','W05'].includes(p.workflow);
+    const editable=['W01','W02','W05'].includes(p.workflow),live=liveControls(),excerpt=liveView();
     return title('语音草稿','确认内容后再复制或改投。听写不会执行命令。',jump('cable','声音转接')+btn('history','历史','history')+btn('services','服务','settings'))+
         '<div class="stack"><section class="panel stack"><div class="voicebar">'+tile('wave')+'<div class="body"><h2 id="captureState">'+
         h(voiceStatus.label||'等待开始')+'</h2><div class="small" id="captureRoute">'+h(audioRoute())+'</div><div class="level"><i id="level" style="width:0"></i></div></div>'+
         '<div class="actions" id="captureButtons">'+mediaButtons()+'</div></div>'+
+        '<div id="liveControls" '+(live?'':'hidden')+'>'+live+'</div>'+
+        '<div id="liveExcerpt" '+(excerpt?'':'hidden')+'>'+excerpt+'</div>'+
         '<div id="returnTarget">'+destinationTile()+'</div>'+
         '<div id="grouping">'+grouping()+'</div>'+
         '<div class="cols">'+field('本次工作流',select('flowSelect',workflowOptions,p.workflow))+field('处理范围',select('boundary',modeNames,p.boundary))+'</div>'+
         (state.private?'<div class="alert">隐私模式已打开。暂停收音、外发、复制和历史记录。</div>':'')+'</section>'+
-        '<div id="segments" '+(voiceStatus.rows?.length?'':'hidden')+'>'+mediaRows()+'</div>'+
+        '<div id="segments" '+(hasSegments()?'':'hidden')+'>'+mediaRows()+'</div>'+
         '<section class="panel stack"><div class="spread"><h2>编辑草稿</h2><div class="actions"><span id="charCount" class="small">'+[...state.draft].length+' 字</span>'+btn('startInput','用已有输入法','edit','chip',state.private?'disabled':'')+'</div></div>'+
         area('editor',state.draft,'可以在这里手动输入，或接收听写结果…','class="editor" aria-label="编辑草稿" maxlength="16000"')+
         '<p class="small" id="selectionSize"></p>'+
@@ -440,7 +447,7 @@ const actions={
     }),
     workflowSave:()=>update({custom_prompt:$('#customPrompt').value}),
     services:()=>{tab='service';go('settings');},
-    ...serviceActions(),
+    ...serviceActions(),addLive:()=>registerRealtime(),chooseLive,
     backup:()=>confirmDialog('保存备份','<p>备份内有你编写的词表和提示词。请保存在受信任的位置。</p>','选择位置',async()=>{if(!(await api('backup')).cancelled)notify('配置已导出');}),
     import:async()=>{
         const info=await api('import_preview');if(info.cancelled)return;
@@ -492,6 +499,7 @@ const actions={
 document.addEventListener('click',e=>{
     const b=e.target.closest('button[data-action]');
     if(!b||b.disabled)return;
+    if(liveOwner&&b.dataset.action!=='cancelAudio')leaveLive();
     const action=actions[b.dataset.action];
     if(typeof action==='function')Promise.resolve().then(()=>action(b)).catch(report);
 });
@@ -499,6 +507,7 @@ document.addEventListener('input',e=>{
     if(e.target.tagName!=='SELECT')routineChange(e.target);
     if(e.target.id==='query')renderWindows();
     if(e.target.id==='editor'){
+        if(liveOwner)leaveLive();
         const before=state.draft,edit=state.edit;
         userEdit++;state.draft=e.target.value;selectionHint();
         if(edit)state.edit=String(BigInt(edit)+1n);
@@ -538,7 +547,18 @@ document.addEventListener('change',e=>{
         confirmDialog('更改处理范围','<p>将改为“'+h(modeNames[next])+'”。仅修改允许范围，不会主动发送内容。</p>','确认更改',()=>update({boundary:next}));
     }
 });
-let pressed=null,pendingTap=null;
+let pressed=null,pendingTap=null,voiceHeld=false;
+// One push-to-talk press may also produce F5 in this foreground view.
+// Keep its release here even when capture ends between the two edges.
+function voiceKey(e,down){
+    if(e.code!=='F5'&&e.key!=='F5')return false;
+    const captured=liveOwner||livePrompt||page==='cable'&&patch.active||
+        page==='voice'&&voiceStatus.phase!=='idle'&&state?.preferences?.microphone==='remote';
+    if(!captured&&(!voiceHeld||down&&!e.repeat)){voiceHeld=false;return false;}
+    voiceHeld=down;
+    e.preventDefault();if(pressed?.key==='voice'||pendingTap?.key==='voice')cancelGestures();
+    return true;
+}
 function beginPress(key){
     const previous=pendingTap;
     const double=previous&&previous.key===key&&previous.button===document.activeElement&&performance.now()<=previous.until;
@@ -588,7 +608,7 @@ for(const op of ['copy','cut','dragstart'])document.addEventListener(op,e=>{
 document.addEventListener('contextmenu',e=>{if(state?.private||state?.locked)e.preventDefault();});
 document.addEventListener('keydown',e=>{
     if(!state)return;
-    if(lockEdge(e,true)||computerKey(e,true)||composingEdge(e))return;
+    if(voiceKey(e,true)||lockEdge(e,true)||computerKey(e,true)||composingEdge(e))return;
     if(e.key==='Enter'&&!e.isComposing&&e.target.matches('button[data-action],input[type="checkbox"],summary')&&(e.shiftKey||e.ctrlKey||e.metaKey||e.altKey)){
         e.preventDefault();cancelGestures();return;
     }
@@ -625,21 +645,22 @@ document.addEventListener('keydown',e=>{
 
 });
 document.addEventListener('keyup',e=>{
-    if(lockEdge(e,false)||computerKey(e,false)||composingEdge(e))return;
+    if(voiceKey(e,false)||lockEdge(e,false)||computerKey(e,false)||composingEdge(e))return;
     if(e.key==='Enter'&&(e.metaKey||e.altKey||e.ctrlKey||e.shiftKey)){cancelGestures();return;}
     if(state&&observePractice(e,false))return;
     if(state&&(pointerKey(e,false)||playerKey(e,false)))return;
     if(pressed && (keyMap[e.code]===pressed.key || (e.key==='Enter'&&pressed.key==='ok'))){
         const saved=pressed;pressed=null;e.preventDefault();
         if(!sameFocus(saved))return;
-        if(!dom.dialog.open&&!state.locked&&!saved.button.matches('select,input[type="checkbox"],summary')&&!saved.button.closest('#rail')&&mapped(saved.key))resolveGesture(saved);
+        if(!dom.dialog.open&&!state.locked&&saved.key==='ok'&&saved.button.matches('button[data-action=cancelAudio]'))releaseControl(saved);
+        else if(!dom.dialog.open&&!state.locked&&!saved.button.matches('select,input[type="checkbox"],summary')&&!saved.button.closest('#rail')&&mapped(saved.key))resolveGesture(saved);
         else releaseControl(saved);
         return;
     }
 
 });
 window.addEventListener('blur',()=>{
-    revokePageReception();dropSpeech();
+    leaveLive();revokePageReception();dropSpeech();
     if(computerPanel||micSheet)closeComputer();
     if(inputSession)stopInput('临时输入已清空。请在输入法中单独停录');
     holdStamp=null;clearTimeout(unlockTimer);endPicker();focusCycle++;contextVersion++;

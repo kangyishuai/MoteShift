@@ -96,6 +96,9 @@ impl Media {
         if service.id != target {
             return Err("请核对本次使用的服务");
         }
+        if service.is_realtime() {
+            return Err("实时服务不接收文件或重试");
+        }
         let terms = hints(session, &service, r["terms"] == true)?;
         Ok((service, terms))
     }
@@ -116,7 +119,9 @@ impl Media {
             .preferences
             .services
             .iter()
-            .find(|s| s.id == r["service"] && matches!(s.kind.as_str(), "asr" | "llm"))
+            .find(|s| {
+                s.id == r["service"] && !s.is_realtime() && matches!(s.kind.as_str(), "asr" | "llm")
+            })
             .ok_or("请选择已保存的识别或整理服务")?
             .clone();
         let allowed = session.preferences.boundary;

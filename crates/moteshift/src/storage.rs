@@ -1,6 +1,6 @@
 //! Transactional, per-user storage. Settings restore never rewrites the operation journal.
 
-use crate::config::Preferences;
+use crate::config::{Preferences, Service};
 use moteshift_core::agent::{Conversation, Evidence, Intent, Journal, Operation};
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::path::Path;
@@ -123,9 +123,31 @@ impl Store {
         {
             return Err(BROKEN);
         }
-        let state: Preferences = serde_json::from_str(&s).map_err(|_| BROKEN)?;
+        let mut state: Preferences = serde_json::from_str(&s).map_err(|_| BROKEN)?;
+        if state.services.iter().any(Service::is_realtime) {
+            return Err(BROKEN);
+        }
+        // Old v3 clients never see a WebSocket profile as an HTTP service.
+        // Both parts are committed in the same transaction. Check the
+        // revision again rather than combining two different snapshots.
+        if Self::has_realtime_table(db)? {
+            let extra:Option<String>=db.query_row(
+                "SELECT r.data FROM config c LEFT JOIN live_profiles r ON r.id=1 WHERE c.id=1 AND c.revision=?1 AND (r.id IS NULL OR length(CAST(r.data AS BLOB)) BETWEEN 2 AND 262144)",
+                [revision],|row|row.get(0)).map_err(|_|BROKEN)?;
+            if let Some(encoded) = extra {
+                let profiles: Vec<Service> = serde_json::from_str(&encoded).map_err(|_| BROKEN)?;
+                if !profiles.iter().all(Service::is_realtime) {
+                    return Err(BROKEN);
+                }
+                state.services.extend(profiles);
+            }
+        }
         state.validate()?;
         Ok((revision, state))
+    }
+
+    fn has_realtime_table(db: &Connection) -> Result<bool> {
+        db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='live_profiles')",[],|row|row.get(0)).map_err(|_|BROKEN)
     }
 
     /// Keep exactly one portable backup. A stale editor must reload instead of overwriting.
@@ -135,7 +157,14 @@ impl Store {
         if rev != revision {
             return Err(BUSY);
         }
-        let data = serde_json::to_string(next).map_err(|_| PERSIST)?;
+        let mut compatible = next.clone();
+        compatible.services.retain(|v| !v.is_realtime());
+        let realtime = next
+            .services
+            .iter()
+            .filter(|s| s.is_realtime())
+            .collect::<Vec<_>>();
+        let data = serde_json::to_string(&compatible).map_err(|_| PERSIST)?;
         let previous = active.backup()?;
         let txn = self
             .db
@@ -150,6 +179,14 @@ impl Store {
             .map_err(|_| PERSIST)?;
         if changed != 1 {
             return Err(BUSY);
+        }
+        if !realtime.is_empty() {
+            let profiles = serde_json::to_string(&realtime).map_err(|_| PERSIST)?;
+            txn.execute_batch("CREATE TABLE IF NOT EXISTS live_profiles(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL);").map_err(|_|PERSIST)?;
+            txn.execute("INSERT INTO live_profiles(id,data) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data",[profiles]).map_err(|_|PERSIST)?;
+        } else if Self::has_realtime_table(&txn)? {
+            txn.execute("DELETE FROM live_profiles", [])
+                .map_err(|_| PERSIST)?;
         }
         if next.history_minutes == 0
             || next.history_minutes < active.history_minutes

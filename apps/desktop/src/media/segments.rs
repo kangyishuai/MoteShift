@@ -54,7 +54,10 @@ impl Media {
         hints: Vec<String>,
     ) -> Result<String> {
         let i = self.recheck(job, session)?;
-        if self.slots[i].service.kind != "asr" || self.capture.is_some() || self.workers.len() >= 4
+        if self.slots[i].service.kind != "asr"
+            || self.slots[i].service.is_realtime()
+            || self.capture.is_some()
+            || self.workers.len() >= 4
         {
             return Err(STALE);
         }

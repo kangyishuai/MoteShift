@@ -47,10 +47,20 @@ impl Gate {
         }
     }
     pub(super) fn arm(&self, epoch: u64, job: &str, service: &str) -> Arc<Permit> {
+        self.register(epoch, job, service, Cancel::default())
+    }
+
+    // During confirmation the UI knows the preview ID before it can know
+    // the native job ID. Both must revoke exactly the same pending writes.
+    pub(super) fn continue_stream(&self, epoch: u64, preview: &Permit, job: &str) -> Arc<Permit> {
+        self.register(epoch, job, "@realtime", preview.cancel.clone())
+    }
+
+    fn register(&self, epoch: u64, job: &str, service: &str, cancel: Cancel) -> Arc<Permit> {
         let permit = Arc::new(Permit {
             job: job.into(),
             service: service.into(),
-            cancel: Cancel::default(),
+            cancel,
         });
         if let Ok(mut state) = self.0.lock()
             && state.epoch == epoch
@@ -100,10 +110,30 @@ impl Gate {
     }
 
     pub fn incoming(&self, r: &serde_json::Value) {
+        if matches!(
+            r["type"].as_str(),
+            Some(
+                "voice_leave"
+                    | "draft"
+                    | "correct_apply"
+                    | "undo_draft"
+                    | "voice_group"
+                    | "voice_adopt"
+                    | "voice_group_adopt"
+                    | "peer_adopt"
+            )
+        ) {
+            self.invalidate(false, |p| {
+                matches!(p.service.as_str(), "@realtime" | "@stream-preview")
+            });
+        }
         match r["type"].as_str() {
             Some("lock" | "private" | "emergency" | "rollback" | "import_apply" | "save") => {
                 self.revoke()
             }
+            Some("live_drop") => self.invalidate(false, |p| {
+                p.service == "@stream-preview" && r["token"] == p.job
+            }),
             Some("tts_unlist") => {
                 self.invalidate(false, |p| p.service == "@speakers" && r["list"] == p.job)
             }
@@ -111,10 +141,10 @@ impl Gate {
                 self.invalidate(false, |p| p.job.starts_with("tts-") && r["job"] == p.job)
             }
             Some(
-                "speech_stop" | "voice_start" | "voice_begin" | "voice_retake" | "speak"
-                | "peer_stop" | "ime_begin" | "cable_start" | "standby_open" | "draft"
-                | "undo_draft" | "voice_adopt" | "voice_group_adopt" | "correct_apply"
-                | "peer_adopt",
+                "speech_stop" | "live_prepare" | "live_confirm" | "voice_start" | "voice_begin"
+                | "voice_retake" | "speak" | "peer_stop" | "ime_begin" | "cable_start"
+                | "standby_open" | "draft" | "undo_draft" | "voice_adopt" | "voice_group_adopt"
+                | "correct_apply" | "peer_adopt",
             ) => self.revoke_speech(),
             Some("voice_unlist") => {
                 self.invalidate(false, |p| p.service == "@microphone" && r["list"] == p.job)

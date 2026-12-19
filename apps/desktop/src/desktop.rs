@@ -55,6 +55,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/computer.js"),
     "\n",
+    include_str!("../ui/realtime.js"),
+    "\n",
     include_str!("../ui/media.js"),
     "\n",
     include_str!("../ui/peer.js"),
@@ -102,6 +104,7 @@ enum Message {
     Native(String, Instant),
     Media(Reply),
     Generated(crate::media::Generated),
+    Realtime(crate::media::StreamEvent),
     Checked(crate::media::Checked),
     Inbox(crate::inbox::Completion),
     Peer(Box<crate::peer::Envelope>),
@@ -333,6 +336,7 @@ fn open_view(
                                 | "voice_cancel"
                                 | "tts_unlist"
                                 | "tts_drop"
+                                | "live_drop"
                                 | "voice_unlist"
                                 | "ime_drop"
                                 | "diagnostic_drop"
@@ -624,6 +628,7 @@ pub fn launch() -> Result<()> {
     let barrier = actions.control.clone();
     let mut media = Media::default();
     let service_gate = media.gate.clone();
+    let realtime_input = media.stream_ingress();
     let mut peer = crate::peer::Peer::default();
     let mut inbox = crate::inbox::Inbox::default();
     let interrupts = Interrupts {
@@ -654,7 +659,7 @@ pub fn launch() -> Result<()> {
             let _ = native.send_event(Message::Menu("lock".into()));
             return;
         }
-        if guard_input.route(&event) {
+        if realtime_input.route(&event, received) || guard_input.route(&event) {
             return;
         }
         let _ = native.send_event(Message::Native(event, received));
@@ -771,13 +776,14 @@ pub fn launch() -> Result<()> {
         let complete = move |result| {
             let _ = task_proxy.send_event(Message::Media(result));
         };
+        if let Some(event)=media.stream_pulse(session)&&!session.private_context(){tell(&view,event);}
         if media.keep_playing(session)&&!session.private_context(){tell(&view,media.state());}
         if let Some(until) = media.deadline() {
             if Instant::now() >= until {
                 media.expire(session);
                 if !session.private_context(){tell(&view, media.state());}
             }
-            if !testing && let Some(next) = media.deadline() {
+            if !testing && let Some(next) = media.deadline().into_iter().chain(media.playback_tick()).chain(media.stream_tick()).min() {
                 *flow = ControlFlow::WaitUntil(next);
             }
         }
@@ -1171,6 +1177,7 @@ pub fn launch() -> Result<()> {
                 }
                 let sender = proxy.clone();
                 let before = peer.deadline().is_some();
+                let had_stream=media.streaming();
                 let had_destination=media.destination_active();
                 let forward = proxy.clone();
                 let cmd=request["type"].as_str().unwrap_or("");
@@ -1191,7 +1198,7 @@ pub fn launch() -> Result<()> {
                     return;
                 }
                 let mut speech_stop=Ok(());
-                if media.speech_active() && matches!(cmd,"voice_start"|"voice_begin"|"voice_retake"|"speak"|"peer_stop"|"ime_begin"|"cable_start"|"cable_link"
+                if media.speech_active() && matches!(cmd,"live_prepare"|"live_confirm"|"voice_start"|"voice_begin"|"voice_retake"|"speak"|"peer_stop"|"ime_begin"|"cable_start"|"cable_link"
                     |"draft"|"undo_draft"|"voice_adopt"|"voice_group_adopt"|"correct_apply"|"peer_adopt"|"voice_leave"|"compact_open"
                     |"standby_open"|"vault_remove"|"vault_save"|"destination_list"|"voice_group"|"peer_select"|"peer_receive"|"peer_preview"
                     |"peer_invite"|"rewrite"|"service_probe"|"task_confirm"){
@@ -1211,6 +1218,18 @@ pub fn launch() -> Result<()> {
                 }
                 if cmd=="tts_drop"{
                     media.clear_speech_preview(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
+                if cmd=="live_pulse"{
+                    if closing!=Some(epoch)&&!cancelled&&service_epoch==service_gate.epoch()
+                        &&media.stream_ack(session,&request)&&!session.private_context(){tell(&view,media.state());}
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
+                if cmd=="live_drop"{
+                    media.drop_stream_prompt(session,&request);
+                    if had_stream&&!media.streaming()&&!session.private_context(){tell(&view,media.state());}
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
                     return;
                 }
@@ -1257,7 +1276,7 @@ pub fn launch() -> Result<()> {
                     if closing==Some(epoch)&&!matches!(cmd,"draft"|"private"|"private_clear"|"lock"|"emergency"|"voice_cancel"|"voice_discard"|"service_stop"|"cable_stop"|"routine_stop"|"pointer_stop"|"player_stop"|"speech_stop"|"practice_stop"|"task_abort"|"peer_stop"){
                         return Err("正在关闭，本次操作未开始");
                     }
-                    if matches!(cmd,"speak"|"voice_start"|"voice_begin"|"voice_retake"|"ime_begin"|"standby_open"|"compact_open"|"cable_start"|"cable_link"){
+                    if matches!(cmd,"speak"|"live_prepare"|"live_confirm"|"voice_start"|"voice_begin"|"voice_retake"|"ime_begin"|"standby_open"|"compact_open"|"cable_start"|"cable_link"){
                         speech_stop?;
                     }
                     if matches!(cmd,"speak"|"tts_prepare"|"tts_generate"|"tts_outputs"|"tts_play") &&
@@ -1321,6 +1340,13 @@ pub fn launch() -> Result<()> {
                     }
                     media.entered=service_epoch;
                     media.speech_entered=speech_epoch;
+                    if matches!(cmd,"live_prepare"|"live_confirm"){
+                        if before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch(){
+                            return Err("请先结束其他操作，再核对实时听写");
+                        }
+                        let notify=proxy.clone();
+                        return media.stream_request(session,&request,move|event|notify.send_event(Message::Realtime(event)).is_ok());
+                    }
                     if cmd.starts_with("tts_"){
                         if before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch(){
                             return Err("请先结束连接、验键或助手任务");
@@ -1385,6 +1411,7 @@ pub fn launch() -> Result<()> {
                     if menu.is_none(){display(&mut view,&mut generation);}
                     return;
                 }
+                if had_stream&&!media.streaming()&&!session.private_context(){tell(&view,media.state());}
                 let cancelled_picker=cmd=="destination_cancel"&&had_destination&&!media.destination_active();
                 let failed_update=result.is_err()&&(cmd.starts_with("destination_")||cmd.starts_with("tts_")||cmd=="speech_stop"||
                     matches!(cmd,"save"|"voice_start"|"voice_begin"|"voice_retake"|"voice_retry"|"rewrite"|"rewrite_preview"));
@@ -1422,6 +1449,9 @@ pub fn launch() -> Result<()> {
                 if !session.locked && !session.no_retention() {
                     tell(&view, json!({"type":"tasksRefresh","message":message}));
                 }
+            }
+            Event::UserEvent(Message::Realtime(event))=>{
+                if media.stream_event(session,event)&&!session.private_context(){tell(&view,media.state());}
             }
             Event::UserEvent(Message::Generated(reply))=>{
                 if media.generated(session,reply)&&!session.private_context(){tell(&view,media.state());}
@@ -1477,7 +1507,7 @@ pub fn launch() -> Result<()> {
         }
         if !testing
             && !matches!(flow, ControlFlow::ExitWithCode(_))
-            && let Some(until) = peer.deadline().into_iter().chain(inbox.deadline()).chain(media.deadline()).chain(media.playback_tick()).chain(keys.deadline()).chain(actions.deadline()).chain(players.deadline()).chain(pointer.deadline()).chain(cable.deadline()).min()
+            && let Some(until) = peer.deadline().into_iter().chain(inbox.deadline()).chain(media.deadline()).chain(media.playback_tick()).chain(media.stream_tick()).chain(keys.deadline()).chain(actions.deadline()).chain(players.deadline()).chain(pointer.deadline()).chain(cable.deadline()).min()
         {
             *flow = ControlFlow::WaitUntil(until);
         }

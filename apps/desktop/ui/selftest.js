@@ -43,6 +43,15 @@ async function checkLocalView(){
     check(!!$('#probeStatus')&&!!$('[data-action="addModelHost"]'),'service-list');
     check(modelLabel({id:'demo',providerID:'sample',variant:'tiny'})==='sample · demo · tiny','model-label');
     check(!isModelHost(service)&&modelHosts().length===0,'no-auto-host');
+    check(!realtimeService({...service,model:streamMarker})&&!!$('[data-action=addLive]'),'no-auto-stream');
+    registerRealtime();
+    check(!$('#liveEndpoint').value&&!$('#svcKind')&&!$('#svcMapping'),'stream-blank');
+    $('#liveEndpoint').value='ws://example.invalid:7000/';
+    let invalidStream=false;
+    try{await dialogCommit();}catch{invalidStream=true;}
+    check(invalidStream,'stream-address');
+    dismiss();
+    for(const type of ['live_prepare','live_confirm'])await denied(type,{confirmed:true,revision:state.revision,service:'missing'});
     serviceDialog();
     const ttsKind=$('#svcKind');
     ttsKind.value='tts';ttsKind.dispatchEvent(new Event('change'));
@@ -125,16 +134,27 @@ async function checkLocalView(){
     dismiss();
     const fakeSteps=voiceStatus;
     const latest=lastVoiceObservation;
+    liveOwner={token:'t',job:'abc',valid:()=>true,last:0,until:performance.now()+500};
+    const sampleStream=()=>({phase:'listening',job:'abc',live:{job:'abc',owner:'t',service:'<b>sample</b>',preview:'<button>test</button>'},rows:[{job:'abc',capturing:true,realtime:true}]});
+    voiceEvent(sampleStream());
+    check($('#liveText')?.textContent==='<button>test</button>'&&!$('#liveExcerpt button')&&$('#segments').hidden&&$('#editor').value==='打开设置','stream-preview');
+    const edgeVoice=(type,repeat=false)=>dom.page.dispatchEvent(new KeyboardEvent(type,{code:'F5',key:'F5',repeat,cancelable:true,bubbles:true}));
+    check(!edgeVoice('keydown')&&!edgeVoice('keydown',true)&&!pressed,'stream-voice-key');
+    concealLive();voiceEvent(sampleStream());
+    check(!$('#liveText')&&!voiceStatus.live?.preview,'stream-stale');
     voiceEvent({phase:'idle',observation:String(latest+2n),label:'newest'});
     voiceEvent({phase:'idle',observation:String(latest+1n),label:'earlier'});
     check(voiceStatus.label==='newest','voice-order');
     voiceStatus=fakeSteps;lastVoiceObservation=latest;
+    check(!edgeVoice('keyup')&&!voiceHeld&&!pendingTap,'voice-release');
     const pendingCount=calls.size;
     const fillQueue=Array.from({length:32},(_,i)=>-i-1);
     for(const id of fillQueue)calls.set(id,{});
     try{
         const a=native('voice_unlist',{list:'synthetic'}),b=native('voice_unlist',{list:'synthetic'});
         check(a===b,'voice-cancel-dedup');await a;
+        const drop=native('live_drop',{token:'test'});
+        check(drop===native('live_drop',{token:'test'}),'live-cancel-dedup');await drop;
     }finally{for(const id of fillQueue)calls.delete(id);}
     check(calls.size===pendingCount,'voice-cancel-retired');
     check(micCaption('armed').includes('开始')&&micCaption('live').includes('完成'),'computer-steps');
