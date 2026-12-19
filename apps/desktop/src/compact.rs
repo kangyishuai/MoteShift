@@ -166,7 +166,7 @@ impl Standby {
 }
 
 pub struct Panel {
-    window: Window,
+    window: crate::windows::Owned,
     epoch: String,
     nav: Navigation,
     standby: Option<Standby>,
@@ -192,6 +192,7 @@ impl Panel {
         scale: u16,
         visible: bool,
     ) -> Result<Self> {
+        let epoch = format!("{:016x}", local_ref()?);
         let factor = f64::from(scale.clamp(90, 200)) / 100.;
         let size = LogicalSize::new(472. * factor, 156. * factor);
         let window = WindowBuilder::new()
@@ -204,10 +205,9 @@ impl Panel {
             .with_focused(false)
             .build(target)
             .map_err(|_| ERROR)?;
-        let epoch = format!("{:016x}", local_ref()?);
         let handle = Self::handle(&window);
         let mut panel = Self {
-            window,
+            window: crate::windows::Owned::new(window)?,
             epoch,
             nav: Navigation::default(),
             standby: None,
@@ -235,6 +235,9 @@ impl Panel {
         let armed = self.standby.as_ref().is_some_and(|w| w.job.is_some());
         native(json!({"type":"compactState","token":self.epoch}))
             .is_ok_and(|r| r["front"] == true && (!armed || r["interrupted"] == false))
+    }
+    pub fn live(&self) -> bool {
+        self.window.live()
     }
     pub fn id(&self) -> WindowId {
         self.window.id()
@@ -436,6 +439,7 @@ impl Panel {
         Outcome::Stay
     }
     pub fn verify(&mut self) -> Result<()> {
+        self.window.verify()?;
         for i in 0..PAGES.len() {
             self.nav.selection = i;
             self.paint()?;

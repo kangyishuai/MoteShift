@@ -45,7 +45,7 @@ static NSDictionary *launchAction(NSDictionary *request){
         if(![receipt isKindOfClass:NSString.class]||receipt.length!=32)return fail(@"启动请求无效");
         [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:[NSWorkspaceOpenConfiguration configuration]
             completionHandler:^(NSRunningApplication *app,NSError *error){
-                emitEvent(@{@"type":@"applicationResult",@"receipt":receipt,@"ok":@(!error && app!=nil)});
+                emitEvent(@{@"type":@"applicationResult",@"receipt":receipt,@"ok":msFlag(!error && app!=nil)});
             }];
         return ok();
     }

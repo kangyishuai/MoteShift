@@ -163,5 +163,5 @@ static NSDictionary *pointerAction(NSDictionary *r){
             }
         }
     }else if(![op isEqual:@"select"])return fail(@"未知指针动作");
-    return @{@"ok":@YES,@"verified":@(verified),@"label":label?:@"",@"x":@(lround(point.x)),@"y":@(lround(point.y))};
+    return @{@"ok":@YES,@"verified":msFlag(verified),@"label":label?:@"",@"x":@(lround(point.x)),@"y":@(lround(point.y))};
 }

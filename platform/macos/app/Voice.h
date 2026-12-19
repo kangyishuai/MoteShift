@@ -470,7 +470,7 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
 
 static NSDictionary *voiceAction(NSDictionary *r) {
     NSString *cmd=r[@"type"];
-    if([cmd isEqual:@"foreground"])return @{@"active":@(NSApp.active && NSApp.keyWindow && NSApp.keyWindow==NSApp.mainWindow)};
+    if([cmd isEqual:@"foreground"])return @{@"active":msFlag(NSApp.active && NSApp.keyWindow && NSApp.keyWindow==NSApp.mainWindow)};
     if([cmd isEqual:@"inputs"])return inputInventory();
     if([cmd isEqual:@"invalidate"])inputChoices=nil;
     if([cmd isEqual:@"speech_stop"]){
