@@ -12,6 +12,20 @@ async function checkLocalView(){
         check($('h1')?.textContent===pages[key],'render-'+key);
         check($$('button[data-action]').every(b=>typeof actions[b.dataset.action]==='function'),'button-'+key);
     }
+    check(state.asrStatus==='configured','guide-config');
+    check(deviceKind(device)==='absent'&&deviceKind({})==='uncertain'&&deviceKind({matched:true,count:2})==='multiple','guide-device');
+    const found={matched:true,count:1};
+    const guideItems=(extra,d=found)=>checklist({...state,platform:'macos',...extra},d);
+    check(guideItems({}).some(i=>i.action==='bluetooth')&&guideItems({}).some(i=>i.action==='read'),'guide-access');
+    check(guideItems({platform:'windows'}).every(i=>!['read','bluetooth','accessibility'].includes(i.action)),'guide-win');
+    check(guideItems({platform:'windows',preferences:{...state.preferences,microphone:'computer'}}).some(i=>i.action==='voice'&&i.flag==='权限未检测'),'guide-mic');
+    check(guideItems({private:true}).every(i=>i.action==='privacy')&&!guideItems({locked:true}).length,'guide-private');
+    check(guideItems({asrStatus:'blocked'}).some(i=>i.flag==='设置不匹配'),'guide-scope');
+    check(guideItems({asrStatus:'missing'}).some(i=>i.flag==='未选择'),'guide-missing');
+    showGuide();
+    check(!!$('#guide [data-key=pairing]')&&!$('#guide [data-key=practice]'),'guide-action');
+    dismiss();
+    await denied('help',{key:'pairing'});await denied('help',{key:'arbitrary'});
     check(state.nextLight===false,'default-resident');
     await denied('resident_save',{revision:state.revision,enabled:true});
     check((await api('resident_save',{confirmed:true,revision:state.revision,enabled:true})).nextLight===true,'next-resident');
@@ -100,14 +114,16 @@ async function checkLocalView(){
     await api('diagnostic_drop',{token:diag.token});
     await denied('diagnostic_export',{...diag,confirmed:true});
     const locked=await api('lock');
-    check(locked.locked&&!locked.draft,'lock');
+    check(locked.locked&&!locked.draft&&locked.revision===0&&locked.edit==='0','lock');
     for(const type of ['destination_cancel','voice_state','key_profile','task_list','task_hints','task_watch_help','history','peer_state','device','future_action']){
         await denied(type,{token:'wrong'});
     }
     await denied('copy',{text:'blocked'});
     for(const edge of ['up','left','finish'])await api('unlock_step',{edge});
     check((await api('snapshot')).locked,'short-unlock');
-    check((await api('unlock')).draft==='打开设置','unlocked');
+    const restored=await api('unlock');
+    check(restored.draft==='打开设置'&&restored.revision>0&&restored.asrStatus==='configured','unlocked');
+    await denied('save',{revision:locked.revision,preferences:locked.preferences});
     const masked=await api('private',{enabled:true});
     check(masked.private&&!masked.draft,'private');
     check((await api('destination_cancel',{token:'wrong'}))===null,'private-cancel');

@@ -164,10 +164,15 @@ function go(key){
     if(page==='routines')listRoutines().catch(report);
     if(page==='agents'){apps().catch(report);loadBoard().catch(report);}
 }
+let refreshCycle=0;
 async function refresh(){
-    state=await api('snapshot');
-    device=state.locked?{}:await api('device').catch(()=>({}));
+    const cycle=++refreshCycle,ctx=contextVersion,edit=userEdit;
+    const next=await api('snapshot');
+    const checked=next.locked?{}:await api('device').catch(()=>({}));
+    if(cycle!==refreshCycle||locking||ctx!==contextVersion||edit!==userEdit)return false;
+    state=next;device=checked;
     render();
+    return true;
 }
 async function save(prefs,clearSession=false){
     let updated;
@@ -184,7 +189,7 @@ async function save(prefs,clearSession=false){
     if(clearSession||updated.private!==state.private||updated.enforced!==state.enforced){
         contextVersion++;userEdit++;voiceStatus={phase:'idle'};clearTasks();peerClear();state=updated;
     }else{
-        state.preferences=updated.preferences;state.revision=updated.revision;state.undo=updated.undo;state.edit=updated.edit;
+        state.preferences=updated.preferences;state.asrStatus=updated.asrStatus;state.revision=updated.revision;state.undo=updated.undo;state.edit=updated.edit;
     }
     if(!state.private&&['voice','settings'].includes(page))voiceStatus=await api('voice_state');
     render();notify('设置已保存');
@@ -197,19 +202,20 @@ function handset(){
          key('back')+key('home')+key('menu')+key('volumeUp','plus')+key('volumeDown','minus')+key('tv')+'<span class="mark">RC003</span></div></div>';
 }
 function hardwareBadge(){
-    if(device.matched)return badge('已检测到设备','good');
-    return badge(device.count>1?'有多个候选':device.count===0?'未连接':'等待核对',device.count>1?'warn':'');
+    if(deviceKind(device)==='single')return badge('已检测到设备','good');
+    return badge(deviceKind(device)==='multiple'?'有多个候选':deviceKind(device)==='absent'?'未连接':'等待核对',deviceKind(device)==='multiple'?'warn':'');
 }
 function home(){
     const p=state.preferences;
-    const heading=device.matched?'遥控器已连接':'连接你的遥控器';
-    const tagline=device.matched?'当前按键保留系统原功能。打开前台面板后再选择操作。':'请先在系统蓝牙设置里配对 RC003，也可以直接使用本机工具。';
+    const kind=deviceKind(device);
+    const heading=guideLabels[kind];
+    const tagline=guideTips[kind];
     return title('主页','当前控制 '+hostName(),btn('reload','重新检查','refresh','quiet')+btn(state.enforced?'privacySettings':'private',state.enforced?'私密清单生效中':state.private?'退出隐私模式':'隐私模式','lock',state.private?'primary':''))+
         (state.monitored===false&&state.capture?'<p class="alert">会话保护未就绪。离开前请手动锁定轻遥，点「重新检查」可再试。</p>':'')+
         '<div class="gridhome"><div class="stack"><section class="panel hero"><svg aria-hidden="true" class="wash" viewBox="0 0 240 240" fill="none" stroke="currentColor"><circle cx="119" cy="119" r="115"/><circle cx="119" cy="119" r="83"/><circle cx="119" cy="119" r="53"/><path d="M119 0v23m0 194v23M0 119h23m194 0h23"/></svg>'+
-        badge('RC003  ·  '+(device.matched?'蓝牙已连接':'蓝牙设备'),device.matched?'good':'')+'<h2>'+heading+'</h2><p>'+tagline+'</p><div class="actions">'+
-        (device.matched?btn('practice','练习按键','remote','primary'):btn('help','打开蓝牙设置','bluetooth','primary','data-key="bluetooth"'))+
-        btn('go','查看设备','','','data-page="remote"')+btn('compact','轻面板','windows','quiet',state.private?'disabled':'')+'</div></section>'+
+        badge('RC003  ·  '+(kind==='single'?'已检测到':'蓝牙设备'),kind==='single'?'good':'')+'<h2>'+heading+'</h2><p>'+tagline+'</p><div class="actions">'+
+        (kind==='single'?btn('practice','练习按键','remote','primary'):btn('help','蓝牙配对','bluetooth','primary','data-key="pairing"'))+
+        btn('guide','使用前检查','info')+btn('compact','轻面板','windows','quiet',state.private?'disabled':'')+'</div></section>'+
         '<section class="panel"><h2>常用操作</h2>'+row('go','windows','切换窗口','浏览本机运行中的应用和窗口','data-page="windows"','blue')+
         row('go','voice','语音草稿',workflowOptions[p.workflow]+' · '+modeNames[p.boundary],'data-page="voice"')+
         row('go','agents','助手待办',state.blocked.length?state.blocked.length+' 项待核对':'打开常用助手或整理提示词','data-page="agents"','violet')+'</section>'+
@@ -307,10 +313,10 @@ function settings(){
           field('收音设备',select('mic',{remote:'遥控器麦克风',computer:'电脑麦克风'},p.microphone))+
           '<label class="toggle"><span>减少动态效果</span><input id="motion" type="checkbox" '+(p.reduce_motion?'checked':'')+'></label></div>'+
           '<div class="actions end">'+btn('generalSave','保存偏好','check','primary')+'</div></section>'+
-          residentSetting()+keySettings()+'<section class="panel"><div class="spread"><h2>权限与设备</h2>'+btn('reload','重新检查','refresh','textbtn')+'</div>'+
+          residentSetting()+keySettings()+'<section class="panel"><div class="spread"><h2>权限与设备</h2><div class="actions">'+btn('guide','使用前检查','info','chip')+btn('reload','重新检查','refresh','textbtn')+'</div></div>'+
           '<p class="small">'+(state.monitored?'已接入系统休眠和会话切换通知。收到通知将停止操作并锁定轻遥。':'未确认系统休眠通知。离开前请手动锁定轻遥。')+'</p>'+
-          [['bluetooth','蓝牙服务'],['read','读取遥控器'],['accessibility','按窗口定位'],['microphone','电脑麦克风']].map(([key,t])=>
-           '<div class="row"><span class="body"><b>'+t+'</b><small>'+h(state.platform==='windows'&&key==='read'?'前台原始输入，需单独核对':state.platform==='windows'&&key==='accessibility'?'普通权限，部分窗口受限':device[key]===true?'可用':device[key]===false?'未获许可或暂不可用':'尚未核对')+'</small></span>'+
+          [['pairing','设备配对'],...(state.platform==='macos'?[['bluetooth','蓝牙服务']]:[]),['read','读取遥控器'],['accessibility','按窗口定位'],['microphone','电脑麦克风']].map(([key,t])=>
+           '<div class="row"><span class="body"><b>'+t+'</b><small>'+h(key==='pairing'?guideLabels[deviceKind(device)]:state.platform==='windows'&&key==='read'?'前台原始输入，需单独核对':state.platform==='windows'&&key==='accessibility'?'权限级别未检测，部分窗口受限':device[key]===true?'可用':device[key]===false?'未获许可或暂不可用':'尚未核对')+'</small></span>'+
            (state.platform==='windows'&&['read','accessibility'].includes(key)?badge('无需设置'):btn('help','系统设置','right','textbtn','data-key="'+key+'"'))+'</div>').join('')+'</section>';
     }else if(tab==='service'){
         body=serviceList(p)+
@@ -356,7 +362,7 @@ function promptDialog(index){
 
 const keyMap={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Enter:'ok',Escape:'back',Home:'home',ContextMenu:'menu',F5:'voice',AudioVolumeUp:'volumeUp',AudioVolumeDown:'volumeDown',Backquote:'tv'};
 const actions={
-    go:b=>go(b.dataset.page),reload:async()=>{await refresh();notify('已重新检查');},
+    go:b=>go(b.dataset.page),reload:async()=>{if(await refresh())notify('已重新检查');},
     quitDesktop:()=>{
         const revision=state.revision;
         confirmDialog('退出轻遥','<p>未保存的草稿和录音会丢失。本次互联将结束，已发送的请求无法收回。</p>','停止并退出',()=>api('desktop_quit',{confirmed:true,revision}),true);
@@ -383,7 +389,7 @@ const actions={
         leaveLayer();keySource=null;keyScope='global';peerClear();clearTasks();contextVersion++;voiceStatus={phase:'idle'};state=await api('private',{enabled:!state.private});render();if(page==='agents')await loadBoard();
     },true),
     windows:listWindows,focus:async b=>{const a=await api('focus',{id:b.dataset.key});notify(a.message||'已请求切换');},
-    help:b=>api('help',{key:b.dataset.key}),launch:async b=>{await api('launch',{app:b.dataset.key});notify('已请求打开应用');},
+    guide:inspectGuide,guideNext,help:b=>openSystemSetting(b.dataset.key),launch:async b=>{await api('launch',{app:b.dataset.key});notify('已请求打开应用');},
     ...layerActions(),
     timing:()=>update({double_ms:Number($('#double').value),hold_ms:Number($('#hold').value)}),
     generalSave:()=>update({theme:$('#theme').value,scale:Number($('#scale').value),microphone:$('#mic').value,reduce_motion:$('#motion').checked}),

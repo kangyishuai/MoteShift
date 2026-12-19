@@ -52,9 +52,11 @@ static NSDictionary *deviceSummary(void) {
         NSString *product=(__bridge NSString *)IOHIDDeviceGetProperty(hid,CFSTR("Product"));
         matched=[product isKindOfClass:NSString.class] && [product containsString:@"小米"] && [product containsString:@"遥控器"];
     }
-    return deviceFlags(devices.count,matched,canRead(),AXIsProcessTrusted(),
+    NSMutableDictionary *status=[deviceFlags(devices.count,matched,canRead(),AXIsProcessTrusted(),
         CBManager.authorization==CBManagerAuthorizationAllowedAlways,
-        [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]==AVAuthorizationStatusAuthorized);
+        [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]==AVAuthorizationStatusAuthorized) mutableCopy];
+    status[@"inventory_complete"]=msFlag(devices!=nil);
+    return status;
 }
 
 #include "WindowLife.h"
@@ -278,6 +280,10 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     }
     if([cmd isEqual:@"export"]||[cmd isEqual:@"import"])return fileSheet(r,[cmd isEqual:@"export"],check);
     if([cmd isEqual:@"help"]){
+        if([r[@"key"] isEqual:@"pairing"]){
+            NSURL *link=[NSURL URLWithString:@"x-apple.systempreferences:com.apple.BluetoothSettings"];
+            return [NSWorkspace.sharedWorkspace openURL:link]?ok():fail(@"请在系统设置中手动打开蓝牙");
+        }
         NSDictionary *pages=@{@"accessibility":@"Privacy_Accessibility",@"read":@"Privacy_ListenEvent",
                               @"microphone":@"Privacy_Microphone",@"bluetooth":@"Privacy_Bluetooth"};
         NSString *page=pages[r[@"key"]];
