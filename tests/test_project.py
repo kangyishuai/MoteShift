@@ -74,6 +74,9 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(items["panel-isolated"]["expect"]["background_enter"], 0)
         self.assertEqual(items["direct-only"]["expect"]["target_enter"], 1)
         self.assertEqual(items["voice-finish"]["expect"]["tail_words"], 1)
+        for when, accepted in (("before", 0), ("after", 1)):
+            self.assertEqual(items[f"remote-change-{when}-seal"]["expect"],
+                             {"accepted": accepted, "refused": 2 - accepted})
         for name, accepted in [("tap-before-sample", 0), ("tap-finish-cut", 0), ("tap-finish-tail", 1)]:
             self.assertEqual(items[name]["expect"]["accepted"], accepted)
         for name in ("stream-early", "stream-cancel", "stream-partial", "stream-complete"):

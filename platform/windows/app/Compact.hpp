@@ -1,5 +1,6 @@
 // Only the just-created local UI-thread window may host the compact controls.
 #include <commctrl.h>
+#include <cfgmgr32.h>
 #include <wtsapi32.h>
 #include <psapi.h>
 namespace ms_compact {
@@ -157,6 +158,30 @@ static JsonObject run(JsonObject const& request,Emitter callback){
     JsonObject out;out.SetNamedValue(L"selected",JsonValue::CreateNumberValue(selected));return out;
 }
 
+// The notification thread passes a fixed event only. Do not inspect paths,
+// open handles or collect values from any keyboard here. Any HID change may
+// invalidate a prior match, including an unrelated accessory.
+static HCMNOTIFICATION inventoryWatch{};
+static std::atomic<Emitter> inventoryEmit{nullptr};
+static DWORD CALLBACK inventoryEvent(HCMNOTIFICATION,PVOID,CM_NOTIFY_ACTION action,PCM_NOTIFY_EVENT_DATA,DWORD) noexcept {
+    if(action==CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL||action==CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL){
+        constexpr char event[]=R"({"type":"inventoryChange"})";
+        if(auto send=inventoryEmit.load())send(reinterpret_cast<const uint8_t*>(event),sizeof(event)-1);
+    }
+    return ERROR_SUCCESS;
+}
+static bool inventoryBegin(Emitter callback){
+    inventoryEmit=callback;
+    if(inventoryWatch)return true;
+    CM_NOTIFY_FILTER filter{};
+    filter.cbSize=sizeof(filter);
+    filter.FilterType=CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;
+    HidD_GetHidGuid(&filter.u.DeviceInterface.ClassGuid);
+    HCMNOTIFICATION next{};
+    if(CM_Register_Notification(&filter,nullptr,inventoryEvent,&next)!=CR_SUCCESS)return false;
+    inventoryWatch=next;
+    return true;
+}
 static HWND listener{};
 static Emitter powerEvent{};
 static bool registered=false;
@@ -169,8 +194,10 @@ static LRESULT CALLBACK power(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     }
     return DefWindowProcW(hwnd,msg,w,l);
 }
-static JsonObject watchPower(bool on,Emitter callback){
+static JsonObject watchPower(bool on,bool inventory,Emitter callback){
     if(!on){
+        inventoryEmit=nullptr;
+        if(inventoryWatch&&CM_Unregister_Notification(inventoryWatch)==CR_SUCCESS)inventoryWatch=nullptr;
         powerEvent=nullptr;
         if(registered)WTSUnRegisterSessionNotification(listener);
         if(listener)DestroyWindow(listener);
@@ -190,6 +217,8 @@ static JsonObject watchPower(bool on,Emitter callback){
         powerEvent=callback;
     }
     if(!registered)registered=WTSRegisterSessionNotification(listener,NOTIFY_FOR_THIS_SESSION)!=FALSE;
-    JsonObject out;out.SetNamedValue(L"ok",JsonValue::CreateBooleanValue(registered));return out;
+    JsonObject out;out.SetNamedValue(L"ok",JsonValue::CreateBooleanValue(registered));
+    out.SetNamedValue(L"inventory",JsonValue::CreateBooleanValue(inventory&&inventoryBegin(callback)));
+    return out;
 }
 }

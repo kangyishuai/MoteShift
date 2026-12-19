@@ -105,6 +105,15 @@ impl Gate {
         result
     }
 
+    pub fn remote_change(&self) {
+        self.invalidate(false, |p| {
+            matches!(
+                p.service.as_str(),
+                "@battery" | "@realtime" | "@stream-preview"
+            )
+        });
+    }
+
     pub fn revoke(&self) {
         self.invalidate(true, |_| true);
     }

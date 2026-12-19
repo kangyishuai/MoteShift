@@ -108,10 +108,12 @@ static NSDictionary *compactOperation(NSDictionary *r) {
     return @{@"selected":@(selected)};
 }
 
+#import "Inventory.h"
 static NSMutableArray *powerObservers;
-static NSDictionary *powerOperation(BOOL start){
+static NSDictionary *powerOperation(BOOL start,BOOL inventory){
     NSNotificationCenter *center=NSWorkspace.sharedWorkspace.notificationCenter;
     if(!start){
+        inventoryEnd();
         for(id token in powerObservers)[center removeObserver:token];
         powerObservers=nil;
     }else if(!powerObservers){
@@ -125,5 +127,5 @@ static NSDictionary *powerOperation(BOOL start){
             if(observer)[powerObservers addObject:observer];
         }
     }
-    return @{@"ok":msFlag(!start||powerObservers.count==4)};
+    return @{@"ok":msFlag(!start||powerObservers.count==4),@"inventory":msFlag(start&&inventory&&inventoryWatch())};
 }

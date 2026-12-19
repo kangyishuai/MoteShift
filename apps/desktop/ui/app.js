@@ -33,7 +33,7 @@ const postNative=(type,data,retire)=>new Promise((resolve,reject)=>{
     if(!retire&&!['practice_stop','routine_stop','player_stop','speech_stop','emergency','lock','task_abort'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
     const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:120000);
     calls.set(id,{resolve,reject,timeout});
-    window.ipc.postMessage(JSON.stringify({...data,type,seq:id}));
+    window.ipc.postMessage(JSON.stringify({...data,inventory:inventoryVersion.toString(),type,seq:id}));
 });
 function notify(text,error=false){
     clearTimeout(noticeTimer);
@@ -53,9 +53,16 @@ window.moteReceive=payload=>{
         if(!call)return;
         clearTimeout(call.timeout);calls.delete(payload.seq);
         if(payload.error)call.reject(new Error(payload.error));
-        else call.resolve({data:payload.data,page:payload.page});
+        else{
+            if(payload.data?.locked===true){
+                const version=numberStamp(payload.data.inventory);
+                if(version!=null&&version>inventoryVersion)inventoryChanged({generation:payload.data.inventory},true);
+            }
+            call.resolve({data:payload.data,page:payload.page});
+        }
         return;
     }
+    if(payload.type==='inventoryChange'){inventoryChanged(payload);return;}
     if(payload.type==='editorReview'||payload.type==='editorDone'){editorNotice(payload);return;}
     if(payload.type==='checked'){checkReply(payload);return;}
     if(payload.type==='keyProfile'){applySource(payload.profile);return;}
@@ -103,6 +110,7 @@ function row(action,ico,title,caption,extra='',style=''){
 const empty=(name,title,description,actions='')=>'<div class="empty">'+tile(name)+'<h3>'+h(title)+'</h3><p>'+h(description)+'</p>'+actions+'</div>';
 const title=(name,sub,controls='')=>'<header><div><h1>'+h(name)+'</h1><p class="lead">'+h(sub)+'</p></div><div class="actions">'+controls+'</div></header>';
 function confirmDialog(name,body,accept,run,destructive=false,owner=null){
+    if(inventoryFollow&&owner!=='inventory')endInventory();
     if(batterySheet&&owner!=='battery')closeBattery();
     if(editorShare&&owner!=='editor')clearEditorShare();
     if(commandPanel&&owner!=='command')closeCommand();
@@ -153,6 +161,7 @@ function appearance(){
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>state&&appearance());
 function cover(){
+    endInventory();
     lastBindings=null;rememberedRange=null;badSelection=null;reconciliation=null;leaveLive();contextVersion++;dismiss();cancelGestures();
     activeView++;winList=[];voiceStatus={phase:'idle'};hideBattery();delete actions.restoreText;
     leaveCable();leavePointer();leavePlayers();clearRoutines();leaveLayer();keySource=null;peerClear();clearTasks();state.locked=true;state.draft='';
@@ -165,12 +174,13 @@ function render(){
     let inner=locking?empty('lock','正在请求停止','等待本机确认，请勿继续操作。'):state.locked?empty('lock','轻遥已锁定','自定义动作和录音已暂停。系统仍可能响应遥控器原键。',lockedHelp()):
         ({home,remote,windows,agents,voice,settings,peer,routines,players,pointer,cable})[page]();
     dom.page.innerHTML='<div class="wrap">'+peerBanner()+layerMark()+inner+'</div>';
-    if(!state.locked&&page==='remote')paintBattery();
+    if(!state.locked&&page==='remote')paintInventory();
     if(!state.locked && page==='windows')renderWindows();
     if(!state.locked&&page==='voice')restoreEditor(previous);
 }
 function go(key){
     if(!Object.hasOwn(pages,key))return;
+    endInventory();
     if(inputSession)endInput();
     if(page==='voice'){rememberRange();leaveLive();}
     if(page==='cable')leaveCable();
@@ -205,11 +215,12 @@ async function refresh(){
     const next=await api('snapshot');
     const checked=next.locked?{}:await api('device').catch(()=>({}));
     if(cycle!==refreshCycle||locking||ctx!==contextVersion||edit!==userEdit)return false;
-    state=next;device=checked;
+    state=next;acceptInventory(checked);
     render();
     return true;
 }
 async function save(prefs,clearSession=false){
+    endInventory();
     if(livePrompt||liveOwner)leaveLive();
     let updated;
     try{updated=await api('save',{revision:state.revision,preferences:prefs,clear_session:clearSession,sourceActivation:keySource?.activation});}
@@ -238,6 +249,7 @@ function handset(){
          key('back')+key('home')+key('menu')+key('volumeUp','plus')+key('volumeDown','minus')+key('tv')+'<span class="mark">RC003</span></div></div>';
 }
 function hardwareBadge(){
+    if(deviceKind(device)==='changed')return badge('需要复查','warn');
     if(deviceKind(device)==='single')return badge('已检测到设备','good');
     return badge(deviceKind(device)==='multiple'?'有多个候选':deviceKind(device)==='absent'?'未连接':'等待核对',deviceKind(device)==='multiple'?'warn':'');
 }
@@ -250,7 +262,7 @@ function home(){
         (state.monitored===false&&state.capture?'<p class="alert">会话保护未就绪。离开前请手动锁定轻遥，点「重新检查」可再试。</p>':'')+
         '<div class="gridhome"><div class="stack"><section class="panel hero"><svg aria-hidden="true" class="wash" viewBox="0 0 240 240" fill="none" stroke="currentColor"><circle cx="119" cy="119" r="115"/><circle cx="119" cy="119" r="83"/><circle cx="119" cy="119" r="53"/><path d="M119 0v23m0 194v23M0 119h23m194 0h23"/></svg>'+
         badge('RC003  ·  '+(kind==='single'?'已检测到':'蓝牙设备'),kind==='single'?'good':'')+'<h2>'+heading+'</h2><p>'+tagline+'</p><div class="actions">'+
-        (kind==='single'?btn('practice','练习按键','remote','primary'):btn('help','蓝牙配对','bluetooth','primary','data-key="pairing"'))+
+        (kind==='changed'?btn('reload','核对连接','refresh','primary'):kind==='single'?btn('practice','练习按键','remote','primary'):btn('help','蓝牙配对','bluetooth','primary','data-key="pairing"'))+
         btn('guide','使用前检查','info')+btn('compact','轻面板','windows','quiet',state.private?'disabled':'')+'</div></section>'+
         '<section class="panel"><h2>常用操作</h2>'+row('go','windows','切换窗口','浏览本机运行中的应用和窗口','data-page="windows"','blue')+
         row('go','voice','语音草稿',workflowOptions[p.workflow]+' · '+modeNames[p.boundary],'data-page="voice"')+
@@ -268,7 +280,7 @@ function remote(){
     '<div class="split"></div><div class="line">'+field('双击间隔（毫秒）',input('double',p.double_ms,'','type="number" min="150" max="500"'))+field('长按阈值（毫秒）',input('hold',p.hold_ms,'','type="number" min="300" max="1500"'))+'</div>'+
     btn('timing','保存按压时长')+'</section><section class="panel"><div class="spread"><h2>RC003</h2><span id="remoteBadge">'+hardwareBadge()+'</span></div>'+handset()+
     '<div class="keyhelp"><p id="battery" role="status" class="small">'+h(batteryText())+'</p><div class="actions">'+
-        btn('viewBattery','查看电量','refresh','',state.private||batterySheet?'disabled':'')+jump('settings','检查权限')+'</div></div></section></div>';
+        btn('viewBattery','查看电量','refresh','',state.private||batterySheet?'disabled':'')+jump('settings','检查权限')+'</div></div>'+inventoryPanel()+'</section></div>';
 }
 function windows(){
     return title('切换窗口','选择本机窗口。切换后不会自动输入或发送。',jump('pointer','指针与窗口')+btn('windows','刷新列表','refresh'))+
@@ -356,7 +368,7 @@ function settings(){
           residentSetting()+keySettings()+'<section class="panel"><div class="spread"><h2>权限与设备</h2><div class="actions">'+btn('guide','使用前检查','info','chip')+btn('reload','重新检查','refresh','textbtn')+'</div></div>'+
           '<p class="small">'+(state.monitored?'已接入系统休眠和会话切换通知。收到通知将停止操作并锁定轻遥。':'未确认系统休眠通知。离开前请手动锁定轻遥。')+'</p>'+
           [['pairing','设备配对'],...(state.platform==='macos'?[['bluetooth','蓝牙服务']]:[]),['read','读取遥控器'],['accessibility','按窗口定位'],['microphone','电脑麦克风']].map(([key,t])=>
-           '<div class="row"><span class="body"><b>'+t+'</b><small>'+h(key==='pairing'?guideLabels[deviceKind(device)]:state.platform==='windows'&&key==='read'?'前台原始输入，需单独核对':state.platform==='windows'&&key==='accessibility'?'权限级别未检测，部分窗口受限':device[key]===true?'可用':device[key]===false?'未获许可或暂不可用':'尚未核对')+'</small></span>'+
+           '<div class="row"><span class="body"><b>'+t+'</b><small'+(key==='pairing'?' id="pairStatus"':'')+'>'+h(key==='pairing'?guideLabels[deviceKind(device)]:state.platform==='windows'&&key==='read'?'前台原始输入，需单独核对':state.platform==='windows'&&key==='accessibility'?'权限级别未检测，部分窗口受限':device[key]===true?'可用':device[key]===false?'未获许可或暂不可用':'尚未核对')+'</small></span>'+
            (state.platform==='windows'&&['read','accessibility'].includes(key)?badge('无需设置'):btn('help','系统设置','right','textbtn','data-key="'+key+'"'))+'</div>').join('')+'</section>';
     }else if(tab==='service'){
         body=serviceList(p)+
@@ -492,7 +504,7 @@ const actions={
     privacySettings:()=>{tab='privacy';go('settings');},
     forget:()=>confirmDialog('清空本机历史','<p>删除后无法从历史列表找回。</p>','清空历史',async()=>{await api('clear_history');notify('历史已清空');},true),
     correct:correctRange,reviewUp:()=>reviewPage(-1),reviewDown:()=>reviewPage(1),
-    startInput,tapMic,offerEditor,viewBattery,
+    startInput,tapMic,offerEditor,viewBattery,checkInventory,followInventory,
     ...versionActions(),
     ...cableActions(),
     ...pointerActions(),
@@ -670,7 +682,7 @@ document.addEventListener('keyup',e=>{
 
 });
 window.addEventListener('blur',()=>{
-    closeBattery();hideBattery();
+    endInventory();closeBattery();hideBattery();
     leaveLive();revokePageReception();dropSpeech();
     if(computerPanel||micSheet)closeComputer();
     if(inputSession)stopInput('临时输入已清空。请在输入法中单独停录');
@@ -693,7 +705,7 @@ window.addEventListener('blur',()=>{
     const signal=sourceChange,from=(await api('key_profile').catch(()=>null))?.profile;
     if(signal===sourceChange)keySource=from?.id&&!state.private&&!state.locked?from:null;
     shortcut=(await api('shortcut_state').catch(()=>null))?.value||'off';
-    device=state.locked?{}:await api('device').catch(()=>({}));
+    acceptInventory(state.locked?{}:await api('device').catch(()=>({})));
     go(res.page||'home');
     const ready=typeof checkLocalView==='function'?await checkLocalView():Boolean($('#rail nav')&&$('h1'));
     window.ipc.postMessage(JSON.stringify({seq:++seq,type:'mounted',ready}));

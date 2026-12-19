@@ -1,13 +1,15 @@
 // This guide only interprets existing local observations. It never opens
 // audio, checks a credential or probes an endpoint.
 function deviceKind(d){
+    if(d.changed)return 'changed';
     if(d.count>1)return 'multiple';
     if(d.inventory_complete===false||d.identity==='uncertain')return 'uncertain';
     if(d.matched===true&&d.count===1)return 'single';
     return d.count===0&&d.matched===false?'absent':'uncertain';
 }
-const guideLabels={single:'检测到一只 RC003',multiple:'检测到多个候选设备',absent:'连接你的遥控器',uncertain:'还不能确认遥控器'};
+const guideLabels={changed:'设备列表已变化',single:'检测到一只 RC003',multiple:'检测到多个候选设备',absent:'连接你的遥控器',uncertain:'还不能确认遥控器'};
 const guideTips={
+    changed:'请重新核对连接。按键观察、遥控器收音和转接不会自行恢复。',
     single:'按键和语音需要分别核对。轻遥只在前台处理导航，系统仍可能响应原键。',
     multiple:'只保留要使用的 RC003 处于连接状态，再重新检查。轻遥不会猜测你要用哪一只。',
     absent:'先到系统蓝牙设置配对 RC003。也可以跳过配对，先试试草稿和窗口切换。',
@@ -24,9 +26,9 @@ function checklist(data,d){
     }
     if(!data.monitored)add('离开电脑时','手动锁定','休眠或会话通知不可用。离开时请用口袋锁，托盘也可锁定。','重新检查','refresh');
     const kind=deviceKind(d);
-    add('遥控器',({single:'已找到',multiple:'需要选择',absent:'未连接',uncertain:'待核对'})[kind],
+    add('遥控器',({changed:'重新核对',single:'已找到',multiple:'需要选择',absent:'未连接',uncertain:'待核对'})[kind],
         single?'只读练习会单独核对来源。练习时不要按电源和音量键。':guideTips[kind],
-        single?'查看键位':'蓝牙配对',single?'remote':'pairing',single);
+        single?'查看键位':kind==='changed'?'重新检查':'蓝牙配对',single?'remote':kind==='changed'?'refresh':'pairing',single);
     if(single){
         const readMissing=mac&&d.read!==true;
         add('前台按键',readMissing?'权限待核对':'待练习',
@@ -59,9 +61,9 @@ async function guideObservations(){
     return {fresh,checked};
 }
 function updateGuideState({fresh,checked}){
-    device=checked;
+    acceptInventory(checked);
     state.monitored=fresh.monitored;state.asrStatus=fresh.asrStatus;
-    if(page==='home')render();
+    if(page==='home')render();else paintInventory();
 }
 async function inspectGuide(button){
     if(!button?.isConnected||state.locked||!document.hasFocus())return;

@@ -82,6 +82,16 @@ fn service_status(p: &Preferences) -> &'static str {
     }
 }
 
+fn inventory_probe(testing: bool) -> Result<Value> {
+    if testing {
+        return Ok(
+            json!({"count":0,"matched":false,"read":false,"isolation":false,
+          "inventory_complete":true,"os":"测试环境","synthetic":true}),
+        );
+    }
+    native(json!({"type":"device"}))
+}
+
 fn device_status(mut status: Value) -> Result<Value> {
     if !status.is_object() {
         return Err("设备状态未知");
@@ -108,7 +118,9 @@ struct Correction {
     until: std::time::Instant,
 }
 pub struct Session {
+    pub inventory: crate::inventory::Inventory,
     release: Unlock,
+    unlock_generation: Option<u64>,
     pub store: Store,
     pub locked: bool,
     pub sensitive: bool,
@@ -132,6 +144,7 @@ impl Session {
         let (revision, preferences) = store.settings()?;
         Ok(Self {
             release: Unlock::default(),
+            unlock_generation: None,
             store,
             locked: false,
             sensitive: false,
@@ -146,6 +159,7 @@ impl Session {
             import: None,
             testing,
             monitored: false,
+            inventory: crate::inventory::Inventory::default(),
             lightweight: false,
             light_pref: Some(false),
         })
@@ -205,6 +219,7 @@ impl Session {
     }
 
     pub fn cancel_unlock(&mut self) {
+        self.unlock_generation = None;
         self.release = Unlock::Idle;
     }
     pub fn tray_unlock(&mut self) -> Result<Value> {
@@ -226,6 +241,7 @@ impl Session {
         Ok(snapshot)
     }
     pub fn end_view(&mut self) {
+        self.inventory.end();
         self.cancel_correction();
         self.cancel_unlock();
         self.view = self.view.saturating_add(1);
@@ -280,7 +296,7 @@ impl Session {
             json!({"revision":if masked_view{0}else{self.revision},"preferences":prefs,"asrStatus":asr,
             "restoredSelection":if masked_view||self.no_retention(){Value::Null}else{self.restored_selection()},
             "blocked":pending,"edit":if masked_view{"0".into()}else{self.edit.to_string()},"undo":self.undo.is_some()&&!masked_view&&!self.no_retention(),"draft":if masked_view {""}else{&self.scratch},
-            "locked":masked_view,"private":self.no_retention(),"enforced":self.listed(),"platform":std::env::consts::OS,
+            "inventory":self.inventory.generation().to_string(),"locked":masked_view,"private":self.no_retention(),"enforced":self.listed(),"platform":std::env::consts::OS,
             "version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"light":self.lightweight,"nextLight":self.light_pref,"capture":!self.testing,"readAloud":!self.testing}),
         )
     }
@@ -313,6 +329,17 @@ impl Session {
         })
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn watch_lifecycle(&mut self) {
+        if self.testing {
+            return;
+        }
+        let flags =
+            native(json!({"type":"watchPower","on":true,"inventory":true})).unwrap_or(Value::Null);
+        self.monitored = flags["ok"] == true;
+        self.inventory.watching = flags["inventory"] == true;
+    }
+
     pub fn call(&self, op: Value) -> Result<Value> {
         if self.private_context()
             && matches!(
@@ -324,10 +351,7 @@ impl Session {
         }
         if self.testing {
             return match op["type"].as_str() {
-                Some("device") => Ok(
-                    json!({"count":0,"matched":false,"read":false,"isolation":false,
-                    "os":"测试环境","synthetic":true}),
-                ),
+                Some("device") => inventory_probe(true),
                 Some("windows") => Ok(json!({"items":[]})),
                 Some("apps") => Ok(json!({"installed":{}})),
                 _ => Err("自测模式不触发系统操作"),
@@ -344,7 +368,39 @@ impl Session {
         match cmd {
             "snapshot" => self.snapshot(),
             "leave_windows" => self.call(json!({"type":"invalidate"})),
-            "device" => device_status(self.call(json!({"type":cmd}))?),
+            "inventory_drop" => {
+                self.inventory.drop_token(r);
+                Ok(Value::Null)
+            }
+            "inventory_follow" | "inventory_refresh" => {
+                if self.testing
+                    || self.private_context()
+                    || !self.monitored
+                    || r["revision"] != self.revision
+                    || self.store.settings()?.0 != self.revision
+                    || self.call(json!({"type":"foreground"}))?["active"] != true
+                {
+                    return Err("请先解锁并回到前台，再重新核对连接");
+                }
+                let now = std::time::Instant::now();
+                if cmd == "inventory_follow" {
+                    if r["confirmed"] != true {
+                        return Err("请先确认临时核对范围");
+                    }
+                    self.inventory.start(self.view, self.revision, now)
+                } else {
+                    let left = self.inventory.spend(self.view, self.revision, r, now)?;
+                    let device = self
+                        .inventory
+                        .observe(|| device_status(inventory_probe(false)?))?;
+                    Ok(json!({"device":device,"left":left}))
+                }
+            }
+            "device" => {
+                let testing = self.testing;
+                self.inventory
+                    .observe(|| device_status(inventory_probe(testing)?))
+            }
             "windows" | "apps" => self.call(json!({"type":cmd})),
             "focus" => self.call(json!({"type":"focus","id":value(r,"id",128)?})),
             "launch" => {
@@ -405,6 +461,14 @@ impl Session {
             "unlock" if self.testing => self.tray_unlock(),
             "unlock_step" if self.locked => {
                 let edge = r["edge"].as_str().unwrap_or("cancel");
+                let stamp = self.inventory.stamp();
+                if !self.inventory.unchanged(stamp)
+                    || r["inventory"].as_str().and_then(|v| v.parse::<u64>().ok()) != Some(stamp)
+                    || self.unlock_generation.is_some_and(|v| v != stamp)
+                {
+                    self.cancel_unlock();
+                    return Err("设备已变化，请从头解锁");
+                }
                 if !self.testing
                     && !self
                         .call(json!({"type":"foreground"}))
@@ -414,8 +478,18 @@ impl Session {
                     return Err("请在轻遥前台解锁");
                 }
                 let phase = self.release.edge(edge, std::time::Instant::now());
+                self.unlock_generation = (!matches!(phase, "idle" | "open")).then_some(stamp);
                 if phase == "open" {
-                    return self.tray_unlock();
+                    let next = self.snapshot_for(false);
+                    if !self.inventory.unchanged(stamp) {
+                        self.cancel_unlock();
+                        return Err("设备已变化，请从头解锁");
+                    }
+                    return self.commit_unlock(next);
+                }
+                if !self.inventory.unchanged(stamp) {
+                    self.cancel_unlock();
+                    return Err("设备已变化，请从头解锁");
                 }
                 Ok(json!({"phase":phase}))
             }
@@ -686,6 +760,27 @@ mod tests {
         }
         assert_eq!(gate.edge("finish", t(1750)), "open");
         assert_ne!(gate.edge("finish", t(1800)), "open");
+    }
+    #[test]
+    fn pocket_lock_rejects_both_queued_and_split_device_steps() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("mote-lock-{}", moteshift::storage::local_ref()?));
+        let mut s = Session::new(Store::open(&dir)?, true)?;
+        s.handle(&json!({"type":"lock"}))?;
+        let step = |generation: &str, edge: &str| json!({"type":"unlock_step","inventory":generation,"edge":edge});
+        assert_eq!(s.handle(&step("0", "down"))?["phase"], "holding");
+        s.inventory.changes.announce();
+        assert!(s.handle(&step("0", "up")).is_err());
+        s.inventory.pending();
+        assert!(s.handle(&step("0", "down")).is_err());
+        assert_eq!(s.handle(&step("1", "down"))?["phase"], "holding");
+        s.inventory.changes.announce();
+        s.inventory.pending();
+        assert!(s.handle(&step("2", "up")).is_err());
+        assert!(s.locked);
+        assert_eq!(s.snapshot()?["inventory"], "2");
+        drop(s);
+        std::fs::remove_dir_all(dir).map_err(|_| "fixture")
     }
     #[test]
     fn failed_unlock_keeps_operation_guard_and_mask() -> Result<()> {
