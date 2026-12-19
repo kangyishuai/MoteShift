@@ -25,7 +25,9 @@ def environment() -> dict[str, str]:
     # This machine may use an isolated rustup installation. CI only trusts its runner.
     if not env.get("CI") and (local / "rustup" / "toolchains").is_dir():
         env.update(CARGO_HOME=str(local / "cargo"), RUSTUP_HOME=str(local / "rustup"))
-        env["PATH"] = os.pathsep.join([str(local / "cargo" / "bin"), env["PATH"]])
+        bin_dir = str(local / "cargo" / "bin")
+        if env["PATH"].split(os.pathsep, 1)[0] != bin_dir:
+            env["PATH"] = os.pathsep.join([bin_dir, env["PATH"]])
     return env
 
 

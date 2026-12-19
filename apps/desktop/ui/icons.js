@@ -1,5 +1,6 @@
 'use strict';
 const icons={
+routines:'M4 5h8l3 3h5v11H4z M10 10l5 3-5 3z',
 home:'M3 10.5 12 3l9 7.5v9.2a1.3 1.3 0 0 1-1.3 1.3H15v-7H9v7H4.3A1.3 1.3 0 0 1 3 19.7z',
 windows:'M8 8V4h13v11h-4M3 9h13v11H3z M3 12h13',
 remote:'M9 2h6q3 0 3 3v14q0 3-3 3H9q-3 0-3-3V5q0-3 3-3Z M12 6a3 3 0 1 0 .01 0 M10 15h4 M10 18h4',

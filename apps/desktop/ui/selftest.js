@@ -36,6 +36,14 @@ async function checkLocalView(){
     const group=await api('voice_group',{enabled:true,confirmed:true});
     check(!!group.group,'open-group');
     check(!(await api('voice_group',{enabled:false})).group,'close-group');
+    const saved=await api('routine_save',{confirmed:true,title:'example',steps:[{kind:'notice',value:'hello'},{kind:'wait',value:200}]});
+    check(saved.items.length===1,'routine-save');
+    const ref={id:saved.items[0].id,revision:saved.items[0].revision};
+    await denied('routine_preview',{...ref,dry:false});
+    const dry=await api('routine_preview',{...ref,dry:true});
+    await api('routine_stop');
+    await denied('routine_start',{token:dry.token,dry:true,confirmed:true});
+    await api('routine_remove',{...ref,confirmed:true});
     const item={provider:'claude',reference:'synthetic-id',state:'question',title:'<b>sample</b>',project:'demo',instance:'local'};
     const list=await api('task_add',{task:item});
     check(list.items.length===1&&!list.queue,'bind');

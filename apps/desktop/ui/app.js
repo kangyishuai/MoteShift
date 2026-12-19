@@ -2,14 +2,14 @@
 const $ = sel => document.querySelector(sel);
 const $$ = sel => [...document.querySelectorAll(sel)];
 const h = s => String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const pages={home:'主页',windows:'切换窗口',voice:'语音草稿',agents:'助手',remote:'遥控器',peer:'双机互联',settings:'设置'};
+const pages={home:'主页',windows:'切换窗口',voice:'语音草稿',agents:'助手',routines:'快捷操作',remote:'遥控器',peer:'双机互联',settings:'设置'};
 const positionNames={power:'电源',voice:'语音',up:'上',down:'下',left:'左',right:'右',ok:'中间确认',back:'返回',home:'主页',menu:'菜单',volumeUp:'音量加',volumeDown:'音量减',tv:'信号源 / TV'};
 const gestures={tap:'轻按',double:'双击',hold:'长按'};
 const agentNames={codex:'Codex',claude:'Claude Code',opencode:'OpenCode',dsh:'DeepSeek Harness',antigravity:'Antigravity'};
 const flows=['原样听写','基础纠错','整理表达','编程提示词','技术听写','正式表达','简洁表达','中译英','英译中','Markdown 整理','待办提取','自定义整理'];
 const workflowOptions=Object.fromEntries(flows.map((f,i)=>['W'+String(i+1).padStart(2,'0'),f]));
 const modeNames={local:'仅本机',lan:'允许局域网',cloud:'允许外部服务'};
-const scenes={off:'不分配',home:'主页',windows:'切换窗口',voice:'语音草稿',agents:'助手',remote:'遥控器',practice:'练习按键',back:'返回',lock:'锁定轻遥',previous:'上一项',next:'下一项',confirm:'选择当前项',nextLayer:'切到下一层',baseLayer:'回基础层',peer:'双机互联',settings:'设置'};
+const scenes={off:'不分配',home:'主页',windows:'切换窗口',voice:'语音草稿',agents:'助手',routines:'快捷操作',remote:'遥控器',practice:'练习按键',back:'返回',lock:'锁定轻遥',previous:'上一项',next:'下一项',confirm:'选择当前项',nextLayer:'切到下一层',baseLayer:'回基础层',peer:'双机互联',settings:'设置',routines:'快捷操作'};
 const dom={page:$('#page'),rail:$('#rail'),dialog:$('#dialog'),notice:$('#notice')};
 let state=null,device={},page='home',chosen='ok',tab='general',winList=[],installed={},activeView=0,seq=0,noticeTimer,queuedDraft;
 let contextVersion=0,userEdit=0,locking=false;
@@ -17,8 +17,8 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const native=(type,data={})=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_cancel','voice_discard','speech_stop','vault_remove','practice_stop','task_abort','peer_stop'].includes(type);
-    if(type!=='practice_stop'&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
+    const urgent=['lock','private','emergency','voice_cancel','voice_discard','speech_stop','vault_remove','routine_stop','practice_stop','task_abort','peer_stop'].includes(type);
+    if(!['practice_stop','routine_stop'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
     const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},120000);
     calls.set(id,{resolve,reject,timeout});
     window.ipc.postMessage(JSON.stringify({...data,type,seq:id}));
@@ -30,7 +30,9 @@ function notify(text,error=false){
     noticeTimer=setTimeout(()=>dom.notice.className='',3700);
 }
 function report(e){
-    if(dom.dialog.open && $('#modalError')) $('#modalError').textContent=e.message||String(e);
+    if(dom.dialog.open && $('#modalError')){
+        $('#modalError').textContent=e.message||String(e);$('#modalError').scrollIntoView({block:'nearest'});
+    }
     else notify(e.message||String(e),true);
 }
 window.moteReceive=payload=>{
@@ -44,6 +46,7 @@ window.moteReceive=payload=>{
     }
     if(payload.type==='keyProfile'){applySource(payload.profile);return;}
     if(payload.type==='practice')practiceEvent(payload);
+    if(payload.type==='routine'){routineEvent(payload);return;}
     if(payload.type==='mask'){cover();return;}
     if(payload.type==='page')go(payload.page);
     if(payload.type==='error')notify(payload.message,true);
@@ -91,6 +94,8 @@ function confirmDialog(name,body,accept,run,destructive=false){
 function dismiss(){if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
+    routineEdit=null;
+    if(routinePreview){routinePreview=null;api('routine_stop').catch(()=>{});}
     if(taskPreview)abortTask();
     if(peerReview){peerReview='';peerApi('cancel_review').catch(()=>{});}
     if(peerConfirm){peerConfirm='';peerApi('decline').catch(()=>{});}
@@ -100,7 +105,7 @@ dom.dialog.addEventListener('close',()=>{
 function renderRail(){
     const link=key=>'<button class="nav" data-action="go" data-page="'+key+'" '+(page===key?'aria-current="page"':'')+'>'+icon(key,19)+'<span>'+h(pages[key])+'</span>'+(key==='agents'&&state.blocked.length?'<span class="count">'+state.blocked.length+'</span>':'')+'</button>';
     dom.rail.innerHTML='<div class="brand">'+emblem()+'<div><strong>轻遥</strong><small>MoteShift</small></div></div>'+
-        '<nav aria-label="工作区">'+['home','windows','voice','agents'].map(link).join('')+'<div class="navlabel">设备</div>'+link('remote')+link('peer')+'</nav>'+
+        '<nav aria-label="工作区">'+['home','windows','voice','agents','routines'].map(link).join('')+'<div class="navlabel">设备</div>'+link('remote')+link('peer')+'</nav>'+
         '<div class="rail-bottom">'+link('settings')+btn(state.locked?'unlock':'lock',state.locked?'解锁':'口袋锁','lock','nav')+
         '<div class="machine">'+icon('peer')+'<div><strong>'+h(hostName())+'</strong><small>'+(state.private?'隐私模式':h(peerSummary()))+'</small></div></div></div>';
 }
@@ -114,18 +119,19 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>state&&
 function cover(){
     contextVersion++;dismiss();cancelGestures();
     activeView++;winList=[];voiceStatus={phase:'idle'};delete actions.restoreText;
-    leaveLayer();keySource=null;peerClear();clearTasks();state.locked=true;state.draft='';
+    clearRoutines();leaveLayer();keySource=null;peerClear();clearTasks();state.locked=true;state.draft='';
     render();
 }
 function render(){
     cancelGestures();appearance();renderRail();
     let inner=locking?empty('lock','正在请求停止','等待本机确认，请勿继续操作。'):state.locked?empty('lock','轻遥已锁定','自定义动作和录音已暂停。系统仍可能响应遥控器原键。',btn('unlock','解锁轻遥','lock','primary')):
-        ({home,remote,windows,agents,voice,settings,peer})[page]();
+        ({home,remote,windows,agents,voice,settings,peer,routines})[page]();
     dom.page.innerHTML='<div class="wrap">'+peerBanner()+layerMark()+inner+'</div>';
     if(!state.locked && page==='windows')renderWindows();
 }
 function go(key){
     if(!Object.hasOwn(pages,key))return;
+    if(page==='routines')routineExit();
     if(page==='voice'&&key!=='voice'&&voiceStatus.group)api('voice_leave').then(voiceEvent).catch(report);
     if(page==='voice'&&key!=='voice'&&voiceStatus.phase!=='idle'){api('voice_cancel',{job:voiceStatus.job}).then(voiceEvent).catch(report);}
     if(page==='windows'&&key!=='windows'){api('leave_windows').catch(()=>{});}
@@ -141,6 +147,7 @@ function go(key){
     if(page==='remote'&&!state.private)api('voice_state').then(voiceEvent).catch(report);
     if(page==='windows')listWindows().catch(report);
     if(page==='peer'&&peerReady())peerDo('state').catch(report);
+    if(page==='routines')listRoutines().catch(report);
     if(page==='agents'){apps().catch(report);loadBoard().catch(report);}
 }
 async function refresh(){
@@ -416,6 +423,7 @@ const actions={
         if(a.text===state.draft){notify('未发现可替换的词条');return;}
         confirmDialog('核对词表修改','<p class="limit">'+h(a.text)+'</p>'+(a.risks.length?'<p class="alert">'+h(a.risks.join('、'))+'</p>':''),'采用修改',()=>setDraft(a.text,true));
     },
+    ...routineActions(),
     ...peerActions(),
     ...taskActions(),
     ...segmentActions(),
@@ -428,6 +436,7 @@ document.addEventListener('click',e=>{
     if(typeof action==='function')Promise.resolve().then(()=>action(b)).catch(report);
 });
 document.addEventListener('input',e=>{
+    if(e.target.tagName!=='SELECT')routineChange(e.target);
     if(e.target.id==='query')renderWindows();
     if(e.target.id==='editor'){
         const before=state.draft,edit=state.edit;
@@ -457,6 +466,7 @@ document.addEventListener('input',e=>{
     }
 });
 document.addEventListener('change',e=>{
+    if(e.target.tagName==='SELECT')routineChange(e.target);
     const id=e.target.id;
     if(id==='keyScope'){keyScope=e.target.value;render();return;}
     if(id==='flowSelect')update({workflow:e.target.value}).catch(report);
@@ -517,6 +527,7 @@ for(const op of ['copy','cut','dragstart'])document.addEventListener(op,e=>{
 document.addEventListener('contextmenu',e=>{if(state?.private||state?.locked)e.preventDefault();});
 document.addEventListener('keydown',e=>{
     if(!state)return;
+    if(e.key==='Escape'&&page==='routines'&&runStatus?.active&&!dom.dialog.open){e.preventDefault();if(!e.repeat)actions.routineStop().catch(report);return;}
     if(e.key==='Escape'&&page==='peer'&&peerActive()&&!dom.dialog.open){
         e.preventDefault();if(!e.repeat)actions.peerStop().catch(report);return;
     }
@@ -562,11 +573,11 @@ document.addEventListener('keyup',e=>{
 window.addEventListener('blur',()=>{
     leaveLayer();keySource=null;keyScope='global';
     peerPress=null;
-    if(peerReview||peerConfirm||peerActive()&&dom.dialog.open){peerConfirm='';dismiss();}
+    if(routinePreview||peerReview||peerConfirm||peerActive()&&dom.dialog.open){peerConfirm='';dismiss();}
     cancelGestures();
     if(dom.dialog.open&&($('#practice')||taskPreview))dismiss();
     if(page==='agents'&&board?.items.some(t=>t.scope))abortTask();
-    if(state?.private){contextVersion++;dismiss();dom.dialog.replaceChildren();state.draft='';if($('#editor'))$('#editor').value='';api('private_clear').then(v=>{if(state.private)state.edit=v.edit;}).catch(()=>{});}
+    if(state?.private){clearRoutines();contextVersion++;dismiss();dom.dialog.replaceChildren();state.draft='';if($('#editor'))$('#editor').value='';api('private_clear').then(v=>{if(state.private)state.edit=v.edit;}).catch(()=>{});}
 });
 (async()=>{
     const res=await native('snapshot');state=res.data;

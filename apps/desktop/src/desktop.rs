@@ -24,6 +24,8 @@ const CSS: &str = include_str!("../ui/style.css");
 const SCRIPT: &str = concat!(
     include_str!("../ui/icons.js"),
     "\n",
+    include_str!("../ui/routines.js"),
+    "\n",
     include_str!("../ui/layers.js"),
     "\n",
     include_str!("../ui/keys.js"),
@@ -42,7 +44,7 @@ const SCRIPT: &str = concat!(
 enum Message {
     Menu(String),
     Key(crate::keys::KeyEvent),
-    Browser(u64, String, Arc<std::sync::atomic::AtomicUsize>),
+    Browser(u64, String, Arc<std::sync::atomic::AtomicUsize>, u64),
     Native(String),
     Media(Reply),
     Inbox(crate::inbox::Completion),
@@ -79,6 +81,7 @@ fn open_view(
     proxy: EventLoopProxy<Message>,
     generation: u64,
     testing: bool,
+    barrier: crate::actions::Signal,
 ) -> Result<View> {
     let mut builder = WindowBuilder::new()
         .with_title("轻遥  ·  MoteShift")
@@ -198,6 +201,17 @@ fn open_view(
                     }
                     false
                 });
+            if request.body().len() <= 2048
+                && serde_json::from_str::<Value>(request.body()).is_ok_and(|r| {
+                    matches!(
+                        r["type"].as_str(),
+                        Some("routine_stop" | "lock" | "private" | "emergency")
+                    )
+                })
+            {
+                barrier.cancel();
+            }
+            let entered = barrier.current();
             let n = pending.load(Relaxed);
             let urgent = n >= 64
                 && request.body().len() <= 2048
@@ -211,6 +225,7 @@ fn open_view(
                                 | "voice_cancel"
                                 | "voice_discard"
                                 | "speech_stop"
+                                | "routine_stop"
                                 | "practice_stop"
                                 | "peer_stop"
                                 | "task_abort"
@@ -225,6 +240,7 @@ fn open_view(
                         generation,
                         request.into_body(),
                         pending.clone(),
+                        entered,
                     ))
                     .is_err()
                 {
@@ -246,13 +262,14 @@ fn open_view(
     })
 }
 
-fn tray(proxy: EventLoopProxy<Message>) -> Result<TrayIcon> {
+fn tray(proxy: EventLoopProxy<Message>, barrier: crate::actions::Signal) -> Result<TrayIcon> {
     let menu = Menu::new();
     for (id, title) in [
         ("home", "打开轻遥"),
         ("windows", "切换窗口"),
         ("voice", "语音草稿"),
         ("agents", "助手待办"),
+        ("routines", "快捷操作"),
         ("remote", "练习按键"),
         ("lock", "锁定轻遥"),
         ("emergency", "停止当前操作"),
@@ -263,6 +280,7 @@ fn tray(proxy: EventLoopProxy<Message>) -> Result<TrayIcon> {
             .map_err(|_| "菜单创建失败")?;
     }
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+        barrier.cancel();
         let _ = proxy.send_event(Message::Menu(event.id.0));
     })));
     let mut pixels = Vec::new();
@@ -342,10 +360,14 @@ pub fn launch() -> Result<()> {
     let mut view: Option<View> = None;
     let mut generation = 0;
     let mut opening = String::from("home");
+    let mut actions = crate::actions::Actions::default();
+    let barrier = actions.control.clone();
     let mut keys = crate::keys::Keys::default();
     if !testing {
         let keys_proxy = proxy.clone();
+        let hot_stop = barrier.clone();
         keys.listen(move |e| {
+            hot_stop.cancel();
             let _ = keys_proxy.send_event(Message::Key(e));
         });
     }
@@ -361,6 +383,7 @@ pub fn launch() -> Result<()> {
             ControlFlow::Wait
         };
         if matches!(event, Event::LoopDestroyed) {
+            actions.stop(true);
             inbox.invalidate();
             peer.stop(true);
             view.take();
@@ -410,7 +433,7 @@ pub fn launch() -> Result<()> {
                 v.window.set_focus();
             } else {
                 *generation += 1;
-                *view = open_view(target, proxy.clone(), *generation, testing).ok();
+                *view = open_view(target, proxy.clone(), *generation, testing,barrier.clone()).ok();
             }
         };
         let event=match event{
@@ -435,7 +458,7 @@ pub fn launch() -> Result<()> {
         match event {
             Event::NewEvents(StartCause::Init) => {
                 if !testing {
-                    menu = tray(proxy.clone()).ok();
+                    menu = tray(proxy.clone(),barrier.clone()).ok();
                 }
                 display(&mut view, &mut generation);
                 if view.is_none() {
@@ -447,6 +470,7 @@ pub fn launch() -> Result<()> {
                 event: WindowEvent::Focused(false),
                 ..
             } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
+                if let Some(report)=actions.stop(false){tell(&view,report);}
                 inbox.invalidate();
                 keys.forget_context();tell(&view,keys.profile());
                 if let Some(report)=keys.stop(session,"窗口失焦，已停止观察"){tell(&view,report);}
@@ -476,6 +500,7 @@ pub fn launch() -> Result<()> {
                 keys.stop(session,"窗口关闭，已停止观察");
                 peer.stop(true);
                 keys.forget_context();
+                actions.stop(true);
                 session.end_view();
                 inbox.invalidate();
                 view.take();
@@ -486,6 +511,7 @@ pub fn launch() -> Result<()> {
             #[cfg(target_os = "macos")]
             Event::Reopen { .. } if !testing => display(&mut view, &mut generation),
             Event::UserEvent(Message::Menu(id)) => {
+                if let Some(report)=actions.stop(true){tell(&view,report);}
                 if let Some(report)=keys.stop(session,"菜单操作，已停止观察"){tell(&view,report);}
                 inbox.invalidate();
                 peer.stop(true);
@@ -511,7 +537,7 @@ pub fn launch() -> Result<()> {
                     }
                 }
             }
-            Event::UserEvent(Message::Browser(epoch, msg, pending))
+            Event::UserEvent(Message::Browser(epoch, msg, pending,entered))
                 if view.as_ref().is_some_and(|v| v.generation == epoch) =>
             {
                 pending.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
@@ -540,7 +566,15 @@ pub fn launch() -> Result<()> {
                 let sender = proxy.clone();
                 let before = peer.deadline().is_some();
                 let forward = proxy.clone();
+                let cmd=request["type"].as_str().unwrap_or("");
+                if !cmd.starts_with("routine_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state"|"voice_state"|"practice_summary")
+                    && let Some(report)=actions.stop(true){tell(&view,report);}
                 let result = (|| {
+                    if matches!(cmd,"routine_start"|"routine_preview") && entered!=barrier.current(){return Err("操作已被取消");}
+                    if let Some(value)=actions.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy())?{
+                        if cmd=="routine_start"{media.close_group();}
+                        return Ok(value);
+                    }
                     if request["type"]=="practice_start"&&view.as_ref().is_some_and(|v|
                         request["run"].as_u64().unwrap_or(0)<=v.closed.load(std::sync::atomic::Ordering::Acquire)){
                         return Err("练习已关闭");
@@ -606,6 +640,8 @@ pub fn launch() -> Result<()> {
             }
             Event::UserEvent(Message::Native(raw)) => {
                 if let Ok(msg) = serde_json::from_str::<Value>(&raw) {
+                    if let Some(report)=actions.native(session,&msg){tell(&view,report);}
+                    if msg["type"]=="error"&&!session.private_context(){tell(&view,json!({"type":"error","message":"系统未能完成所选动作，请核对状态"}));}
                     if let Some(report)=keys.native(session,&msg){
                         tell(&view,report);
                     }
@@ -619,6 +655,7 @@ pub fn launch() -> Result<()> {
                     }
                 }
             }
+            Event::MainEventsCleared=>{if let Some(report)=actions.tick(session){tell(&view,report);}}
             _ => {}
         }
         if keys.deadline().is_some_and(|t|t<=Instant::now()) &&
@@ -628,7 +665,7 @@ pub fn launch() -> Result<()> {
         }
         if !testing
             && !matches!(flow, ControlFlow::ExitWithCode(_))
-            && let Some(until) = peer.deadline().into_iter().chain(media.deadline()).chain(keys.deadline()).min()
+            && let Some(until) = peer.deadline().into_iter().chain(media.deadline()).chain(keys.deadline()).chain(actions.deadline()).min()
         {
             *flow = ControlFlow::WaitUntil(until);
         }
