@@ -1,4 +1,5 @@
 //! Explicit local task list. Never infer authority from an app name or a window title.
+mod models;
 use crate::session::Session;
 use moteshift::{
     activity::{Shutoff, Watch},
@@ -52,6 +53,8 @@ impl Abort {
                     | "voice_start"
                     | "voice_retake"
                     | "launch"
+                    | "vault_save"
+                    | "vault_remove"
                     | "task_open"
             )
         ) {
@@ -68,6 +71,7 @@ struct Seen {
 
 struct Permit {
     task: Task,
+    models: Option<models::Read>,
     gate: Gate,
     view: u64,
     action: String,
@@ -92,6 +96,7 @@ pub struct Inbox {
     pub shutoff: Shutoff,
     pub abort: Abort,
     recent: BTreeMap<String, Seen>,
+    catalog: Option<models::Snapshot>,
     enrollment: Option<Enrollment>,
     watch: Option<Watch>,
     permit: Option<Permit>,
@@ -103,6 +108,7 @@ pub enum Completion {
     Done(Result<&'static str>),
     Inspected(String, u64, Instant, Result<String>),
     Observed(String, u64, Instant, Result<codex::Runtime>),
+    Models(Result<Box<models::Snapshot>>),
 }
 
 fn navigation(task: &Task, bound: bool, mac: bool) -> Value {
@@ -138,6 +144,7 @@ impl Inbox {
     pub fn invalidate(&mut self) {
         self.abort.stop();
         self.recent.clear();
+        self.catalog = None;
         self.enrollment = None;
         self.permit = None;
         self.probe = None;
@@ -171,6 +178,9 @@ impl Inbox {
     }
 
     pub fn expire(&mut self, session: &Session) {
+        if self.catalog.as_ref().is_some_and(|m| !m.valid(session)) {
+            self.catalog = None;
+        }
         if self
             .probe
             .as_ref()
@@ -212,6 +222,7 @@ impl Inbox {
             .and_then(Watch::deadline)
             .into_iter()
             .chain(self.permit.as_ref().map(|p| p.expires))
+            .chain(self.catalog.as_ref().map(|m| m.expires))
             .chain(self.probe.as_ref().map(|v| v.3))
             .chain(self.recent.values().map(|v| v.at + Duration::from_secs(60)))
             .min()
@@ -234,6 +245,14 @@ impl Inbox {
         // One worker at a time, including during cancellation.
         let gate = self.running.take();
         match complete {
+            Completion::Models(result) if gate.as_ref().is_some_and(Gate::valid) => match result {
+                Ok(data) if Instant::now() < data.expires => {
+                    self.catalog = Some(*data);
+                    "已读取模型选项，请打开原任务查看。没有更改会话。"
+                }
+                Ok(_) => "模型列表已过期，请重新读取",
+                Err(reason) => reason,
+            },
             Completion::Done(outcome) => outcome.unwrap_or_else(|reason| reason),
             Completion::Observed(id, revision, at, Ok(runtime))
                 if gate.as_ref().is_some_and(Gate::valid)
@@ -305,6 +324,12 @@ impl Inbox {
             {
                 value["runtime"] = json!({"info":seen.runtime,"age":seen.at.elapsed().as_secs()});
             }
+            if let Some(sheet) = &self.catalog
+                && sheet.valid(session)
+                && sheet.matches(&task)
+            {
+                value["catalog"] = sheet.summary();
+            }
             value["pinned"] = json!(pinned.contains(&task.id));
             value["canQueue"] = json!(task.can_queue());
             if self.scope(&task).is_some()
@@ -330,16 +355,20 @@ impl Inbox {
         let (id, rev) = args(r)?;
         let task = session.store.task(id, rev)?;
         let action = r["action"].as_str().ok_or("操作不支持")?;
-        if self.running.is_some()
-            || session.testing
-            || task.entry.provider != "codex"
-            || codex::executable().is_none()
-        {
-            return Err("当前只支持本机定位");
+        if self.running.is_some() || session.testing {
+            return Err("当前只支持本机登记");
         }
+        let models = if action == "models" {
+            Some(models::Read::new(session, &task, r)?)
+        } else {
+            if task.entry.provider != "codex" || codex::executable().is_none() {
+                return Err("当前只支持本机定位");
+            }
+            None
+        };
         let blocked = session.store.journal()?.blocked(task.target()?);
         let body = match action {
-            "status" => String::new(),
+            "status" | "models" => String::new(),
             "probe"
                 if !blocked
                     && task.can_queue()
@@ -367,11 +396,13 @@ impl Inbox {
             String::new()
         };
         self.probe = None;
-        let preview = json!({"token":nonce,"target":task,"body":body,"scope":scope.get(..12)});
+        let preview = json!({"token":nonce,"target":task,"body":body,"scope":scope.get(..12),
+                "models":models.as_ref().map(models::Read::summary)});
         let expires = Instant::now() + Duration::from_secs(60);
         let gate = self.abort.issue(expires)?;
         self.permit = Some(Permit {
             task,
+            models,
             gate,
             view: session.view,
             action: action.to_string(),
@@ -414,6 +445,12 @@ impl Inbox {
             || (permit.action == "queue" && (permit.body != session.scratch || !task.can_queue()))
         {
             return Err("目标或草稿已变更，请重新核对");
+        }
+        if let Some(read) = permit.models {
+            if permit.action != "models" || r["models"] != read.summary() {
+                return Err("连接参数已变化");
+            }
+            return self.begin_models(read, session, task, permit.gate, dir, send);
         }
         let pinned = session.store.task_scope(&task)?;
         if permit.action == "probe"
@@ -473,6 +510,13 @@ impl Inbox {
         Ok(())
     }
 
+    /// Cleanup for an abandoned preview has no authority over a newer one.
+    pub fn discard_preview(&mut self, r: &Value) {
+        if let Some(permit) = self.permit.take_if(|p| p.token == r["token"]) {
+            permit.gate.cancel();
+        }
+    }
+
     pub fn handle(
         &mut self,
         session: &mut Session,
@@ -506,6 +550,8 @@ impl Inbox {
                 | "voice_adopt"
                 | "voice_group_adopt"
                 | "undo_draft"
+                | "vault_save"
+                | "vault_remove"
                 | "task_open"
                 | "launch"
         ) {
@@ -533,6 +579,10 @@ impl Inbox {
         match kind {
             "task_list" | "task_abort" => {}
             "task_hints" => return self.hints(session).map(Some),
+            "task_drop" => {
+                self.discard_preview(r);
+                return Ok(Some(Value::Null));
+            }
             "task_watch_stop" => {
                 let (id, _) = args(r)?;
                 self.stop_watch(id);
@@ -738,6 +788,7 @@ mod tests {
         let gate = inbox.abort.issue(expires)?;
         inbox.permit = Some(Permit {
             task,
+            models: None,
             action: "status".into(),
             view: session.view,
             gate: gate.clone(),
@@ -748,6 +799,8 @@ mod tests {
             scope: String::new(),
         });
         let never = |_: Completion| panic!("no requests should reach an assistant");
+        inbox.discard_preview(&json!({"token":"old"}));
+        assert!(gate.valid() && inbox.permit.is_some());
         let old = json!({"type":"task_confirm","token":"old","reference":reference,"action":"queue","confirmed":true});
         assert!(inbox.confirm(&session, &old, &dir, never).is_err() && gate.valid());
         assert!(inbox.permit.is_some());

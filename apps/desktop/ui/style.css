@@ -211,6 +211,8 @@ kbd{white-space:nowrap}
 [data-motion=off] *,[data-motion=off] *::before,[data-motion=off] *::after{transition:none!important;animation:none!important}
 @media(forced-colors:active){button{border:1px solid ButtonText}.nav[aria-current=page]{border:2px solid Highlight}}
 
+.model-list{padding-left:1.25rem;max-height:11rem;overflow:auto;line-height:1.55;font-size:.9rem}
+[data-model]{overflow-wrap:anywhere}
 .task-list{margin-top:.65rem;max-height:min(24rem,44vh);overflow:auto;padding:.25rem .45rem}
 .task-list .badge{flex:none}
 .activity{display:block;color:var(--accent2);overflow-wrap:anywhere}

@@ -8,7 +8,7 @@
 | [安全规则](product/safety.md) | 哪些动作必须阻止，未知状态怎么处理 |
 | [需求表](product/requirements.md) · [功能核对表](verification/coverage.md) | A01 至 I10 的 72 个原始编号、双平台条件、证据与待测点 |
 | [设备与 UU](product/devices.md) | 实体键、蓝牙收音、虚拟输入、远控和恢复 |
-| [助手与语音](product/agents.md) · [状态提示](engineering/activity.md) | 五个助手的实际接口、模型服务和 W01 至 W12 的流程设计 |
+| [助手与语音](product/agents.md) · [状态提示](engineering/activity.md) · [会话模型](engineering/opencode.md) | 五个助手的实际接口、模型服务和 W01 至 W12 的流程设计 |
 | [架构](engineering/architecture.md) · [决定记录](decisions/README.md) | 共享逻辑、平台责任、如何更换实现 |
 | [诊断摘要](engineering/diagnostics.md) | 各阶段计时、脱敏范围、导出和验证方法 |
 | [编码规范](engineering/coding.md) · [工程安全](engineering/security.md) | 代码质量、权限、依赖与数据生命周期 |
