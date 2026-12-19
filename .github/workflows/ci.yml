@@ -48,6 +48,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      # Public package archives only. Never cache the compiled workspace,
+      # the entire Cargo home, registry credentials or an executable toolchain.
+      - name: Restore Cargo package downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: crates-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: Inspect toolchain
         run: python -B tools/dev.py doctor
       - name: Verify specification, tooling and Rust workspace
