@@ -78,6 +78,10 @@ python3 -B tools/build_report.py --dependencies outputs/bench/cache.jsonl
 python3 -B tools/build_report.py --dependencies docs/verification/build-cache-samples.jsonl
 ```
 
+### CI 的单独验证
+
+启用下载缓存后的[首次主线任务](https://github.com/kangyishuai/MoteShift/actions/runs/50512323841)从空缓存开始。随后[同一依赖锁的主线任务](https://github.com/kangyishuai/MoteShift/actions/runs/50513243561)在 macOS、Windows、Linux 都记录了当前键命中且恢复成功。这里只确认索引和归档可复用。两次提交的源码不同，机器也会变化，不比较 CI 总耗时。
+
 ### 快速反馈与回退
 
 单独在新增命令的工作区做一次日常体验对照。Rust 部分固定为 [5e972f5](https://github.com/kangyishuai/MoteShift/commit/5e972f5a79abd735d197082a0209ba163c97b7f6)，和上面编译实验的版本不同。两种流程均预热一次，各测四次，奇数轮先完整检查、偶数轮先快速检查。共用已有日常缓存，期间没有编辑源码。保持上面的低优先级与并发，另设 `CARGO_NET_OFFLINE=true`。用 Python `time.perf_counter()` 分别包住 `python3 -B tools/dev.py fast` 和 `python3 -B tools/dev.py check` 子进程，输出写到临时文件。十次均成功。

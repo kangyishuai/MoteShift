@@ -4,11 +4,13 @@
 
 用一只小米蓝牙遥控器 2 Pro（RC003），在 Mac 和 Windows 之间切窗口、口述文字、查看编程助手待办。
 
-**已进入双机功能开发，硬件验证仍在进行。** 在一台 Mac 上，方向键和 OK 可以辨认。前台面板确认 1 次，背景假草稿收到 0 次回车。遥控器麦克风已完成一次本地短测。当前普通权限下独占失败，后台确认保持关闭。Windows 还没有实机结果。
+**单机和双机客户端均可本机构建，硬件验收尚未完成。** [逐项查看功能范围和待验证条件](docs/verification/coverage.md)。
+
+在一台 Mac 上，方向键和 OK 可以辨认。前台面板确认 1 次，背景假草稿收到 0 次回车。遥控器麦克风已完成一次本地短测。当前普通权限下独占失败，后台确认保持关闭。Windows 还没有实机结果。
 
 [阅读本轮证据](docs/verification/m0.md) · [复测方法与限制](docs/verification/m0-runbook.md) · [当前技术决定](docs/decisions/0004-m0.md)
 
-[构建和使用桌面客户端](docs/engineering/desktop.md)。支持前台窗口选择、[听写与校对](docs/engineering/dictation.md)、草稿、[助手待办与受限入队](docs/decisions/0007-assistants.md)、[双机前台互联](docs/engineering/link.md)、提示词、可迁移设置及其独立诊断程序。硬件兼容性按实测范围判断。无正式发行。后台改键与自动审批保持关闭。
+[构建和使用桌面客户端](docs/engineering/desktop.md)。支持前台窗口选择、[听写与校对](docs/engineering/dictation.md)、草稿、[助手待办与受限入队](docs/decisions/0007-assistants.md)、[本机状态提示](docs/engineering/activity.md)、[双机前台互联](docs/engineering/link.md)、提示词、可迁移设置和[阶段诊断](docs/engineering/diagnostics.md)。硬件兼容性按实测范围判断。无正式发行。后台改键与自动审批保持关闭。
 
 ## 希望怎么用
 
@@ -26,7 +28,7 @@
 | 按编号核对 | [72 项需求](docs/product/requirements.md) · [37 组验收场景](docs/verification/scenarios.md) |
 | 设备与语音 | [RC003、UU 和音频](docs/product/devices.md) · [五个助手与模型服务](docs/product/agents.md) |
 | 技术取舍 | [架构与边界](docs/engineering/architecture.md) · [决定记录](docs/decisions/README.md) |
-| 开发与维护 | [贡献指南](CONTRIBUTING.md) · [首轮验证计划](docs/engineering/roadmap.md) · [文档导航](docs/README.md) |
+| 开发与维护 | [贡献指南](CONTRIBUTING.md) · [开发与验收计划](docs/engineering/roadmap.md) · [文档导航](docs/README.md) |
 
 ## 运行仓库检查
 

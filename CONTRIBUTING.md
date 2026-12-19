@@ -22,7 +22,7 @@ Windows 将 `python3` 换为 `py -3 -X utf8`。工具脚本只依赖标准库。
 | 命令参数，前缀为 `python3 tools/dev.py` | 检查内容 |
 |---|---|
 | `doctor` | Git、Python、Rust 主机目标、Cargo、rustfmt 和 Clippy |
-| `verify` | Git 索引中已有路径的工作区内容、需求原文、场景关系、反例清单、本地链接、工作流引用和隐私提示 |
+| `verify` | [功能核对表](docs/verification/coverage.md)与场景对应、Git 索引中已有路径的工作区内容、需求原文、场景关系、反例清单、本地链接、工作流引用和隐私提示 |
 | `staged` | 读取暂存区真实字节，可识别工作区改过但暂存区未改的敏感内容 |
 | `test` | 仓库工具的单元测试，正向与拒绝样例 |
 | `fast` | 日常离线反馈，检查格式、工作区所有目标并运行核心测试，提交前仍须 `check` |

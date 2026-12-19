@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCOPE_DIGEST = "ec8eb2df2b23735287b4452cda2c5c28a13adfef92bbdddde3e50bd5bd768b9f"
 FEATURES = "docs/product/requirements.md"
 SCENARIOS = "docs/verification/scenarios.md"
+COVERAGE = "docs/verification/coverage.md"
 PROJECTS = "docs/research/projects.md"
 CASES = "tests/contracts.json"
 DENIED_DIRS = {"local", "private", "outputs", "artifacts", ".env", "target", ".ssh",
@@ -99,9 +100,10 @@ def load_files(staged: bool = False) -> tuple[dict[str, str], list[str]]:
 def table(text: str, pattern: str, size: int) -> dict[str, list[str]]:
     result = {}
     for line in text.splitlines():
-        if not line.startswith("| "):
+        line = line.strip()
+        if "|" not in line:
             continue
-        cells = [x.strip() for x in line.strip("|").split("|")]
+        cells = [x.strip() for x in line.removeprefix("|").removesuffix("|").split("|")]
         if not re.fullmatch(pattern, cells[0]):
             continue
         if cells[0] in result or len(cells) != size or not all(cells):
@@ -142,6 +144,30 @@ def check_trace(files: dict[str, str]) -> list[str]:
     return errors
 
 
+def check_coverage(files: dict[str, str]) -> list[str]:
+    """Cross-check the user-facing map, without inferring a pass from a link."""
+    specs = table(files[FEATURES], r"[A-I]\d\d", 7)
+    scenarios = table(files[SCENARIOS], r"T\d\d", 5)
+    report = table(files[COVERAGE], r"[A-Z]\d\d", 5)
+    errors = []
+    if list(report) != list(specs):
+        errors.append("coverage: all baseline requirements must appear once and in order")
+    for feature, (state, link, gap, tests) in report.items():
+        if feature not in specs:
+            continue
+        if (state not in {"接入", "有限", "未接入", "延后"}
+                or (state == "延后") != (specs[feature][1] == "延后")):
+            errors.append(f"coverage {feature}: unsupported or inconsistent status")
+        if not re.fullmatch(r"\[[^\]]+\]\(\.\./(?:\.\./)?[a-zA-Z0-9_./-]+\)", link):
+            errors.append(f"coverage {feature}: local implementation or decision link required")
+        expected = [key for key, row in scenarios.items() if feature in row[1].split()]
+        if not expected or tests.split() != expected:
+            errors.append(f"coverage {feature}: inconsistent scenario map")
+        if gap in {"-", "—", "已验收", "通过"}:
+            errors.append(f"coverage {feature}: describe the remaining verification")
+    return errors
+
+
 def check_links(files: dict[str, str]) -> list[str]:
     errors = []
     for name, value in files.items():
@@ -175,6 +201,7 @@ def check(staged: bool = False) -> list[str]:
     errors.extend(check_workflows(files))
     try:
         errors.extend(check_trace(files))
+        errors.extend(check_coverage(files))
     except (KeyError, ValueError, TypeError) as exc:
         errors.append(f"invalid traceability data: {exc}")
     return errors

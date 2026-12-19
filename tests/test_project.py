@@ -17,11 +17,37 @@ class ScopeTests(unittest.TestCase):
     def setUpClass(cls):
         cls.files = {
             name: (ROOT / name).read_text(encoding="utf-8")
-            for name in (checks.FEATURES, checks.SCENARIOS, checks.PROJECTS, checks.CASES)
+            for name in (checks.FEATURES, checks.SCENARIOS, checks.PROJECTS, checks.CASES, checks.COVERAGE)
         }
 
     def test_current_scope_is_consistent(self):
         self.assertEqual(checks.check_trace(self.files), [])
+
+    def test_map_is_complete_and_each_scenario_matches_in_both_directions(self):
+        self.assertEqual(checks.check_coverage(self.files), [])
+        report = self.files[checks.COVERAGE]
+        row = next(line for line in report.splitlines() if line.startswith("| A01 |"))
+        cells = row.split("|")
+        for column, replacement in [
+            (1, " A99 "), (2, " 已通过 "), (2, " 延后 "), (3, " [public](https://example.org) "),
+            (4, " — "), (5, " T01 T01 "), (5, " T02 ")
+        ]:
+            changed = cells.copy()
+            changed[column] = replacement
+            files = self.files.copy()
+            files[checks.COVERAGE] = report.replace(row, "|".join(changed))
+            with self.subTest(replacement=replacement):
+                self.assertTrue(checks.check_coverage(files))
+        absent = self.files.copy()
+        absent[checks.COVERAGE] = report.replace(row, "")
+        self.assertTrue(checks.check_coverage(absent))
+        duplicate = self.files.copy()
+        for variant in [row, row.replace("| A01 ", "|A01"), row.strip("|"), "  " + row]:
+            duplicate[checks.COVERAGE] = report + variant
+            with self.subTest(variant=variant), self.assertRaisesRegex(ValueError, "duplicate"):
+                checks.check_coverage(duplicate)
+        duplicate[checks.COVERAGE] = report + row.replace("| A01 ", "|Z99")
+        self.assertTrue(checks.check_coverage(duplicate))
 
     def test_scope_wording_is_reviewed(self):
         files = self.files.copy()
