@@ -37,6 +37,9 @@ pub struct Session {
     pub revision: u64,
     pub preferences: Preferences,
     pub scratch: String,
+    pub view: u64,
+    pub edit: u64,
+    undo: Option<String>,
     import: Option<(u64, Preferences)>,
     pub testing: bool,
 }
@@ -51,23 +54,48 @@ impl Session {
             revision,
             preferences,
             scratch: String::new(),
+            view: 1,
+            edit: 1,
+            undo: None,
             import: None,
             testing,
         })
     }
 
+    pub fn replace_draft(&mut self, next: String, remember: bool) -> Result<()> {
+        if next.len() > 65536 || next.contains('\0') {
+            return Err("草稿过长或包含无效字符");
+        }
+        let revision = self.edit.checked_add(1).ok_or("草稿修订号已耗尽")?;
+        let previous = std::mem::replace(&mut self.scratch, next);
+        self.undo = (remember && !self.private_context()).then_some(previous);
+        self.edit = revision;
+        Ok(())
+    }
+
+    pub fn clear_draft(&mut self) {
+        self.undo = None;
+        self.scratch.clear();
+        self.edit = self.edit.saturating_add(1);
+    }
+
     pub fn end_view(&mut self) {
+        self.view = self.view.saturating_add(1);
         self.import = None;
-        if self.sensitive {
-            self.scratch.clear();
+        if self.no_retention() {
+            self.clear_draft();
         }
         let _ = self.call(json!({"type":"invalidate"}));
     }
 
     pub fn snapshot(&mut self) -> Result<Value> {
         let (revision, prefs) = self.store.settings()?;
+        let old = self.no_retention();
         self.revision = revision;
         self.preferences = prefs;
+        if old != self.no_retention() {
+            self.clear_draft();
+        }
         let pending = self
             .store
             .journal()?
@@ -78,21 +106,27 @@ impl Session {
             .collect::<Vec<_>>();
         Ok(
             json!({"revision":self.revision,"preferences":self.preferences,
-            "blocked":pending,"draft":if self.locked {""}else{&self.scratch},
-            "locked":self.locked,"private":self.sensitive,"platform":std::env::consts::OS,
+            "blocked":pending,"edit":self.edit.to_string(),"undo":self.undo.is_some()&&!self.private_context(),"draft":if self.locked {""}else{&self.scratch},
+            "locked":self.locked,"private":self.no_retention(),"enforced":self.listed(),"platform":std::env::consts::OS,
             "version":env!("CARGO_PKG_VERSION"),"capture":!self.testing,"readAloud":!self.testing}),
         )
     }
 
     pub fn private_context(&self) -> bool {
-        self.sensitive
-            || self.locked
-            || self.preferences.private_apps.iter().any(|s| {
-                matches!(
-                    s.to_lowercase().as_str(),
-                    "moteshift" | "moteshift-desktop" | "io.github.kangyishuai.moteshift" | "轻遥"
-                )
-            })
+        self.locked || self.no_retention()
+    }
+
+    pub fn no_retention(&self) -> bool {
+        self.sensitive || self.listed()
+    }
+
+    fn listed(&self) -> bool {
+        self.preferences.private_apps.iter().any(|s| {
+            matches!(
+                s.to_lowercase().as_str(),
+                "moteshift" | "moteshift-desktop" | "io.github.kangyishuai.moteshift" | "轻遥"
+            )
+        })
     }
 
     pub fn call(&self, op: Value) -> Result<Value> {
@@ -137,14 +171,37 @@ impl Session {
             }
             "help" => self.call(json!({"type":"help","key":value(r,"key",30)?})),
             "copy" => {
-                if self.sensitive {
+                if self.no_retention() {
                     return Err("隐私模式中不复制");
                 }
                 self.call(json!({"type":"copy","text":value(r,"text",65536)?}))
             }
+            "private_clear" => {
+                if !self.no_retention() {
+                    return Err("上下文已变化");
+                }
+                self.clear_draft();
+                Ok(json!({"edit":self.edit.to_string()}))
+            }
             "draft" => {
-                self.scratch = value(r, "text", 65536)?.to_owned();
-                Ok(Value::Null)
+                if r["before"] != self.scratch
+                    || r["edit"].as_str().and_then(|v| v.parse::<u64>().ok()) != Some(self.edit)
+                {
+                    return Err("当前草稿已改变，已保留最新版本");
+                }
+                self.replace_draft(value(r, "text", 65536)?.to_owned(), false)?;
+                Ok(json!({"edit":self.edit.to_string(),"undo":false}))
+            }
+            "undo_draft" => {
+                if self.private_context()
+                    || r["edit"].as_str().and_then(|s| s.parse::<u64>().ok()) != Some(self.edit)
+                    || r["before"] != self.scratch
+                {
+                    return Err("草稿已变化，为保留新内容未撤回");
+                }
+                let previous = self.undo.take().ok_or("没有可撤回的文字")?;
+                self.replace_draft(previous, false)?;
+                self.snapshot()
             }
             "lock" | "emergency" | "unlock" => {
                 if cmd == "lock" {
@@ -153,20 +210,33 @@ impl Session {
                 if cmd == "unlock" {
                     self.locked = false;
                 }
-                if self.sensitive {
-                    self.scratch.clear();
+                if self.no_retention() {
+                    self.clear_draft();
                 }
                 self.end_view();
                 self.snapshot()
             }
             "private" => {
                 let next = r["enabled"].as_bool().ok_or("缺少隐私模式选项")?;
+                if !next && self.listed() {
+                    return Err("轻遥在私密清单中。请先在隐私设置中核对这项限制");
+                }
                 if next != self.sensitive {
-                    self.scratch.clear();
+                    self.clear_draft();
                     self.import = None;
                 }
                 self.sensitive = next;
                 self.snapshot()
+            }
+            "command_preview" => {
+                if self.private_context()
+                    || r["text"] != self.scratch
+                    || r["edit"].as_str().and_then(|s| s.parse::<u64>().ok()) != Some(self.edit)
+                    || self.scratch.trim().is_empty()
+                {
+                    return Err("请先核对草稿和隐私设置");
+                }
+                Ok(json!({"page":text::page_command(&self.scratch),"edit":self.edit.to_string()}))
             }
             "correct" => {
                 let original = value(r, "text", 16384)?;
@@ -190,11 +260,12 @@ impl Session {
                 let next: Preferences =
                     serde_json::from_value(r["preferences"].clone()).map_err(|_| "设置格式错误")?;
                 self.store.save(revision, &next)?;
+                self.undo = None;
                 self.import = None;
                 self.snapshot()
             }
             "history" => {
-                if self.sensitive {
+                if self.no_retention() {
                     return Err("隐私模式中历史记录已停用");
                 }
                 let rows = self.store.entries(now()?)?;
@@ -205,7 +276,7 @@ impl Session {
                 ))
             }
             "restore_history" => {
-                if self.sensitive {
+                if self.no_retention() {
                     return Err("当前不允许调取历史");
                 }
                 let id = r["id"].as_u64().ok_or("记录编号错误")?;
@@ -220,9 +291,11 @@ impl Session {
             }
             "remember" => {
                 let rev = r["revision"].as_u64().ok_or("请检查设置版本")?;
-                if !self
-                    .store
-                    .remember(rev, value(r, "text", 16384)?, self.sensitive, now()?)?
+                if self.private_context()
+                    || r["text"] != self.scratch
+                    || !self
+                        .store
+                        .remember(rev, value(r, "text", 16384)?, false, now()?)?
                 {
                     return Err("历史保留已关闭，或配置已变化");
                 }
@@ -233,7 +306,7 @@ impl Session {
                 Ok(Value::Null)
             }
             "backup" => {
-                if self.sensitive {
+                if self.no_retention() {
                     return Err("隐私模式中不导出");
                 }
                 self.call(
@@ -287,7 +360,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("mote-bridge-{}", moteshift::storage::local_ref()?));
         let mut app = Session::new(Store::open(&dir)?, true)?;
-        app.handle(&json!({"type":"draft","text":"secret test phrase"}))?;
+        app.handle(&json!({"type":"draft","text":"secret test phrase","edit":"1","before":""}))?;
         let report = app.handle(&json!({"type":"diagnostics"}))?;
         assert!(!report.to_string().contains("secret test phrase"));
         app.handle(&json!({"type":"private","enabled":true}))?;

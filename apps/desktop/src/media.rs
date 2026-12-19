@@ -1,9 +1,10 @@
 //! Local speech workspace. Audio never crosses into the WebView.
+mod segments;
 use crate::session::Session;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use moteshift::{
     config::{Boundary, Service},
-    services::{Cancel, Transfer},
+    services::{Cancel, Measurement, Transfer},
     storage::{Result, local_ref},
     text,
 };
@@ -21,7 +22,7 @@ const KEEP: Duration = Duration::from_secs(300);
 pub struct Reply {
     job: String,
     attempt: u32,
-    answer: Result<String>,
+    answer: Result<(String, Measurement)>,
 }
 
 enum Source {
@@ -34,7 +35,33 @@ enum Source {
         prompt: String,
     },
 }
+#[derive(Default)]
+struct Timing {
+    ready: Option<u64>,
+    first: Option<u64>,
+    duration: Option<u64>,
+    transfer: Option<Measurement>,
+}
+impl Timing {
+    fn snapshot(&self) -> Value {
+        json!({"ready":self.ready,"first":self.first,"audio":self.duration,
+            "response":self.transfer.map(|m|m.response_ms),
+            "total":self.transfer.map(|m|m.total_ms),"model":self.transfer.and_then(|m|m.model_ms)})
+    }
+}
+struct PriorSample {
+    sample: Arc<Vec<u8>>,
+    started: Instant,
+    hints: Vec<String>,
+    reason: Option<&'static str>,
+}
 struct Segment {
+    prior: Option<PriorSample>,
+    group: Option<String>,
+    undo: bool,
+    retaking: bool,
+    timing: Timing,
+    edit: u64,
     ticket: Ticket,
     job: String,
     revision: u64,
@@ -53,6 +80,7 @@ struct Segment {
 #[derive(Default)]
 pub struct Media {
     book: Book,
+    group: Option<String>,
     slots: Vec<Segment>,
     capture: Option<String>,
     label: String,
@@ -101,6 +129,7 @@ impl Media {
             let output=self.book.preview(s.ticket);
             let risk=output.map(|out|text::risks(&s.original,out)).unwrap_or_default();
             json!({"job":s.job,"order":i+1,"text":output,"original":s.original,"service":s.service.name,
+                "group":s.group,"retaking":s.retaking,"undo":s.undo,"kind":s.service.kind,"time":s.timing.snapshot(),
                 "risk":risk,"error":s.failure,"adopted":s.adopted,"capturing":self.capture.as_ref()==Some(&s.job),
                 "retry":s.failure.is_some() && s.sample.is_some() && s.started.elapsed()<KEEP})
         }).collect();
@@ -108,7 +137,7 @@ impl Media {
             .battery
             .filter(|(_, time)| time.elapsed() < Duration::from_secs(120))
             .map(|(v, _)| v);
-        json!({"type":"voice","job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
+        json!({"type":"voice","group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
             "label":self.label,"level":self.level,"rows":rows,"battery":battery})
     }
     pub fn deadline(&self) -> Option<Instant> {
@@ -116,7 +145,14 @@ impl Media {
             .iter()
             .filter_map(|s| {
                 if self.capture.as_ref() == Some(&s.job) {
-                    Some(s.started + Duration::from_secs(190))
+                    Some(
+                        s.prior
+                            .as_ref()
+                            .map(|a| a.started + KEEP)
+                            .map_or(s.started + Duration::from_secs(190), |t| {
+                                t.min(s.started + Duration::from_secs(190))
+                            }),
+                    )
                 } else if s.sample.is_some() && s.failure.is_some() {
                     Some(s.started + KEEP)
                 } else {
@@ -133,12 +169,19 @@ impl Media {
                 .any(|s| s.job == job && s.started.elapsed() >= Duration::from_secs(190))
         {
             self.capture = None;
-            self.remove(&job);
+            self.cancel_take(&job);
             self.label = "收音没有完成回执，已在本机停止".into();
             self.level = 0;
             let _ = session.call(json!({"type":"voice_cancel","job":job}));
         }
         for slot in &mut self.slots {
+            if slot
+                .prior
+                .as_ref()
+                .is_some_and(|a| a.started.elapsed() >= KEEP)
+            {
+                slot.prior = None;
+            }
             if slot.failure.is_some() && slot.started.elapsed() >= KEEP {
                 slot.sample = None;
             }
@@ -170,12 +213,30 @@ impl Media {
         if let Some(index) = self.slots.iter().position(|s| s.job == job) {
             let old = self.slots.remove(index);
             old.token.stop();
-            self.book.discard(old.ticket.batch());
+            if self
+                .slots
+                .iter()
+                .any(|s| s.ticket.batch() == old.ticket.batch())
+            {
+                self.book.omit(old.ticket);
+            } else {
+                self.book.discard(old.ticket.batch());
+            }
         }
     }
     pub fn stop(&mut self, session: &Session, clear: bool) {
+        self.close_group();
         if let Some(job) = self.capture.take() {
-            self.remove(&job);
+            self.cancel_take(&job);
+        }
+        let retakes = self
+            .slots
+            .iter()
+            .filter(|s| s.retaking)
+            .map(|s| s.job.clone())
+            .collect::<Vec<_>>();
+        for id in retakes {
+            self.cancel_take(&id);
         }
         for w in self.workers.values() {
             w.stop();
@@ -183,6 +244,7 @@ impl Media {
         for slot in &mut self.slots {
             slot.token.stop();
             slot.sample = None;
+            slot.prior = None;
             if self.book.preview(slot.ticket).is_none() {
                 self.book.fail(slot.ticket);
                 slot.failure = Some("已取消，未接纳后续结果");
@@ -211,22 +273,23 @@ impl Media {
             return Err("请先整理已有片段或等待上一段处理结束");
         }
         let job = format!("{:016x}", local_ref()?);
-        let dest = Target {
-            machine: 1,
-            app: 1,
-            window: 1,
-            field: 1,
-            selection: 1,
-            edit: 1,
-            assistant: None,
-            workflow: session.revision,
-            privacy: session.revision,
+        let dest = Self::identify(session);
+        if !original.is_empty() {
+            self.close_group();
+        }
+        let mode = if self.group.is_some() {
+            Mode::Continuous
+        } else {
+            Mode::Single
         };
-        let ticket = self
-            .book
-            .begin(dest, Mode::Single)
-            .ok_or("请先处理已有草稿")?;
+        let ticket = self.book.begin(dest, mode).ok_or("请先处理已有草稿")?;
         self.slots.push(Segment {
+            prior: None,
+            group: self.group.clone(),
+            undo: false,
+            retaking: false,
+            timing: Timing::default(),
+            edit: session.edit,
             ticket,
             job: job.clone(),
             revision: session.revision,
@@ -261,7 +324,7 @@ impl Media {
             .ok_or("该段已经失效")?;
         if slot.revision != session.revision
             || slot.token.stopped()
-            || session.sensitive
+            || session.no_retention()
             || session.locked
             || session.store.settings()?.0 != slot.revision
         {
@@ -286,8 +349,12 @@ impl Media {
                     cancel: &token,
                 };
                 let answer = match payload {
-                    Source::Audio { bytes, hotwords } => transfer.transcribe(&bytes, &hotwords),
-                    Source::Rewrite { original, prompt } => transfer.rewrite(&original, &prompt),
+                    Source::Audio { bytes, hotwords } => {
+                        transfer.transcribe_timed(&bytes, &hotwords)
+                    }
+                    Source::Rewrite { original, prompt } => {
+                        transfer.rewrite_timed(&original, &prompt)
+                    }
                 };
                 callback(Reply {
                     job,
@@ -309,9 +376,12 @@ impl Media {
         else {
             return;
         };
+        if self.book.preview(s.ticket).is_some() || s.failure.is_some() {
+            return;
+        }
         if s.token.stopped()
             || s.revision != session.revision
-            || session.sensitive
+            || session.no_retention()
             || session.locked
             || !session
                 .store
@@ -323,8 +393,10 @@ impl Media {
             s.failure = Some("本段权限已变化");
             return;
         }
+        s.retaking = false;
         match reply.answer {
-            Ok(result) => {
+            Ok((result, metrics)) => {
+                s.timing.transfer = Some(metrics);
                 s.sample = None;
                 if !self.book.complete(s.ticket, &result) {
                     s.failure = Some("结果已作废或过长");
@@ -352,7 +424,7 @@ impl Media {
         let Some(job) = event["job"].as_str() else {
             return Ok(false);
         };
-        if self.capture.as_deref() != Some(job) || session.locked || session.sensitive {
+        if self.capture.as_deref() != Some(job) || session.locked || session.no_retention() {
             return Ok(false);
         }
         match event["type"].as_str() {
@@ -360,10 +432,19 @@ impl Media {
                 let phase = event["phase"].as_str().ok_or("声音状态缺失")?;
                 self.label = event["label"].as_str().unwrap_or("").to_string();
                 self.phase = phase.to_string();
+                if let Some(s) = self.slots.iter_mut().find(|s| s.job == job) {
+                    let ms = s.started.elapsed().as_millis() as u64;
+                    if phase == "ready" && s.timing.ready.is_none() {
+                        s.timing.ready = Some(ms);
+                    }
+                    if phase == "listening" && s.timing.first.is_none() {
+                        s.timing.first = Some(ms);
+                    }
+                }
                 self.level = event["level"].as_f64().unwrap_or(0.).clamp(0., 100.) as u64;
                 if phase == "cancelled" {
                     self.capture = None;
-                    self.remove(job);
+                    self.cancel_take(job);
                 }
             }
             Some("battery") => {
@@ -382,7 +463,7 @@ impl Media {
                         v.len() <= 2_880_000 && v.iter().any(|b| *b != 0) && v.len() % 2 == 0
                     })
                 else {
-                    self.remove(job);
+                    self.cancel_take(job);
                     return Err("音频格式不正确");
                 };
                 let s = self
@@ -390,6 +471,8 @@ impl Media {
                     .iter_mut()
                     .find(|s| s.job == job)
                     .ok_or("片段已失效")?;
+                s.prior = None;
+                s.timing.duration = Some(bytes.len() as u64 / 32);
                 let bytes = Arc::new(bytes);
                 s.sample = Some(bytes.clone());
                 s.started = Instant::now();
@@ -397,7 +480,14 @@ impl Media {
                 if let Err(e) =
                     self.spawn(session, job, Source::Audio { bytes, hotwords }, callback)
                 {
-                    self.remove(job);
+                    if let Some(s) = self.slots.iter_mut().find(|s| s.job == job) {
+                        self.book.fail(s.ticket);
+                        s.failure = Some(e);
+                        s.retaking = false;
+                        if session.private_context() || s.revision != session.revision {
+                            s.sample = None;
+                        }
+                    }
                     return Err(e);
                 }
                 self.label = "上一段正在识别，可继续录音".into();
@@ -417,14 +507,34 @@ impl Media {
         self.expire(session);
         if matches!(
             cmd,
+            "draft" | "voice_adopt" | "undo_draft" | "rewrite" | "voice_leave"
+        ) {
+            self.close_group();
+        }
+        if matches!(
+            cmd,
             "lock" | "private" | "emergency" | "save" | "rollback" | "import_apply"
         ) {
-            self.stop(session, matches!(cmd, "private" | "lock"));
+            self.stop(session, session.no_retention() || cmd == "private");
+            if cmd == "save" {
+                let saved = session.handle(r)?;
+                if session.no_retention() {
+                    self.stop(session, true);
+                }
+                return Ok(Some(saved));
+            }
             return Ok(None);
         }
         if !matches!(
             cmd,
             "voice_state"
+                | "voice_group"
+                | "voice_group_adopt"
+                | "voice_split"
+                | "voice_edit"
+                | "voice_undo"
+                | "voice_retake"
+                | "voice_leave"
                 | "voice_start"
                 | "voice_finish"
                 | "voice_cancel"
@@ -440,7 +550,7 @@ impl Media {
         ) {
             return Ok(None);
         }
-        if session.locked || session.sensitive {
+        if session.private_context() {
             return Err("当前不允许使用语音或外部服务");
         }
         if cmd == "voice_state" {
@@ -448,7 +558,12 @@ impl Media {
         }
         if matches!(
             cmd,
-            "voice_start" | "voice_retry" | "rewrite" | "vault_save" | "vault_remove"
+            "voice_start"
+                | "voice_retake"
+                | "voice_retry"
+                | "rewrite"
+                | "vault_save"
+                | "vault_remove"
         ) && (r["confirmed"] != true
             || r["revision"].as_u64() != Some(session.revision)
             || session.store.settings()?.0 != session.revision)
@@ -458,7 +573,7 @@ impl Media {
         let job = r["job"].as_str().unwrap_or("");
         if matches!(
             cmd,
-            "voice_start" | "voice_retry" | "rewrite" | "speak" | "inputs"
+            "voice_start" | "voice_retake" | "voice_retry" | "rewrite" | "speak" | "inputs"
         ) {
             Self::require_front(session)?;
         }
@@ -469,7 +584,40 @@ impl Media {
             return Err("草稿已变化，请重新核对正文");
         }
         match cmd {
-            "voice_start" => {
+            "voice_group" => {
+                if self.capture.is_some() {
+                    return Err("请先完成本段");
+                }
+                if r["enabled"] == true {
+                    if self.group.is_some() || r["confirmed"] != true {
+                        return Err("请明确开始新的多段草稿");
+                    }
+                    self.book.finish();
+                    self.group = Some(format!("{:016x}", local_ref()?));
+                } else {
+                    self.close_group();
+                }
+            }
+            "voice_leave" => {}
+            "voice_undo" if self.slots.iter().any(|s| s.job == job && s.retaking) => {
+                let recording = self.capture.as_deref() == Some(job);
+                if recording {
+                    self.capture = None;
+                    self.level = 0;
+                }
+                self.cancel_take(job);
+                if recording {
+                    session.call(json!({"type":"voice_cancel","job":job}))?;
+                }
+            }
+            "voice_edit" | "voice_undo" => self.revise(session, r, job, cmd == "voice_undo")?,
+            "voice_group_adopt" | "voice_split" => {
+                self.group_change(session, r, cmd == "voice_group_adopt")?;
+                if cmd == "voice_group_adopt" {
+                    return Ok(Some(self.draft_state(session)));
+                }
+            }
+            "voice_start" | "voice_retake" => {
                 if self.capture.is_some() {
                     return Err("当前仍在收音");
                 }
@@ -486,7 +634,11 @@ impl Media {
                 } else {
                     Vec::new()
                 };
-                let id = self.append(session, service, hints, String::new())?;
+                let id = if cmd == "voice_retake" {
+                    self.retake(session, job, hints)?
+                } else {
+                    self.append(session, service, hints, String::new())?
+                };
                 self.capture = Some(id.clone());
                 self.phase = "connecting".into();
                 self.label = "准备收音".into();
@@ -494,7 +646,7 @@ impl Media {
                     session.call(json!({"type":"voice_start","source":p.microphone,"job":id,"input":r["input"].as_str().unwrap_or("")}))
                 {
                     self.capture = None;
-                    self.remove(&id);
+                    self.cancel_take(&id);
                     return Err(e);
                 }
             }
@@ -511,8 +663,11 @@ impl Media {
                     self.capture = None;
                     self.level = 0;
                     self.label = "已取消本段".into();
-                    self.remove(job);
+                    self.cancel_take(job);
                     session.call(json!({"type":"voice_cancel","job":job}))?;
+                } else if self.slots.iter().any(|s| s.job == job && s.retaking) {
+                    self.cancel_take(job);
+                    self.label = "重说已撤销".into();
                 } else if cmd == "voice_discard" {
                     self.remove(job);
                 } else {
@@ -525,6 +680,14 @@ impl Media {
                     .iter_mut()
                     .find(|s| s.job == job)
                     .ok_or("片段不存在")?;
+                if s.group.is_some() {
+                    return Err("请先结束这一批，按序合并或拆分");
+                }
+                if !s.original.is_empty()
+                    && (s.original != session.scratch || s.edit != session.edit)
+                {
+                    return Err("改写前的草稿已变化。请保留现稿并重新整理。");
+                }
                 if s.adopted {
                     return Err("本段已添加过");
                 }
@@ -540,9 +703,9 @@ impl Media {
                 if draft.len() > 65536 {
                     return Err("草稿过长，请先保存已有内容");
                 }
-                session.scratch = draft;
+                session.replace_draft(draft, true)?;
                 s.adopted = true;
-                return Ok(Some(json!({"text":session.scratch,"state":self.state()})));
+                return Ok(Some(self.draft_state(session)));
             }
             "voice_retry" => {
                 if self.workers.len() + usize::from(self.capture.is_some()) >= 4 {
@@ -568,7 +731,14 @@ impl Media {
                 if let Err(e) =
                     self.spawn(session, job, Source::Audio { bytes, hotwords }, callback)
                 {
-                    self.remove(job);
+                    if let Some(s) = self.slots.iter_mut().find(|s| s.job == job) {
+                        self.book.fail(s.ticket);
+                        s.failure = Some(e);
+                        s.retaking = false;
+                        if session.private_context() || s.revision != session.revision {
+                            s.sample = None;
+                        }
+                    }
                     return Err(e);
                 }
             }
@@ -587,7 +757,7 @@ impl Media {
                 if let Err(e) =
                     self.spawn(session, &id, Source::Rewrite { original, prompt }, callback)
                 {
-                    self.remove(&id);
+                    self.cancel_take(&id);
                     return Err(e);
                 }
             }
@@ -666,7 +836,7 @@ mod tests {
                 Reply {
                     job: a,
                     attempt: 1,
-                    answer: Ok("kept".into()),
+                    answer: Ok(("kept".into(), Measurement::default())),
                 },
             );
             assert_eq!(media.state()["rows"][0]["text"], "kept");
@@ -690,7 +860,7 @@ mod tests {
                     Reply {
                         job: job.clone(),
                         attempt: 1,
-                        answer: Ok(word.to_string()),
+                        answer: Ok((word.to_string(), Measurement::default())),
                     },
                 );
                 Ok(job)
@@ -720,7 +890,7 @@ mod tests {
                 Reply {
                     job,
                     attempt: 1,
-                    answer: Ok("late".into()),
+                    answer: Ok(("late".into(), Measurement::default())),
                 },
             );
             assert!(media.slots[0].sample.is_none());
@@ -749,6 +919,221 @@ mod tests {
                     Err("自测模式不连接真实服务")
                 );
             }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod sequence_tests {
+    use super::*;
+
+    fn exercise(run: impl FnOnce(&mut Media, &mut Session) -> Result<()>) -> Result<()> {
+        let path = std::env::temp_dir().join(format!("ms-revision-{}", local_ref()?));
+        let mut s = Session::new(moteshift::storage::Store::open(&path)?, true)?;
+        let out = run(&mut Media::default(), &mut s);
+        drop(s);
+        std::fs::remove_dir_all(path).map_err(|_| "cleanup")?;
+        out
+    }
+    fn receive(media: &mut Media, s: &Session, id: &str, text: &str) {
+        media.complete(
+            s,
+            Reply {
+                job: id.to_owned(),
+                attempt: 1,
+                answer: Ok((text.to_string(), Measurement::default())),
+            },
+        );
+    }
+    fn three(m: &mut Media, s: &Session) -> Result<Vec<String>> {
+        m.group = Some("the-group".into());
+        (0..3)
+            .map(|_| m.append(s, selected(s, "asr")?, vec![], String::new()))
+            .collect()
+    }
+    fn cmd(m: &Media, s: &Session) -> Value {
+        json!({"type":"voice_group_adopt","group":"the-group","before":s.scratch,"confirmed":true,
+            "edit":s.edit.to_string(),"jobs":m.slots.iter().filter(|v|v.group.as_deref()==Some("the-group")).map(|v|&v.job).collect::<Vec<_>>(),
+            "words":["A","B","C"]})
+    }
+    #[test]
+    fn no_partial_merge_or_double_adoption_even_when_results_arrive_backwards() -> Result<()> {
+        exercise(|m, s| {
+            let ids = three(m, s)?;
+            receive(m, s, &ids[2], "C");
+            receive(m, s, &ids[0], "A");
+            m.close_group();
+            let old = cmd(m, s);
+            assert!(m.group_change(s, &old, true).is_err());
+            assert!(s.scratch.is_empty());
+            receive(m, s, &ids[1], "B");
+            m.group_change(s, &old, true)?;
+            assert_eq!(s.scratch, "A\nB\nC");
+            assert!(m.group_change(s, &old, true).is_err());
+            let undo = json!({"type":"undo_draft","before":s.scratch,"edit":s.edit.to_string()});
+            s.handle(&undo)?;
+            assert!(s.scratch.is_empty() && s.handle(&undo).is_err());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn cancelling_during_retake_transcription_restores_only_that_slot() -> Result<()> {
+        exercise(|m, s| {
+            let ids = three(m, s)?;
+            for (job, name) in ids.iter().zip(["A", "B", "C"]) {
+                receive(m, s, job, name);
+            }
+            let take = m.retake(s, &ids[1], vec![])?;
+            m.workers
+                .insert((take.clone(), 1), m.slots[1].token.clone());
+            let discard = json!({"type":"voice_discard","job":take});
+            m.handle(s, &discard, |_| {})?;
+            let _ = m.handle(s, &discard, |_| {});
+            assert_eq!(m.slots.len(), 3);
+            assert_ne!(m.slots[1].job, take);
+            receive(m, s, &take, "late");
+            assert_eq!(m.book.preview(m.slots[1].ticket), Some("B"));
+            m.close_group();
+            m.group_change(s, &cmd(m, s), true)?;
+            assert_eq!(s.scratch, "A\nB\nC");
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn adopting_a_previous_group_cannot_split_an_open_group_in_two() -> Result<()> {
+        exercise(|m, s| {
+            let ids = three(m, s)?;
+            for (job, name) in ids.iter().zip(["A", "B", "C"]) {
+                receive(m, s, job, name);
+            }
+            m.close_group();
+            m.group = Some("second".into());
+            let job = m.append(s, selected(s, "asr")?, vec![], String::new())?;
+            let req = cmd(m, s);
+            let applied = m.group_change(s, &req, true);
+            assert!(applied.is_err() || m.group.is_none());
+            receive(m, s, &job, "D");
+            m.close_group();
+            let split = json!({"group":"second","jobs":[job],"confirmed":true});
+            m.group_change(s, &split, false)
+        })
+    }
+
+    #[test]
+    fn ordinary_lock_roundtrip_preserves_draft_and_old_editor_message_cannot_erase_adoption()
+    -> Result<()> {
+        exercise(|_, s| {
+            s.replace_draft("A".into(), false)?;
+            let old = json!({"type":"draft","text":"AB","before":"A","edit":s.edit.to_string()});
+            s.handle(&json!({"type":"lock"}))?;
+            s.handle(&json!({"type":"unlock"}))?;
+            assert_eq!(s.scratch, "A");
+            s.replace_draft("AX".into(), true)?;
+            assert!(s.handle(&old).is_err());
+            assert_eq!(s.scratch, "AX");
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn restored_audio_keeps_its_original_expiration_and_never_survives_revocation() -> Result<()> {
+        exercise(|m, s| {
+            let job = m.append(
+                s,
+                selected(s, "asr")?,
+                vec!["synthetic".into()],
+                String::new(),
+            )?;
+            m.slots[0].sample = Some(Arc::new(vec![1, 0]));
+            m.complete(
+                s,
+                Reply {
+                    job: job.clone(),
+                    attempt: 1,
+                    answer: Err("offline"),
+                },
+            );
+            let start = m.slots[0].started;
+            let id = m.retake(s, &job, vec![])?;
+            m.capture = Some(id.clone());
+            m.native_event(
+                s,
+                &json!({"type":"capture","phase":"cancelled","job":id}),
+                |_| {},
+            )?;
+            assert_eq!(m.slots[0].started, start);
+            assert_eq!(m.slots[0].hints, vec!["synthetic"]);
+            assert!(m.slots[0].sample.is_some());
+            let job = m.slots[0].job.clone();
+            let id = m.retake(s, &job, vec![])?;
+            m.capture = Some(id);
+            m.stop(s, false);
+            assert!(m.slots[0].sample.is_none() && m.slots[0].prior.is_none());
+            Ok(())
+        })
+    }
+    #[test]
+    fn late_cancel_after_completed_retake_is_never_a_delete() -> Result<()> {
+        exercise(|m, s| {
+            let id = m.append(s, selected(s, "asr")?, vec![], String::new())?;
+            receive(m, s, &id, "before");
+            let next = m.retake(s, &id, vec![])?;
+            receive(m, s, &next, "after");
+            assert!(
+                m.handle(s, &json!({"type":"voice_cancel","job":next}), |_| {})
+                    .is_err()
+            );
+            assert_eq!(m.book.preview(m.slots[0].ticket), Some("after"));
+            m.handle(
+                s,
+                &json!({"type":"voice_undo","job":next,"before":"after"}),
+                |_| {},
+            )?;
+            assert_eq!(m.book.preview(m.slots[0].ticket), Some("before"));
+            Ok(())
+        })
+    }
+    #[test]
+    fn invalid_preferences_and_ordinary_lock_preserve_reviewable_text() -> Result<()> {
+        exercise(|m, s| {
+            let id = m.append(s, selected(s, "asr")?, vec![], String::new())?;
+            receive(m, s, &id, "retained");
+            let mut p = s.preferences.clone();
+            p.private_apps = vec!["other".into()];
+            assert!(
+                m.handle(
+                    s,
+                    &json!({"type":"save","preferences":p,"revision":100}),
+                    |_| {}
+                )
+                .is_err()
+            );
+            assert_eq!(m.slots.len(), 1);
+            m.handle(s, &json!({"type":"lock"}), |_| {})?;
+            assert_eq!(m.book.preview(m.slots[0].ticket), Some("retained"));
+            Ok(())
+        })
+    }
+    #[test]
+    fn private_listing_revokes_transfer_history_and_old_segments() -> Result<()> {
+        exercise(|m, s| {
+            let job = m.append(s, selected(s, "asr")?, vec![], String::new())?;
+            receive(m, s, &job, "A");
+            s.replace_draft("sensitive".into(), false)?;
+            let mut next = s.preferences.clone();
+            next.private_apps = vec!["MoteShift".into()];
+            next.history_minutes = 1;
+            let update = json!({"type":"save","preferences":next,"revision":s.revision});
+            m.handle(s, &update, |_| {})?;
+            assert!(s.private_context() && s.scratch.is_empty() && m.slots.is_empty());
+            assert!(s.handle(&json!({"type":"history"})).is_err());
+            assert!(
+                s.handle(&json!({"type":"remember","text":"sensitive","revision":s.revision}))
+                    .is_err()
+            );
             Ok(())
         })
     }

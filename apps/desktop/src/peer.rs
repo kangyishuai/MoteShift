@@ -526,6 +526,7 @@ impl Peer {
                     | "task_probe"
                     | "task_confirm"
                     | "voice_start"
+                    | "voice_retake"
             )
         {
             let revoke = kind == "save"
@@ -546,10 +547,14 @@ impl Peer {
                 | "task_probe"
                 | "task_confirm"
                 | "voice_start"
+                | "voice_retake"
         ) {
             self.stop(matches!(kind, "lock" | "private"));
         }
-        if matches!(kind, "draft" | "voice_adopt") {
+        if matches!(
+            kind,
+            "draft" | "voice_adopt" | "undo_draft" | "voice_group_adopt"
+        ) {
             self.pending = None;
         }
         if !kind.starts_with("peer_") {
@@ -793,7 +798,7 @@ impl Peer {
                     if body.len() > 65536 {
                         return Err("合并后超长，请先处理当前草稿");
                     }
-                    s.scratch = body;
+                    s.replace_draft(body, true)?;
                 }
                 self.received = None;
                 self.status = if kind == "peer_adopt" {

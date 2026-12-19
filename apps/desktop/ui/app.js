@@ -46,6 +46,10 @@ window.moteReceive=payload=>{
     if(payload.type==='page')go(payload.page);
     if(payload.type==='error')notify(payload.message,true);
     if(payload.type==='refresh'){locking=false;dismiss();refresh().catch(report);if(payload.message)notify(payload.message);}
+    if(payload.type==='draftWiped'&&state?.private){
+        contextVersion++;userEdit++;dismiss();state.draft='';state.undo=false;state.edit=payload.edit;
+        voiceStatus={phase:'idle'};render();
+    }
     if(payload.type==='peer')peerState(payload);
     if(payload.type==='peerStep')peerNavigate(payload.token).catch(report);
     if(payload.type==='voice')voiceEvent(payload);
@@ -120,6 +124,7 @@ function render(){
 }
 function go(key){
     if(!Object.hasOwn(pages,key))return;
+    if(page==='voice'&&key!=='voice'&&voiceStatus.group)api('voice_leave').then(voiceEvent).catch(report);
     if(page==='voice'&&key!=='voice'&&voiceStatus.phase!=='idle'){api('voice_cancel',{job:voiceStatus.job}).then(voiceEvent).catch(report);}
     if(page==='windows'&&key!=='windows'){api('leave_windows').catch(()=>{});}
     peerPress=null;
@@ -142,7 +147,11 @@ async function refresh(){
 }
 async function save(prefs){
     const updated=await api('save',{revision:state.revision,preferences:prefs});
-    state.preferences=updated.preferences;state.revision=updated.revision;
+    if(updated.private!==state.private||updated.enforced!==state.enforced){
+        contextVersion++;userEdit++;voiceStatus={phase:'idle'};clearTasks();peerClear();state=updated;
+    }else{
+        state.preferences=updated.preferences;state.revision=updated.revision;state.undo=updated.undo;state.edit=updated.edit;
+    }
     if(!state.private&&page==='voice')voiceStatus=await api('voice_state');
     render();notify('设置已保存');
 }
@@ -161,7 +170,7 @@ function home(){
     const p=state.preferences;
     const heading=device.matched?'遥控器已连接':'连接你的遥控器';
     const tagline=device.matched?'当前按键保留系统原功能。打开前台面板后再选择操作。':'请先在系统蓝牙设置里配对 RC003，也可以直接使用本机工具。';
-    return title('主页','当前控制 '+hostName(),btn('reload','重新检查','refresh','quiet')+btn('private',state.private?'退出隐私模式':'隐私模式','lock',state.private?'primary':''))+
+    return title('主页','当前控制 '+hostName(),btn('reload','重新检查','refresh','quiet')+btn(state.enforced?'privacySettings':'private',state.enforced?'私密清单生效中':state.private?'退出隐私模式':'隐私模式','lock',state.private?'primary':''))+
         '<div class="gridhome"><div class="stack"><section class="panel hero"><svg aria-hidden="true" class="wash" viewBox="0 0 240 240" fill="none" stroke="currentColor"><circle cx="119" cy="119" r="115"/><circle cx="119" cy="119" r="83"/><circle cx="119" cy="119" r="53"/><path d="M119 0v23m0 194v23M0 119h23m194 0h23"/></svg>'+
         badge('RC003  ·  '+(device.matched?'蓝牙已连接':'蓝牙设备'),device.matched?'good':'')+'<h2>'+heading+'</h2><p>'+tagline+'</p><div class="actions">'+
         (device.matched?btn('practice','练习按键','remote','primary'):btn('help','打开蓝牙设置','bluetooth','primary','data-key="bluetooth"'))+
@@ -227,6 +236,7 @@ function voice(){
         '<div class="stack"><section class="panel stack"><div class="voicebar">'+tile('wave')+'<div class="body"><h2 id="captureState">'+
         h(voiceStatus.label||'等待开始')+'</h2><div class="small">'+h((p.microphone==='remote'?'遥控器麦克风':'电脑麦克风')+' → '+(service?service.name:'未设置识别服务'))+'</div><div class="level"><i id="level" style="width:0"></i></div></div>'+
         '<div class="actions" id="captureButtons">'+mediaButtons()+'</div></div>'+
+        '<div id="grouping">'+grouping()+'</div>'+
         '<div class="cols">'+field('本次工作流',select('flowSelect',workflowOptions,p.workflow))+field('处理范围',select('boundary',modeNames,p.boundary))+'</div>'+
         (state.private?'<div class="alert">隐私模式已打开。暂停收音、外发、复制和历史记录。</div>':'')+'</section>'+
         '<div id="segments" '+(voiceStatus.rows?.length?'':'hidden')+'>'+mediaRows()+'</div>'+
@@ -234,7 +244,7 @@ function voice(){
         area('editor',state.draft,'可以在这里手动输入，或接收听写结果…','class="editor" aria-label="编辑草稿" maxlength="16000"')+
         '<div class="actions">'+(editable?btn('correct','词表纠错','star'):btn('rewrite',workflowOptions[p.workflow],'star','',state.private?'disabled':''))+
         (state.readAloud&&!state.private?btn('read','朗读','play','quiet')+btn('stopRead','停读','stop','quiet'):'')+btn('remember','保存历史','history','quiet',state.private?'disabled':'')+
-        '<span class="grow"></span>'+btn('clear','清空','','quiet')+btn('copy','复制文字','copy','primary',state.private?'disabled':'')+'</div>'+
+        '<span class="grow"></span>'+btn('commandOnce','作为口令','bolt','quiet',state.private?'disabled':'')+btn('undoDraft','撤回采用','back','quiet','id="undoDraft"'+(state.undo?'':' hidden disabled'))+btn('clear','清空','','quiet')+btn('copy','复制文字','copy','primary',state.private?'disabled':'')+'</div>'+
         '<div class="small" id="draftHint">'+h(p.history_minutes?'只有手动保存才写入历史。':'未启用历史记录。退出轻遥后将清空本次草稿。')+'</div></section></div>';
 }
 const serviceKinds={asr:'语音识别',llm:'文字整理',tts:'朗读',agent:'助手'};
@@ -288,9 +298,9 @@ function settings(){
 async function setDraft(text,replace=false){
     const requestVersion=contextVersion,edit=++userEdit;
     if(!replace && state.draft)text=state.draft+'\n'+text;
-    await api('draft',{text});
+    const status=await api('draft',{text,before:state.draft,edit:state.edit});
     if(requestVersion!==contextVersion||state.locked||edit!==userEdit)return;
-    state.draft=text;
+    state.draft=text;state.undo=false;state.edit=status?.edit;
     if(page!=='voice')go('voice');else render();
 }
 function serviceDialog(id){
@@ -410,6 +420,7 @@ const actions={
     },
     ...peerActions(),
     ...taskActions(),
+    ...segmentActions(),
     ...mediaActions()
 };
 document.addEventListener('click',e=>{
@@ -421,9 +432,30 @@ document.addEventListener('click',e=>{
 document.addEventListener('input',e=>{
     if(e.target.id==='query')renderWindows();
     if(e.target.id==='editor'){
+        const before=state.draft,edit=state.edit;
         userEdit++;state.draft=e.target.value;
+        if(edit)state.edit=String(BigInt(edit)+1n);
         $('#charCount').textContent=[...state.draft].length+' 字';
-        api('draft',{text:state.draft}).catch(report);
+        state.undo=false;
+        if($('#undoDraft')){$('#undoDraft').hidden=true;$('#undoDraft').disabled=true;}
+        const v=userEdit,scope=contextVersion;
+        const entered=state.draft;
+        api('draft',{text:entered,before,edit}).then(info=>{
+            if(v===userEdit&&scope===contextVersion){
+                state.edit=info?.edit;
+                if(voiceStatus.group)api('voice_state').then(voiceEvent).catch(report);
+            }
+        }).catch(async e=>{
+            if(v!==userEdit||scope!==contextVersion||state.locked)return;
+            const current=await api('snapshot');
+            if(v!==userEdit||scope!==contextVersion||current.locked||state.locked)return;
+            state=current;render();
+            if(current.private){notify('草稿状态已更新，请重新输入',true);return;}
+            confirmDialog('草稿发生冲突','<b>当前保留版本</b><p class="limit">'+h(current.draft)+'</p>'+
+                field('尚未保存的输入，可修改后追加',area('pendingText',entered))+'<p class="small">关闭后保留当前版本。不会自动覆盖。</p>',
+                '追加到当前版本',()=>setDraft($('#pendingText').value));
+            report(e);
+        }).catch(report);
     }
 });
 document.addEventListener('change',e=>{
@@ -539,11 +571,12 @@ window.addEventListener('blur',()=>{
     cancelGestures();
     if(dom.dialog.open&&($('#practice')||taskPreview))dismiss();
     if(page==='agents'&&board?.items.some(t=>t.scope))abortTask();
-    if(state?.private){contextVersion++;dismiss();dom.dialog.replaceChildren();state.draft='';if($('#editor'))$('#editor').value='';api('draft',{text:''}).catch(report);}
+    if(state?.private){contextVersion++;dismiss();dom.dialog.replaceChildren();state.draft='';if($('#editor'))$('#editor').value='';api('private_clear').then(v=>{if(state.private)state.edit=v.edit;}).catch(()=>{});}
 });
 (async()=>{
     const res=await native('snapshot');state=res.data;
     device=await api('device').catch(()=>({}));
     go(res.page||'home');
-    window.ipc.postMessage(JSON.stringify({seq:++seq,type:'mounted',ready:Boolean($('#rail nav')&&$('h1'))}));
-})().catch(e=>{dom.page.innerHTML=empty('warn','未能打开工作区',e.message,btn('reload','重新检查','refresh'));});
+    const ready=typeof checkLocalView==='function'?await checkLocalView():Boolean($('#rail nav')&&$('h1'));
+    window.ipc.postMessage(JSON.stringify({seq:++seq,type:'mounted',ready}));
+})().catch(e=>{if(typeof checkLocalView==='function')window.ipc.postMessage(JSON.stringify({seq:++seq,type:'failed_test',step:e.message}));dom.page.innerHTML=empty('warn','未能打开工作区',e.message,btn('reload','重新检查','refresh'));});
