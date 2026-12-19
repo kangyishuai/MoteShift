@@ -244,3 +244,27 @@ fn emergency_overrides_are_inert_in_every_layer() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn platform_overrides_and_named_layers_round_trip_while_app_rules_stay_local() -> Test {
+    let mut p = Preferences::default();
+    for (k, v) in [
+        ("global:ok:tap", "confirm"),
+        ("windows:up:hold", "nextLayer"),
+        ("mac:up:hold", "off"),
+        ("layer-voice:left:tap", "voice"),
+        ("app-synthetic:left:tap", "agents"),
+    ] {
+        p.bindings.insert(k.into(), v.into());
+    }
+    let data = p.backup()?;
+    assert!(!data.contains("synthetic"));
+    let restored = Preferences::default().restore(&data)?;
+    assert_eq!(restored.bindings.len(), 4);
+    assert_eq!(restored.bindings["mac:up:hold"], "off");
+    assert_eq!(
+        p.restore(&data)?.bindings["app-synthetic:left:tap"],
+        "agents"
+    );
+    Ok(())
+}

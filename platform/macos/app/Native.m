@@ -49,6 +49,7 @@ static NSDictionary *deviceSummary(void) {
              @"isolation":@NO,@"os":@"macOS"};
 }
 
+#include "Practice.h"
 #include "Voice.h"
 #include "Credential.h"
 
@@ -151,10 +152,18 @@ static NSDictionary *fileSheet(NSDictionary *request,BOOL save){
 
 static NSDictionary *dispatchMessage(NSDictionary *r) {
     NSString *cmd=r[@"type"];
+    if([cmd isEqual:@"practiceStart"])return practiceStart(r[@"epoch"]);
+    if([cmd isEqual:@"practiceStop"]){return practiceEnd(nil)?ok():fail(@"未确认释放，请退出轻遥");}
     if([cmd isEqual:@"ping"])return signalTest()?ok():fail(@"解码自测未通过");
     if([cmd hasPrefix:@"vault"])return credential(r);
     NSDictionary *voiceReply=voiceAction(r);if(voiceReply)return voiceReply;
     if([cmd isEqual:@"invalidate"]){targets=nil;return ok();}
+    if([cmd isEqual:@"keyContext"]){
+        NSRunningApplication *front=NSWorkspace.sharedWorkspace.frontmostApplication;
+        if(!front || front.processIdentifier==NSProcessInfo.processInfo.processIdentifier ||
+            front.activationPolicy!=NSApplicationActivationPolicyRegular || !front.bundleIdentifier.length)return @{};
+        return @{@"name":front.localizedName?:front.bundleIdentifier,@"identity":front.bundleIdentifier};
+    }
     if([cmd isEqual:@"device"])return deviceSummary();
     if([cmd isEqual:@"windows"])return @{@"items":listWindows()};
     if([cmd isEqual:@"focus"])return focusTarget(r[@"id"]);

@@ -29,7 +29,7 @@ function voiceEvent(event){
         if(previous.group!==event.group||previous.phase!==event.phase||JSON.stringify(previous.rows)!==JSON.stringify(event.rows))$('#segments').innerHTML=mediaRows();
         $('#segments').hidden=!event.rows?.length;
     }
-    if(event.battery!=null&&$('#battery'))$('#battery').textContent='电量 '+Number(event.battery)+'%';
+    if($('#battery'))$('#battery').textContent=batteryText();
 }
 function sourceSummary(kind){
     const p=state.preferences;

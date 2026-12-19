@@ -219,15 +219,31 @@ JsonObject devices() {
 }
 
 #include "Voice.hpp"
+#include "Practice.hpp"
 
 namespace {
 JsonObject dispatch(JsonObject const& request,Emitter callback) {
     auto kind=request.GetNamedString(L"type");
+    if(kind==L"practiceStart")return mote_practice::start(std::wstring(request.GetNamedString(L"epoch")),callback);
+    if(kind==L"practiceStop"){return mote_practice::stop()?done():error(L"未确认释放，请退出轻遥");}
     if(kind==L"ping") return signalTest()?done():error(L"解码检查失败");
     if(kind==L"vaultGet"||kind==L"vaultSet"||kind==L"vaultForget")return credential(request);
     if(kind==L"foreground"||kind==L"inputs"||kind==L"speech_stop"||kind==L"voice_start"||kind==L"voice_finish"||kind==L"voice_cancel"||kind==L"speak")
         return voiceAction(request,callback);
     if(kind==L"invalidate"){clearInventory();return done();}
+    if(kind==L"keyContext"){
+        DWORD pid=0;JsonObject current;
+        auto window=GetForegroundWindow();
+        if(!window||!GetWindowThreadProcessId(window,&pid)||!pid||pid==GetCurrentProcessId())return current;
+        auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+        if(!process)return current;
+        wchar_t path[32768]{};DWORD size=32768;
+        auto valid=QueryFullProcessImageNameW(process,0,path,&size);
+        CloseHandle(process);
+        if(!valid||!size||GetForegroundWindow()!=window)return current;
+        put(current,L"name",fs::path(path).stem().wstring());put(current,L"identity",path);
+        return current;
+    }
     if(kind==L"device")return devices();
     if(kind==L"windows") {
         clearInventory();

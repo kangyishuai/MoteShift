@@ -240,3 +240,12 @@ kbd{white-space:nowrap}
 .measure dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums}
 .time-info summary{cursor:pointer}
 .batch-head{border-left:3px solid var(--accent);padding:.2rem .85rem}
+
+.keyCounts{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:.92rem}
+.keyCounts th,.keyCounts td{padding:.38rem .2rem;border-bottom:1px solid var(--line);text-align:center}
+.keyCounts th:first-child{text-align:left;padding-left:.5rem}
+.keyCounts th{font-weight:560}
+.keyCounts thead{color:var(--muted)}
+.keyCounts .latest{color:var(--accent2);background:var(--soft)}
+#practice{min-height:5rem;text-align:center}
+#practice h2{margin-bottom:.35rem}

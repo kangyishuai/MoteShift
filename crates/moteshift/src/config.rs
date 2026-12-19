@@ -347,7 +347,11 @@ fn portable(key: &str, action: &str) -> bool {
     matches!(
         parts.as_slice(),
         ["global" | "mac" | "windows", _]
-            | ["global" | "mac" | "windows", _, "tap" | "double" | "hold"]
+            | [
+                "global" | "mac" | "windows" | "layer-browse" | "layer-voice" | "layer-agents",
+                _,
+                "tap" | "double" | "hold"
+            ]
     ) && token(parts[1])
         && matches!(
             action,
@@ -363,5 +367,9 @@ fn portable(key: &str, action: &str) -> bool {
                 | "previous"
                 | "confirm"
                 | "remote"
+                | "nextLayer"
+                | "baseLayer"
+                | "peer"
+                | "settings"
         )
 }

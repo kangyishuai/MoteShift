@@ -5,4 +5,5 @@ pub mod agent;
 pub mod audio;
 pub mod draft;
 pub mod input;
+pub mod practice;
 pub mod timing;

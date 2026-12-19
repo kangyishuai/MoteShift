@@ -11,6 +11,21 @@ async function checkLocalView(){
         page=key;render();
         check($('h1')?.textContent===pages[key],'render-'+key);
     }
+    check((await api('shortcut_state')).value==='off','idle-hotkey');
+    await denied('shortcut_save',{value:'M',confirmed:true});
+    await denied('practice_start',{confirmed:true});
+    const bindings=state.preferences.bindings;
+    bindings['global:left:tap']='home';
+    bindings[targetOS()+':left:tap']='practice';
+    check(binding('left','tap')==='practice','platform-binding');
+    keySource={id:'synthetic',name:'sample'};
+    bindings['app-synthetic:left:tap']='windows';
+    check(binding('left','tap')==='windows','source-binding');
+    layer='voice';
+    check(binding('left','tap')==='voice','layer-binding');
+    bindings['layer-voice:left:tap']='off';
+    check(binding('left','tap')==='off','explicit-off');
+    leaveLayer();keySource=null;state.preferences.bindings={};
     page='voice';render();
     const before=state.edit;
     await setDraft('打开设置',true);
