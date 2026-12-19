@@ -1,10 +1,55 @@
 // Local bookmarks only. Private conversation lists never load on startup.
 const taskStates={question:'待答复',approval:'待审批',running:'进行中',idle:'空闲',offline:'离线',unknown:'未标记'};
-let board=null,boardVersion=0,taskPreview=null,probeTimer;
+let board=null,boardVersion=0,taskPreview=null,probeTimer,hintTimer,hintRequest=0,watchReview=null;
+function cancelWatch(){
+    const token=watchReview;
+    watchReview=null;
+    if(token)api('task_watch_cancel',{token}).catch(()=>{});
+}
+const eventLabels={started:'会话已打开',working:'收到开始提示',question:'可能待答复',permission:'可能待审批',stopped:'收到停止提示',problem:'收到异常提示',closed:'收到关闭提示'};
+function hintText(t){
+    if(!t.watching)return '';
+    if(!t.hint)return '状态读取失败 · 回宿主核对';
+    const remaining=Math.max(1,Math.ceil(t.hint.remaining/60));
+    const age=t.hint.age;
+    if(!Object.hasOwn(eventLabels,t.hint.kind)||!Number.isInteger(age)||age<0)return '等待状态提示 · 剩余 '+remaining+' 分钟';
+    if(age>=90)return '提示已过期 · 回宿主核对';
+    return eventLabels[t.hint.kind]+' · '+(age<5?'刚刚':age+' 秒前');
+}
+function activityLine(t){
+    return '<small class="activity" data-hint="'+h(t.id)+'">'+h(hintText(t))+'</small>';
+}
+function scheduleHints(delay=5000){
+    clearTimeout(hintTimer);
+    if(document.hidden||page!=='agents'||!board?.items.some(t=>t.watching)||state.private||state.locked)return;
+    hintTimer=setTimeout(updateHints,delay);
+}
+async function updateHints(){
+    const list=board,version=boardVersion,request=++hintRequest;
+    if(!list||document.hidden||page!=='agents'||state.private||state.locked)return;
+    let info;
+    try{info=await api('task_hints');}catch{info=null;}
+    if(board!==list||version!==boardVersion||request!==hintRequest||page!=='agents'||state.private||state.locked)return;
+    for(const t of list.items.filter(t=>t.watching)){
+        const row=info?.find(x=>x.id===t.id&&x.revision===t.revision);
+        t.watching=!info||!!row;
+        t.hint=row?.hint??null;
+        for(const label of $$('[data-hint]')){
+            if(label.dataset.hint===t.id){
+                label.textContent=t.watching?hintText(t):'已停止接收';
+                label.classList.toggle('attention',t.hint?.age<90&&['permission','question'].includes(t.hint?.kind));
+            }
+        }
+    }
+    if($('#stopHints'))$('#stopHints').hidden=!list.items.some(t=>t.watching);
+    scheduleHints();
+}
+document.addEventListener('visibilitychange',()=>scheduleHints(0));
+window.addEventListener('focus',()=>scheduleHints(0));
 const taskKey=t=>({id:t.id,revision:t.revision});
 const taskLabel=t=>[agentNames[t.provider],t.project||'本机',t.reference.slice(-8)].join(' · ');
 function clearTasks(){
-    clearTimeout(probeTimer);board=null;boardVersion++;
+    cancelWatch();clearTimeout(hintTimer);clearTimeout(probeTimer);hintRequest++;board=null;boardVersion++;
     taskPreview=null;
 }
 function abortTask(){
@@ -18,6 +63,7 @@ async function loadBoard(){
     const list=await api('task_list');
     if(v!==boardVersion||view!==activeView||state.private||state.locked)return;
     board=list;
+    scheduleHints();
     clearTimeout(probeTimer);
     if(list.items.some(t=>t.scope))probeTimer=setTimeout(()=>loadBoard().catch(report),60500);
     state.blocked=board.items.flatMap(t=>t.pending?[t.pending]:[]);
@@ -31,14 +77,17 @@ function taskRows(){
         '<div class="spread"><h2>我的任务 · '+board.items.length+'</h2>'+
         '<div class="actions">'+(waiting.length?btn('taskFirst','最早待办','history'):'')+btn('taskNew','登记任务','plus','primary')+'</div></div>';
     if(!board.items.length)return top+'<p class="small">把常用会话放在这里。只保存你填的名称、编号和标记，不扫描聊天记录。</p>';
+    const watching=board.items.some(t=>t.watching);
+    const stop=watching?btn('taskWatchEnd','停止全部接收','stop','chip','id="stopHints"'):'';
     const rows=board.items.map((t,i)=>{
-        const hint=t.pending?(t.pending.queued?'已入队，未结束':'回执未知'):taskStates[t.state];
-        return '<button type="button" class="row" data-action="taskShow" data-id="'+h(t.id)+'" data-index="'+i+'" '+(board.sending?'disabled':'')+'>'+
+        const hint=t.pending?(t.pending.queued?'已入队，未结束':'回执未知'):(watching&&t.state!=='unknown'?'手动 · ':'')+taskStates[t.state];
+        return '<button type="button" class="row" data-action="taskShow" data-id="'+h(t.id)+'" data-index="'+i+'" data-revision="'+t.revision+'" '+(board.sending?'disabled':'')+'>'+
             tile(t.pending?'lock':t.state==='approval'?'warn':t.state==='question'?'agents':'note','violet')+
-            '<span class="body"><b>'+h(t.title)+'</b><small>'+h(taskLabel(t))+'</small></span>'+
+            '<span class="body"><b>'+h(t.title)+'</b><small>'+h(taskLabel(t))+'</small>'+activityLine(t)+'</span>'+
             badge(hint,t.pending||t.state==='approval'?'warn':'')+icon('right',16)+'</button>';
     }).join('');
-    return top+'<p class="small">本机手动标记 · 待答复和待审批按等待时间排列</p><div class="task-list">'+rows+'</div>';
+    const help=watching?'左侧为状态提示，右侧保留本机标记或回执。请回宿主核实。':'待答复和待审批按等待时间排列。点开任务可接收状态提示。';
+    return top+'<div class="spread"><p class="small">'+help+'</p>'+stop+'</div><div class="task-list">'+rows+'</div>';
 }
 function taskNew(){
     confirmDialog('登记本机会话',
@@ -56,7 +105,7 @@ function taskNew(){
 }
 function taskAt(b){
     const task=board?.items[Number(b.dataset.index)];
-    if(!task||state.locked||state.private||task.id!==b.dataset.id)throw Error('任务已变化，请重新选择');
+    if(!task||state.locked||state.private||task.id!==b.dataset.id||String(task.revision)!==b.dataset.revision)throw Error('任务已变化，请重新选择');
     return task;
 }
 function identity(t){
@@ -65,7 +114,7 @@ function identity(t){
 function showTask(i){
     const t=board?.items[i];
     if(!t||state.locked||state.private||board.sending)return;
-    const attributes='data-index="'+i+'" data-id="'+h(t.id)+'"';
+    const attributes='data-index="'+i+'" data-id="'+h(t.id)+'" data-revision="'+t.revision+'"';
     const canLink=t.provider==='codex'&&state.platform==='macos';
     let body=identity(t)+field('本机标记',select('markState',taskStates,t.state));
     if(t.pending)body+='<p class="alert">操作 #'+h(t.pending.id)+(t.pending.queued?' 已入队，尚未确认结束。':' 回执未知。')+' 核对原操作后才能再次投递。</p>';
@@ -78,6 +127,10 @@ function showTask(i){
         (board.queue&&t.pending?btn('taskCheck','查原回执','refresh','',attributes):'')+
         (board.queue&&!t.pending&&t.canQueue&&state.draft.trim()&&state.preferences.boundary==='cloud'?btn(t.scope?'taskQueue':'taskProbe',t.scope?'核对草稿':'检查会话','note','',attributes):'')+
         (t.pending?'':btn('taskRemove','移除登记','trash','quiet',attributes))+'</div>';
+    body+='<div class="spread"><div><b>本机状态提示</b>'+activityLine(t)+'</div><div class="actions">'+
+        btn('taskWatch',t.watching?'接入说明':'接收提示','agents','chip',attributes)+
+        (t.watching?btn('taskWatchStop','停止接收','stop','chip',attributes):'')+'</div></div>'+
+        (t.watching?'<p class="small">只作提醒，不算执行回执。更新标记或关闭工作区会停止接收。</p>':'');
     confirmDialog('任务详情',body,'更新标记',async()=>{
         await api('task_mark',{...taskKey(t),state:$('#markState').value});
         await loadBoard();notify('仅更新本机标记');
@@ -109,8 +162,44 @@ async function prepareTask(b,action){
         if(taskPreview===preview.token){dismiss();abortTask();notify('确认已过期，请重新检查会话');}
     },60000);
 }
+async function reviewWatch(b){
+    const t=taskAt(b),view=activeView,version=boardVersion;
+    const binding={...taskKey(t),config:state.revision,provider:t.provider,reference:t.reference};
+    const info=await api('task_watch_help',binding);
+    if(!b.isConnected||!dom.dialog.open||activeView!==view||boardVersion!==version||state.private||state.locked||!document.hasFocus()){
+        if(info.token)await api('task_watch_cancel',{token:info.token});
+        return;
+    }
+    watchReview=info.token;
+    const adapter=['opencode','antigravity'].includes(t.provider)?'需要一个本机适配器，按说明传入三个字段。':
+        (t.provider==='dsh'?'需要兼容的命令钩子插件。':'可由兼容的命令钩子提供。');
+    const help='<p class="small">'+adapter+'轻遥不会修改你的助手设置。</p>'+
+        '<details><summary>查看本机接入参数</summary><div class="stack">'+
+        field('程序路径',input('hookProgram',info.executable,'','readonly spellcheck="false"'))+
+        field('两个参数',input('hookArgs',info.args.join(' '),'','readonly spellcheck="false"'))+
+        '<p class="small">通过标准输入传入一条 JSON。建议只传版本、会话编号和事件。</p>'+
+        '<code class="sample-note">'+h(JSON.stringify({v:1,reference:t.reference,event:'working'}))+'</code></div></details>';
+    const copy=identity(t)+'<p>只接收本机这个会话的提示，一小时后自动停止。任务结果请回宿主核实。</p>'+
+        '<p class="small">宿主可能附带正文或路径。轻遥在内存中筛选，不保存原消息。切换应用时仍接收。锁定、隐私、急停或关窗后停止。</p>'+help;
+    const blocked=!state.monitored;
+    if(info.token)setTimeout(()=>{if(watchReview===info.token){cancelWatch();dismiss();notify('确认已过期，请重新打开任务');}},60000);
+    confirmDialog(t.watching?'接入说明':'接收状态提示',copy+(blocked?'<p class="alert">系统锁定监听不可用，请到设置中重新检查。</p>':''),
+        !info.token||t.watching||blocked?null:'接收一小时',async()=>{
+            if(info.token!==watchReview||t.watching||view!==activeView||boardVersion!==version||state.private||state.locked||!document.hasFocus())throw Error('请重新核对任务');
+            try{await api('task_watch_start',{...binding,token:info.token,confirmed:true});}
+            catch(error){cancelWatch();dismiss();throw error;}
+            if(watchReview!==info.token||!dom.dialog.open||state.locked||state.private){
+                await api('task_watch_cancel',{token:info.token});return;
+            }
+            watchReview=null;
+            await loadBoard();notify('已开启，等待本机事件');
+        });
+}
 function taskActions(){
     return {
+        taskWatch:reviewWatch,
+        taskWatchStop:async b=>{const t=taskAt(b);await api('task_watch_stop',taskKey(t));dismiss();await loadBoard();notify('已停止接收这个任务的提示');},
+        taskWatchEnd:async()=>{await api('task_watch_end');await loadBoard();notify('已停止全部状态接收');},
         taskNew,taskShow:b=>{taskAt(b);showTask(Number(b.dataset.index));},taskFirst:()=>showTask(0),
         taskOpen:async b=>{
             const t=taskAt(b);

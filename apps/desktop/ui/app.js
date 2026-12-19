@@ -17,7 +17,7 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const native=(type,data={})=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_cancel','voice_discard','destination_cancel','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','peer_stop'].includes(type);
+    const urgent=['lock','private','emergency','voice_cancel','voice_discard','destination_cancel','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
     if(!['practice_stop','routine_stop','player_stop'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
     const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},120000);
     calls.set(id,{resolve,reject,timeout});
@@ -102,7 +102,7 @@ dom.dialog.addEventListener('close',()=>{
     routineEdit=null;
     if(routinePreview){routinePreview=null;api('routine_stop').catch(()=>{});}
     if(taskPreview)abortTask();
-    releaseWindowList();clearDestinationReview();
+    releaseWindowList();clearDestinationReview();cancelWatch();
     if(peerReview){const grant=peerReview;peerReview='';peerApi('cancel_review',{grant}).catch(()=>{});}
     if(peerConfirm){peerConfirm='';peerApi('decline').catch(()=>{});}
     closePractice();dom.dialog.replaceChildren();dialogCommit=null;
@@ -617,7 +617,7 @@ window.addEventListener('blur',()=>{
     if(page==='players'&&dom.dialog.open)dismiss();
     if(rewritePermit||linkConfirmation||patchConfirmation||routinePreview||peerReview||peerConfirm||peerActive()&&dom.dialog.open){peerConfirm='';dismiss();}
     cancelGestures();
-    if(dom.dialog.open&&($('#practice')||taskPreview))dismiss();
+    if(dom.dialog.open&&($('#practice')||taskPreview||watchReview))dismiss();
     if(page==='agents'&&board?.items.some(t=>t.scope))abortTask();
     if(state?.private){clearRoutines();contextVersion++;dismiss();dom.dialog.replaceChildren();state.draft='';if($('#editor'))$('#editor').value='';api('private_clear').then(v=>{if(state.private)state.edit=v.edit;}).catch(()=>{});}
 });

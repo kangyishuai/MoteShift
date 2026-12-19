@@ -67,6 +67,19 @@ async function checkLocalView(){
     check(!$('.task-list b b')&&$('.task-list b')?.textContent===item.title,'escape');
     const key=taskKey(list.items[0]);
     await denied('task_probe',{...key,confirmed:true});
+    const watch={...key,reference:item.reference,provider:item.provider,config:state.revision};
+    await denied('task_watch_start',watch);
+    const guide=await api('task_watch_help',watch);
+    check(guide.args.join(' ')==='--status-hook claude','guide');
+    await denied('task_watch_start',{...watch,confirmed:true});
+    const attempt={...watch,token:(await api('task_watch_help',watch)).token,confirmed:true};
+    const watching=await api('task_watch_start',attempt);
+    check(watching.items[0].watching&&!watching.items[0].hint.kind&&!watching.queue,'watch');
+    check((await api('task_hints')).length===1,'hints');
+    check(hintText({watching:true,hint:{kind:'permission',age:90,remaining:300}}).includes('过期'),'expired');
+    check((await api('task_watch_end')).items[0].state==='question','status-only');
+    check((await api('task_hints')).length===0,'stop-hints');
+    await denied('task_watch_start',attempt);
     await denied('cable_network',{confirmed:true,sending:true,revision:state.revision});
     await denied('cable_list',{confirmed:true,revision:state.revision});
     await denied('pointer_list',{confirmed:true});
@@ -83,7 +96,7 @@ async function checkLocalView(){
     await api('task_remove',key);
     const locked=await api('lock');
     check(locked.locked&&!locked.draft,'lock');
-    for(const type of ['destination_cancel','voice_state','key_profile','task_list','history','peer_state','device','future_action']){
+    for(const type of ['destination_cancel','voice_state','key_profile','task_list','task_hints','task_watch_help','history','peer_state','device','future_action']){
         await denied(type,{token:'wrong'});
     }
     await denied('copy',{text:'blocked'});

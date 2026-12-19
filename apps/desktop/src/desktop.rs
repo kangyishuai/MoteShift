@@ -64,6 +64,7 @@ struct Interrupts {
     audio_guard: crate::cable::Feed,
     service_gate: crate::media::Gate,
     peer_stop: crate::peer::Interlock,
+    status_stop: moteshift::activity::Shutoff,
 }
 
 enum Message {
@@ -124,6 +125,7 @@ fn open_view(
         audio_guard,
         service_gate,
         peer_stop,
+        status_stop,
     } = interrupts;
     let mut builder = WindowBuilder::new()
         .with_title("轻遥  ·  MoteShift")
@@ -261,6 +263,7 @@ fn open_view(
             if request.body().len() <= 524288
                 && let Ok(r) = serde_json::from_str::<Value>(request.body())
             {
+                status_stop.incoming(&r);
                 service_gate.incoming(&r);
                 peer_stop.incoming(&r);
             }
@@ -288,6 +291,9 @@ fn open_view(
                                 | "practice_stop"
                                 | "peer_stop"
                                 | "task_abort"
+                                | "task_watch_cancel"
+                                | "task_watch_stop"
+                                | "task_watch_end"
                                 | "vault_remove"
                         )
                     )
@@ -330,12 +336,14 @@ fn tray(proxy: Arc<EventLoopProxy<Message>>, interrupts: Interrupts) -> Result<T
         audio_guard,
         service_gate,
         peer_stop,
+        status_stop,
     } = interrupts;
     install_menu(move |id| {
         peer_stop.revoke();
         barrier.cancel();
         audio_guard.revoke();
         if matches!(id.as_str(), "emergency" | "lock" | "quit") {
+            status_stop.revoke();
             service_gate.revoke();
         }
         let _ = proxy.send_event(Message::Menu(id));
@@ -428,7 +436,47 @@ fn verify_bridge() -> Result<()> {
     Ok(())
 }
 
+/// A command hook never opens a workspace. Silent success avoids influencing
+/// a host decision. Bound even a pipe whose writer never closes its end.
+fn status_hook() {
+    use std::io::IsTerminal;
+    use std::sync::mpsc;
+    let mut args = std::env::args_os().skip(2);
+    let Some(provider) = args.next().and_then(|v| v.into_string().ok()) else {
+        return;
+    };
+    if args.next().is_some()
+        || std::io::stdin().is_terminal()
+        || !matches!(
+            provider.as_str(),
+            "codex" | "claude" | "dsh" | "opencode" | "antigravity"
+        )
+    {
+        return;
+    }
+    let Ok(dir) = data_path(false) else {
+        return;
+    };
+    let (done, notify) = mpsc::sync_channel(1);
+    let Ok(worker) = std::thread::Builder::new()
+        .name("activity-hook".into())
+        .spawn(move || {
+            let _ = moteshift::activity::ingest(&dir, &provider, std::io::stdin().lock());
+            let _ = done.send(());
+        })
+    else {
+        return;
+    };
+    if notify.recv_timeout(Duration::from_secs(2)).is_ok() {
+        let _ = worker.join();
+    }
+}
+
 pub fn launch() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--status-hook")) {
+        status_hook();
+        std::process::exit(0);
+    }
     let mode = std::env::args().nth(1);
     if mode.as_deref() == Some("--native-test") {
         moteshift_platform::listen(|_| {});
@@ -506,7 +554,9 @@ pub fn launch() -> Result<()> {
     let mut media = Media::default();
     let service_gate = media.gate.clone();
     let mut peer = crate::peer::Peer::default();
+    let mut inbox = crate::inbox::Inbox::default();
     let interrupts = Interrupts {
+        status_stop: inbox.shutoff.clone(),
         barrier: barrier.clone(),
         audio_guard: audio_guard.clone(),
         service_gate: service_gate.clone(),
@@ -514,12 +564,14 @@ pub fn launch() -> Result<()> {
     };
     let power_route = peer.cancel.clone();
     let stop_services = service_gate.clone();
+    let stop_status = inbox.shutoff.clone();
     let stop_actions = barrier.clone();
     moteshift_platform::listen(move |event| {
         if event.len() < 100
             && event.contains("powerPause")
             && serde_json::from_str::<Value>(&event).is_ok_and(|r| r["type"] == "powerPause")
         {
+            stop_status.revoke();
             power_route.revoke();
             stop_services.revoke();
             stop_actions.cancel();
@@ -558,8 +610,10 @@ pub fn launch() -> Result<()> {
         let stop_feed = audio_guard.clone();
         let hot_route = peer.cancel.clone();
         let service_stop = service_gate.clone();
+        let stop_status = inbox.shutoff.clone();
         keys.listen(move |e| {
             if e.is_emergency() {
+                stop_status.revoke();
                 hot_route.revoke();
                 service_stop.revoke();
             }
@@ -568,7 +622,6 @@ pub fn launch() -> Result<()> {
             let _ = keys_proxy.send_event(Message::Key(e));
         });
     }
-    let mut inbox = crate::inbox::Inbox::default();
     let deadline = trial.as_ref().map_or_else(
         || Instant::now() + Duration::from_secs(40),
         crate::idle::Trial::deadline,
@@ -582,7 +635,7 @@ pub fn launch() -> Result<()> {
         };
         if matches!(event, Event::LoopDestroyed) {
             actions.stop(true);
-            inbox.invalidate();
+            inbox.end();
             peer.stop(true);
             panel.take();
             if !testing {let _=crate::session::native(json!({"type":"watchPower","on":false}));}
@@ -607,6 +660,7 @@ pub fn launch() -> Result<()> {
         let Some(session) = owned_session.as_mut() else {
             return;
         };
+        inbox.expire(session);
         if let Event::WindowEvent{window_id,event:WindowEvent::Destroyed,..}=&event{
             let reused=view.as_ref().is_some_and(|v|v.window.id()==*window_id&&v.window.live())||
                 panel.as_ref().is_some_and(|p|p.id()==*window_id&&p.live());
@@ -690,6 +744,7 @@ pub fn launch() -> Result<()> {
             }
             Event::WindowEvent{window_id,event:WindowEvent::CloseRequested,..}
                 if view.as_ref().is_some_and(|v|v.window.id()==window_id)=>{
+                inbox.end();
                 closing=Some(generation);
                 Event::UserEvent(Message::FinishClose(generation))
             }
@@ -710,7 +765,7 @@ pub fn launch() -> Result<()> {
         };
         // Decide before any close handler clears volatile state. A stopped
         // transfer, retained result or active shortcut may still need this host.
-        let releasable=managed&&!media.destination_active()&&session.clean_workspace()&&!media.has_local_work()&&!inbox.busy()&&
+        let releasable=managed&&!media.destination_active()&&session.clean_workspace()&&!media.has_local_work()&&inbox.can_retire()&&
             !keys.in_use()&&peer.deadline().is_none()&&pointer.deadline().is_none()&&
             players.deadline().is_none()&&actions.deadline().is_none()&&cable.deadline().is_none();
         let wait_offer=match &event{
@@ -743,7 +798,7 @@ pub fn launch() -> Result<()> {
                     keys.capture_context(session);
                     let context=keys.profile();
                     if context["profile"]["private"]==true{
-                        inbox.invalidate();peer.stop(true);media.stop(session,true);
+                        inbox.end();peer.stop(true);media.stop(session,true);
                         tell(&view,json!({"type":"mask"}));
                         let _=session.handle(&json!({"type":"private","enabled":true}));
                         tell(&view,json!({"type":"refresh","message":"来源在私密清单中，已进入隐私模式"}));
@@ -779,11 +834,12 @@ pub fn launch() -> Result<()> {
                 if worker{
                     let sender=proxy.clone();
                     let stop_peer=peer.cancel.clone();
+                    let stop_status=inbox.shutoff.clone();
                     let stop=service_gate.clone();
                     let revoke=audio_guard.clone();
                     let cancel=barrier.clone();
                     if resident::ready(move|accepted|{
-                        if !accepted{stop_peer.revoke();stop.revoke();revoke.revoke();cancel.cancel();}
+                        if !accepted{stop_status.revoke();stop_peer.revoke();stop.revoke();revoke.revoke();cancel.cancel();}
                         let _=sender.send_event(Message::Supervisor(accepted));
                     }).is_err(){*flow=ControlFlow::ExitWithCode(1);}
                     return;
@@ -829,7 +885,7 @@ pub fn launch() -> Result<()> {
                 }
             }
             Event::WindowEvent{window_id,event:WindowEvent::Destroyed,..} if view.as_ref().is_some_and(|v|v.window.id()==window_id)=>{
-                service_gate.revoke();inbox.invalidate();peer.stop(true);actions.stop(true);
+                service_gate.revoke();inbox.end();peer.stop(true);actions.stop(true);
                 pointer.stop(session,"窗口已销毁");players.stop(session,"窗口已销毁");cable.stop(session,"窗口已销毁");
                 keys.stop(session,"窗口已销毁");keys.forget_context();
                 media.stop(session,session.no_retention());session.end_view();
@@ -850,7 +906,7 @@ pub fn launch() -> Result<()> {
                 cable.stop(session,"窗口关闭");
                 pointer.stop(session,"窗口关闭");
                 players.stop(session,"窗口关闭");
-                inbox.invalidate();
+                inbox.end();
                 if let Some(v)=view.as_ref()&&v.pending.load(std::sync::atomic::Ordering::Acquire)>0{
                     closing=Some(v.generation);
                     return;
@@ -910,7 +966,7 @@ pub fn launch() -> Result<()> {
                                 return;
                             }
                             keys.forget_context();
-                            inbox.invalidate();media.leave_destination(session);media.close_group();session.end_view();
+                            inbox.end();media.leave_destination(session);media.close_group();session.end_view();
                             actions.stop(true);peer.stop(true);
                             let _=session.call(json!({"type":"speech_stop"}));
                             panel=Some(p);
@@ -929,7 +985,7 @@ pub fn launch() -> Result<()> {
                 if let Some(report)=players.stop(session,"已停止控制"){tell(&view,report);}
                 if let Some(report)=actions.stop(true){tell(&view,report);}
                 if let Some(report)=keys.stop(session,"菜单操作，已停止观察"){tell(&view,report);}
-                inbox.invalidate();
+                if matches!(id.as_str(),"emergency"|"lock"|"quit"){inbox.end();}else{inbox.invalidate();}
                 peer.stop(true);
                 tell(&view, peer.state());
                 if id == "quit" {
@@ -993,7 +1049,7 @@ pub fn launch() -> Result<()> {
                     if testing && request["ready"] == true {
                         if let Some(t)=trial.as_mut(){
                             if t.sample("open").is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
-                            media.stop(session,true);session.end_view();view.take();inbox.invalidate();
+                            media.stop(session,true);session.end_view();view.take();inbox.end();
                             if t.close(Instant::now()).is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
                             if let Some(tick)=t.next(){*flow=ControlFlow::WaitUntil(tick);}
                             return;
@@ -1035,9 +1091,19 @@ pub fn launch() -> Result<()> {
                 }
                 peer.entered=peer_epoch;
                 let cancelled=entered!=barrier.current();
+                if matches!(cmd,"lock"|"emergency"|"private"|"save"|"import_apply"|"rollback"){inbox.end();}
                 if cmd=="snapshot"&&!testing&&!session.monitored{
                     session.monitored=crate::session::native(json!({"type":"watchPower","on":true})).is_ok_and(|r|r["ok"]==true);
                     if session.monitored&&let Some(icon)=menu.as_ref(){let _=icon.set_tooltip(Some("轻遥 · 本机"));}
+                }
+                // Routine state polling must not interrupt another activity.
+                if cmd=="task_hints"{
+                    let reply=match inbox.hints(session){
+                        Ok(data)=>json!({"seq":seq,"data":data}),
+                        Err(reason)=>json!({"seq":seq,"error":reason}),
+                    };
+                    tell(&view,reply);
+                    return;
                 }
                 if !cmd.starts_with("routine_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state"|"voice_state"|"practice_summary")
                     && let Some(report)=actions.stop(true){tell(&view,report);}
@@ -1050,6 +1116,9 @@ pub fn launch() -> Result<()> {
                 let result = (|| {
                     if closing==Some(epoch)&&!matches!(cmd,"draft"|"private"|"private_clear"|"lock"|"emergency"|"voice_cancel"|"voice_discard"|"service_stop"|"cable_stop"|"routine_stop"|"pointer_stop"|"player_stop"|"speech_stop"|"practice_stop"|"task_abort"|"peer_stop"){
                         return Err("正在关闭，本次操作未开始");
+                    }
+                    if matches!(cmd,"task_watch_help"|"task_watch_start") && (cancelled||service_epoch!=service_gate.epoch()){
+                        return Err("本次状态接收已取消");
                     }
                     if cmd=="desktop_quit"{
                         if testing||session.locked||request["confirmed"]!=true||session.revision!=request["revision"]||
@@ -1221,7 +1290,7 @@ pub fn launch() -> Result<()> {
         }
         if !testing
             && !matches!(flow, ControlFlow::ExitWithCode(_))
-            && let Some(until) = peer.deadline().into_iter().chain(media.deadline()).chain(keys.deadline()).chain(actions.deadline()).chain(players.deadline()).chain(pointer.deadline()).chain(cable.deadline()).min()
+            && let Some(until) = peer.deadline().into_iter().chain(inbox.deadline()).chain(media.deadline()).chain(keys.deadline()).chain(actions.deadline()).chain(players.deadline()).chain(pointer.deadline()).chain(cable.deadline()).min()
         {
             *flow = ControlFlow::WaitUntil(until);
         }
