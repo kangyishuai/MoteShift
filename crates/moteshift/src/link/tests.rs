@@ -374,3 +374,140 @@ fn reselect_replaces_the_old_origin_without_reopening_the_receiver() -> Result<(
     assert_eq!(seen, [Command::Select {}, Command::Select {}, press]);
     Ok(())
 }
+
+#[test]
+fn a_shared_window_is_a_single_alias_never_a_general_input_grant() -> Result<()> {
+    let (a, b) = sample()?;
+    for (left, right) in [(&a, &b), (&b, &a)] {
+        let sender = Sender::new()?;
+        let offer = WindowChoice {
+            ticket: "3a".repeat(16),
+            label: "演示窗口 1".into(),
+        };
+        let mut receiver = Receiver::windows(vec![offer.clone()])?;
+        let mut seen = Vec::new();
+        let selected = round(
+            (left, right),
+            &sender,
+            &mut receiver,
+            None,
+            Command::Select {},
+            &mut seen,
+        )?
+        .selected;
+        assert_eq!(selected.choices(), std::slice::from_ref(&offer));
+        assert_eq!(selected.grants(), Grants::default());
+        for bad in [
+            Command::Page {
+                direction: Direction::Next,
+            },
+            Command::Draft {
+                text: "secret".into(),
+            },
+            Command::Focus {
+                ticket: "3b".repeat(16),
+            },
+        ] {
+            assert!(sender.plan(&selected.switch, Some(&selected), bad).is_err());
+        }
+        let take = Command::Focus {
+            ticket: offer.ticket,
+        };
+        let ack = round(
+            (left, right),
+            &sender,
+            &mut receiver,
+            Some(&selected),
+            take.clone(),
+            &mut seen,
+        )?;
+        assert_eq!(ack.receipt, Receipt::Reserved);
+        assert_eq!(seen, [Command::Select {}, take]);
+        assert!(receiver.hello().is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn alias_limits_and_single_surface_receipts() {
+    let c = WindowChoice {
+        ticket: "ae".repeat(16),
+        label: "Demo".into(),
+    };
+    assert!(Receiver::windows(Vec::new()).is_err());
+    assert!(Receiver::windows(vec![c.clone(), c.clone()]).is_err());
+    for name in [
+        "",
+        " A",
+        "A\nB",
+        "a/B",
+        "<b>escape</b>",
+        "a\u{202e}b",
+        "abcdefghijklmnopqrstuvwxyz",
+    ] {
+        assert!(
+            Receiver::windows(vec![WindowChoice {
+                label: name.into(),
+                ..c.clone()
+            }])
+            .is_err()
+        );
+    }
+    assert!(
+        Receiver::windows(vec![
+            c,
+            WindowChoice {
+                ticket: "7a".repeat(16),
+                label: "dEmO".into()
+            }
+        ])
+        .is_err()
+    );
+    let d = WindowChoice {
+        ticket: "actual title".into(),
+        label: "普通窗口".into(),
+    };
+    assert!(Receiver::windows(vec![d]).is_err());
+}
+
+#[test]
+fn expired_window_and_late_refusal_consume_the_same_permission() -> Result<()> {
+    let choice = WindowChoice {
+        label: "A".into(),
+        ticket: "11".repeat(16),
+    };
+    let mut rx = Receiver::windows(vec![choice.clone()])?;
+    let src = Sender::new()?;
+    let gate = Switch::window(Duration::from_secs(3));
+    let hello = rx.hello()?;
+    let payload = src.frame(
+        "example",
+        &hello,
+        src.plan(&gate, None, Command::Select {})?,
+    )?;
+    let serialized = serde_json::to_vec(&payload).map_err(|_| INVALID)?;
+    let reply = rx.accept(&hello, payload, &gate, gate.expires(), |r| {
+        r.apply(&gate, |_| true);
+    })?;
+    let frame = serde_json::from_slice(&serialized).map_err(|_| INVALID)?;
+    let selected = src
+        .confirm("example".into(), hello, frame, reply, &gate)?
+        .selected;
+    assert!(selected.expires() <= gate.expires());
+    let raw = Command::Focus {
+        ticket: choice.ticket,
+    };
+    let hello = rx.hello()?;
+    let payload = src.frame("example", &hello, src.plan(&gate, Some(&selected), raw)?)?;
+    let mut called = 0;
+    let result = rx.accept(&hello, payload, &gate, gate.expires(), |r| {
+        r.apply(&gate, |_| {
+            called += 1;
+            false
+        });
+    })?;
+    assert_eq!(result.status, Receipt::Refused);
+    assert_eq!(called, 1);
+    assert!(rx.spent() && rx.hello().is_err());
+    Ok(())
+}

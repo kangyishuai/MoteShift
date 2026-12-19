@@ -1,11 +1,12 @@
 // No network side effects on entry. The Rust host owns the active target,
 // receipts and scoped credentials. No untrusted text becomes an action.
+let sharingList=null,windowGrantPending=null;
 let peers={},cards=[],peerTimer,peerDeadline=0,peerConfirm='',peerPress=null,peerReview='',peerVersion=0;
 const peerActive=()=>peers.offering||peers.receiving||peers.selected||peers.sending;
 const peerName=()=>peers.other?.name||'另一台电脑';
 const peerSummary=()=>peers.selected?(page==='peer'&&peers.selected.pages?'翻页目标 '+peerName():'本机操作 · 已连接 '+peerName()):peers.receiving?'正接收 '+peerName():peers.sending?'正在连接':peers.offering?'配对中':'仅控制本机';
 function peerClear(){
-    peers={};cards=[];peerReview="";peerVersion++;clearTimeout(peerTimer);peerPress=null;peerConfirm='';
+    sharingList=null;windowGrantPending=null;peers={};cards=[];peerReview="";peerVersion++;clearTimeout(peerTimer);peerPress=null;peerConfirm='';
 }
 function peerReady(){
     return state&&!state.locked&&!state.private&&state.preferences.boundary!=='local';
@@ -13,6 +14,7 @@ function peerReady(){
 function peerState(info){
     if(!info||info.type!=='peer'||!state||state.locked||state.private)return;
     if(info.interfaces)cards=info.interfaces;
+    if(sharingList&&!info.listing){sharingList=null;dismiss();}
     if(!info.checked)cards=[];
     if((!info.selected||info.previewing===false)&&peerConfirm){peerConfirm='';dismiss();}
     if(info.reviewing===false&&peerReview){peerReview='';dismiss();}
@@ -102,12 +104,21 @@ function peer(){
             peerGrant('discovery','在所选网络发现附近的轻遥，关闭后可以手动填地址')+
             '<p class="small">对方会看到别名和公开证书。配对窗口最多开放 2 分钟，离开窗口自动关闭。</p>'+
             '<div class="actions">'+btn('peerInvite','开启配对','peer','primary')+btn('peerPrepare','刷新网卡','refresh','quiet')+'</div></section>';
+    }else if(p.receiving&&p.sharing?.length){
+        body='<section class="panel stack"><div class="spread"><h2>允许对方切一次窗口</h2>'+badge('仅此次','good')+'</div>'+
+            '<p>对方可以从以下短名里选一个窗口，切换后连接会结束。</p>'+
+            p.sharing.map(w=>'<div class="line">'+tile('windows','violet')+'<b>'+h(w.label)+'</b></div>').join('')+
+            '<p class="small">保持轻遥在前台。切走、锁定或停止时收回本次许可。</p></section>';
     }else if(p.receiving){
         body='<section class="panel stack"><div class="spread"><h2>正在接收</h2>'+badge('本机仍有控制权','good')+'</div>'+
             '<p>'+h([p.receiving.text?'接收文字草稿':'',p.receiving.pages?'允许轻遥页面切换':''].filter(Boolean).join(' · '))+'</p>'+
             (p.incoming?'<div class="panel inset"><h3>来自 '+h(peerName())+' 的文字</h3><p class="limit">'+h(p.incoming.text)+'</p></div>'+
                 '<div class="actions">'+btn('peerDiscard','丢弃')+btn('peerAdopt','放入本机草稿','note','primary')+'</div>':
                 '<p class="small">保持轻遥在前台。在对方电脑点击「控制对方」。停止时会清空未采用的来稿。</p>')+'</section>';
+    }else if(p.selected&&p.choices?.length){
+        body='<section class="panel"><div class="spread"><h2>切换「'+h(peerName())+'」的窗口</h2>'+badge('一次有效','good')+'</div>'+
+            '<p class="small">对方只共享了这些短名。选择后还要核对一次，不会代替你输入按键。</p>'+
+            p.choices.map((w,i)=>row('chooseWindow','windows',w.label,'在对方电脑上切到前台','data-pos="'+i+'"','violet')).join('')+'</section>';
     }else if(p.selected){
         body='<section class="panel stack"><div class="spread"><h2>控制 '+h(peerName())+'</h2>'+badge('双向身份已核验','good')+'</div>'+
             (p.selected.pages?'<p>在此页轻按 ← 或 →，只在对方的轻遥里切页。请确保没有同时直通按键到远程桌面。</p>'+
@@ -118,24 +129,75 @@ function peer(){
         body='<section class="panel stack"><h2>选择方向</h2><div class="cols">'+peerInterface()+peerAddress()+'</div>'+
             '<p class="small">先在接收端开放需要的权限。再在遥控器旁的电脑点击「控制对方」。</p>'+
             '<div class="cols">'+peerGrant('grantText','本机接收文字到收件区')+peerGrant('grantPages','允许对方切换轻遥页面')+'</div>'+
-            '<div class="actions">'+btn('peerReceive','本机接收','download')+btn('peerSelect','控制对方','arrow','primary')+btn('peerPrepare','刷新网卡','refresh','quiet')+'</div></section>';
+            '<div class="actions">'+btn('peerReceive','本机接收','download')+btn('peerSelect','控制对方','arrow','primary')+btn('peerPrepare','刷新网卡','refresh','quiet')+'</div></section>'+
+            '<section class="panel">'+row('pickWindows','windows','允许对方切一次窗口','先在本机选择窗口并起短名。单独授权，最多两分钟。','','violet')+'</section>';
     }
     return head+'<div class="stack">'+status+note+body+'</div>';
 }
 
 const routes=()=>({local:$('#peerLocal')?.value,remote:$('#peerAddress')?.value.trim(),fingerprint:peers.other?.print});
 async function peerApproval(action,params,heading,body,accept,danger=false){
-    const view=activeView,rev=state.revision;
+    const view=activeView,rev=state.revision,focus=focusCycle,prior=dialogCommit;
     const p=await peerApi('review',{action:'peer_'+action,params});
-    if(!p.grant||view!==activeView||rev!==state.revision||state.private||state.locked||!document.hasFocus()){
-        await peerApi('cancel_review');return;
+    if(!p.grant||view!==activeView||rev!==state.revision||focus!==focusCycle||prior!==dialogCommit||state.private||state.locked||!document.hasFocus()){
+        await peerApi('cancel_review',{grant:p.grant});return;
     }
+    if(action==='receive'&&params.windows)sharingList=null;
     peerReview=p.grant;
     confirmDialog(heading,body,accept,async()=>{
         if(peerReview!==p.grant)throw Error('许可已过期，请重新操作');
         peerReview='';dismiss();
-        await peerDo(action,{grant:p.grant,confirmed:true});
+        if((action==='receive'&&params.windows)||action==='focus'){
+            const mark=p.grant;
+            windowGrantPending=mark;
+            try{
+                const result=await peerApi(action,{grant:mark,confirmed:true});
+                if(windowGrantPending===mark&&activeView===view&&page==='peer')peerState(result);
+            }catch(e){
+                if(windowGrantPending===mark&&page==='peer')peerState(await peerApi('state').catch(()=>null));
+                throw e;
+            }finally{if(windowGrantPending===mark)windowGrantPending=null;}
+        }else await peerDo(action,{grant:p.grant,confirmed:true});
     },danger);
+}
+function releaseWindowList(){
+    if(!sharingList)return;
+    const list=sharingList.stamp;
+    sharingList=null;
+    peerApi('release_windows',{list}).catch(()=>{});
+}
+async function pickWindows(){
+    const route=routes(),view=activeView,ctx=contextVersion,revision=state.revision;
+    if(!route.local||!route.remote||!route.fingerprint)throw Error('请先核对两端的地址和配对');
+    if(peerActive()||sharingList||windowGrantPending)throw Error('请先停止当前连接');
+    const inventory=await peerApi('windows',{confirmed:true});
+    const valid=()=>page==='peer'&&activeView===view&&contextVersion===ctx&&state.revision===revision&&peerReady()&&document.hasFocus();
+    if(!valid()||dom.dialog.open){await peerApi('release_windows',{list:inventory.list});return;}
+    const local=sharingList={stamp:inventory.list};
+    const labels=Object.fromEntries(inventory.items.map(w=>[w.id,w.app+' · '+w.title]));
+    const slots=['A','B','C'].map((tag,i)=>
+        '<div class="window-slot">'+field('本机窗口 '+tag,select('slot'+i,{'':'不共享',...labels},''))+
+        field('对方看到的短名',input('alias'+i,'窗口 '+tag,'不含隐私','maxlength="24" autocomplete="off"'))+'</div>').join('');
+    confirmDialog('选择本机窗口','<p>90 秒内选择一到三个普通窗口。同应用同标题、私密、最小化或无法核对的窗口不能使用。</p>'+
+        slots+'<p class="small">窗口标题只留在本机。请使用与内容无关的简短名字，例如「演示」或「窗口 A」。</p>',
+        '核对共享范围',async()=>{
+            if(!valid()||sharingList!==local)throw Error('窗口清单已过期');
+            const windows=[0,1,2].map(i=>({id:$('#slot'+i).value,label:$('#alias'+i).value.trim()})).filter(v=>v.id);
+            if(!windows.length)throw Error('请至少选一个窗口');
+            if(windows.some(w=>!w.label)||new Set(windows.map(w=>w.id)).size!==windows.length||
+                new Set(windows.map(w=>w.label.toLowerCase())).size!==windows.length)throw Error('请选择不同窗口并给每个窗口填写不同的短名');
+            const details=windows.map(w=>'<div class="panel inset"><b>'+h(w.label)+'</b><p class="small limit">本机对应 '+h(labels[w.id])+'</p></div>').join('');
+            const body='<p>「'+h(peerName())+'」可在两分钟内选其中一个窗口。轻遥会向系统请求置顶它，一次后停止。</p>'+
+                details+'<p class="alert">窗口内容可能出现在本机屏幕上。只给对方发送短名和临时编号，不发送标题、文件路径或画面。本次不接收文字和翻页。</p>';
+            await peerApproval('receive',{...route,list:inventory.list,windows},'允许对方切一次窗口',body,'仅允许这一次',true);
+        });
+}
+function chooseSharedWindow(b){
+    const target=peers.choices?.[Number(b.dataset.pos)];
+    if(!target||!peers.selected||!peers.control||peers.sending)return;
+    const body='<p>将请求在「'+h(peerName())+'」切到以下窗口。</p><div class="tip"><b>'+h(target.label)+'</b></div>'+
+        '<p class="small">请先关闭其他远程桌面的同键直通。不会发送按键或文字，操作后回到本机。结果须在对方屏幕核对。</p>';
+    return peerApproval('focus',{ticket:target.ticket,label:target.label,control:peers.control},'核对一次切窗',body,'请求切窗',true);
 }
 function paired(action){
     const route=routes(),receive=action==='receive';
@@ -208,6 +270,7 @@ function peerActions(){
             if(!$('#printsAgree')?.checked||!p.candidate)throw Error('请核对指纹');
             return peerApproval('trust',{fingerprint:p.other.print},'保存配对',fingerprint('你已核对的电脑',p.other)+'<p>仅保存身份。传文字、翻页还要单独授权。</p>','保存到系统凭据库');
         },
+        pickWindows,chooseWindow:chooseSharedWindow,
         peerReceive:()=>paired('receive'),
         peerSelect:()=>paired('select'),
         sendPage:b=>sendPage(b.dataset.dir),

@@ -16,3 +16,11 @@
 版本固定在 [Cargo.lock](../../Cargo.lock)。使用 [rustls](https://docs.rs/rustls/latest/rustls/server/struct.WebPkiClientVerifier.html)（Apache-2.0、ISC 或 MIT）及 [rcgen](https://docs.rs/rcgen/latest/rcgen/)（MIT 或 Apache-2.0）和已有的 AWS-LC 提供方。使用 [mdns-sd](https://docs.rs/mdns-sd/latest/mdns_sd/)、[socket2](https://docs.rs/socket2/latest/socket2/)、[zeroize](https://docs.rs/zeroize/latest/zeroize/)（均可选 MIT 或 Apache-2.0）和 [if-addrs](https://docs.rs/if-addrs/latest/if_addrs/)（MIT 或 BSD-3-Clause）限制接口、主动连接和密钥缓冲生命周期。依赖由项目维护者随锁文件审查并保留许可声明。若目标系统不可用，先禁用对应能力，不能降级为明文传输。
 
 [传输测试](../../crates/moteshift/src/link/tests.rs)使用两个进程内端点、临时证书及真实回环 TCP。验证双向识别、同名异证、乱序、重复、撤权、切换发送端和权限差异。[前台宿主测试](../../apps/desktop/src/peer.rs)检查一次性确认、禁止自测访问凭据、未处理来稿及锁定。合成测试不涉及真实局域网、系统授权、凭据写入、UU 或硬件。两台物理电脑仍需按 [T26、T27、T28](../verification/scenarios.md) 分项核验。
+
+## 单次远端窗口置顶
+
+2026-12-19，F02、F04、I03、I04、I06 及 T27 至 T29。一次切窗与草稿、翻页互斥。接收端在前台选择最多三个已核对的原生窗口并填写短名，只向双向认证的已配对设备公开短名和本次随机票据。发送方明确确认后提交一张票。旧版遇到意外字段直接拒绝，原有草稿与翻页没有增加必填字段。
+
+发送方只承认受理回执。接收方先消耗许可，再发回执，随后再核对焦点、配置、窗口、标题和剩余期限。原生操作的最后一步调用一次性检查，不接受递归或复用。程序切换焦点会终止原控制期，不能据受理回执断言结果。拒绝或失去回执不自动再试。只申请置顶，不输入文字或按键。系统不提供跨进程原子焦点保证，最终视觉结果在实际设备上核对。
+
+合成回环验证认证、过期、单次使用、拒绝和失效。窗口选择测试拒绝私密、歧义、陌生和过期引用。若出现错窗或误触，请撤销此项单独许可，回退到本机前台切窗，保留原有双机通路的认证与收件规则。

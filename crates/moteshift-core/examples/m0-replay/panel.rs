@@ -4,6 +4,32 @@ use moteshift_core::input::{Binding, Edge, Isolation, Panel, Route};
 /// Synthetic native window and UU pass-through. A candidate adapter must
 /// separately prove that it can enforce Suppress for the entire gesture.
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
+    if setup == "one_window" {
+        let mut permit = moteshift_core::input::WindowPermit::offer(vec![1, 2]).ok_or("fixture")?;
+        let mut result = Counts::from([("selected", 0), ("wrong_window", 0), ("requested", 0)]);
+        let mut live = true;
+        for event in events {
+            match *event {
+                "select_a" | "select_b" => {
+                    if permit.reserve(if *event == "select_a" { 1 } else { 2 }) {
+                        increment(&mut result, "selected");
+                    }
+                }
+                "revoke" => live = false,
+                "refocus" => live = true,
+                "commit" => {
+                    if let Some(slot) = permit.take(live) {
+                        increment(&mut result, "requested");
+                        if slot != 1 {
+                            increment(&mut result, "wrong_window");
+                        }
+                    }
+                }
+                _ => return Err("invalid window event"),
+            }
+        }
+        return Ok(result);
+    }
     let source = Binding {
         device: 1,
         epoch: 1,

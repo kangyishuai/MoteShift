@@ -46,7 +46,7 @@ fn printable(s: &str) -> bool {
             || matches!(c,'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
     })
 }
-fn eligible(window: &Value, private: &[String]) -> bool {
+pub(crate) fn eligible(window: &Value, private: &[String]) -> bool {
     let identity = window["bundle"].as_str().unwrap_or("").to_lowercase();
     let app = window["app"].as_str().unwrap_or("").to_lowercase();
     let own = [

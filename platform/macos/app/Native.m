@@ -8,6 +8,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CoreBluetooth/CoreBluetooth.h>
 
+typedef int32_t (*PermitCheck)(void);
 typedef void (*Emitter)(const uint8_t *,size_t);
 static Emitter receiver;
 // C comparisons have type int, so boxing one directly serializes 1/0. The
@@ -86,19 +87,30 @@ static id attribute(AXUIElementRef element,CFStringRef key) {
 // Opaque references last for one inventory only. Window names are display data,
 // never a fallback to identify a recipient.
 static NSMutableDictionary<NSString*,NSDictionary*> *targets;
-static NSArray *listWindows(void) {
+static BOOL privateWindow(NSRunningApplication *app,NSArray *blocked){
+    if(!blocked)return NO;
+    if(!app.bundleIdentifier.length||!app.executableURL.path.length)return YES;
+    for(NSString *item in blocked){
+        NSString *name=[item stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+        if([name isEqual:app.bundleIdentifier.lowercaseString]||[name isEqual:app.executableURL.path.lowercaseString]||
+           [name isEqual:app.bundleURL.path.lowercaseString]||[name isEqual:app.localizedName.lowercaseString])return YES;
+    }
+    return NO;
+}
+static NSArray *listWindows(NSArray *blocked) {
     targets=[NSMutableDictionary dictionary];
     NSMutableArray *rows=[NSMutableArray array];
     NSTimeInterval until=NSProcessInfo.processInfo.systemUptime+0.45;
     for(NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
         if(app.activationPolicy!=NSApplicationActivationPolicyRegular || app.terminated ||
            app.processIdentifier==NSProcessInfo.processInfo.processIdentifier || !app.localizedName.length) continue;
+        if(blocked&&(app.hidden||privateWindow(app,blocked)))continue;
         NSMutableArray *handles=[NSMutableArray array];
         if (AXIsProcessTrusted() && NSProcessInfo.processInfo.systemUptime<until) {
             AXUIElementRef ax=AXUIElementCreateApplication(app.processIdentifier);
             AXUIElementSetMessagingTimeout(ax,0.09);
             id list=attribute(ax,kAXWindowsAttribute);
-            if([list isKindOfClass:NSArray.class]) {
+            if([list isKindOfClass:NSArray.class]&&(!blocked||[list count]<=30)) {
                 for(id win in list){
                     if(CFGetTypeID((__bridge CFTypeRef)win)!=AXUIElementGetTypeID()) continue;
                     [handles addObject:win];
@@ -113,6 +125,8 @@ static NSArray *listWindows(void) {
             if(exact) AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)handle,0.035);
             id title=exact && NSProcessInfo.processInfo.systemUptime<until ? attribute((__bridge AXUIElementRef)handle,kAXTitleAttribute) : nil;
             if(![title isKindOfClass:NSString.class]) title=@"";
+            if(blocked&&(!exact||![title length]||[title length]>160||
+               ![attribute((__bridge AXUIElementRef)handle,kAXMinimizedAttribute) isEqual:@NO]))continue;
             if([title length]>160) title=[title substringToIndex:160];
             NSString *token=NSUUID.UUID.UUIDString;
             targets[token]=@{@"app":app,@"handle":handle};
@@ -125,6 +139,7 @@ static NSArray *listWindows(void) {
 }
 
 #include "Pointer.h"
+#include "WindowShare.h"
 
 static NSDictionary *focusTarget(NSString *key) {
     NSDictionary *ref=targets[key];
@@ -164,8 +179,12 @@ static NSDictionary *fileSheet(NSDictionary *request,BOOL save){
     return data?@{@"text":data}:fail(@"无法读取 UTF-8 文件");
 }
 
-static NSDictionary *dispatchMessage(NSDictionary *r) {
+static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     NSString *cmd=r[@"type"];
+    if([cmd isEqual:@"guardTest"]){
+        int first=check();int again=check();
+        return @{@"accepted":msFlag(first),@"again":msFlag(again)};
+    }
     if([cmd isEqual:@"windowLife"])return windowLife(r);
     if([cmd isEqual:@"measureHost"])return measureHost();
     if([cmd hasPrefix:@"compact"])return compactOperation(r);
@@ -191,7 +210,8 @@ static NSDictionary *dispatchMessage(NSDictionary *r) {
         return @{@"name":front.localizedName?:front.bundleIdentifier,@"identity":front.bundleIdentifier};
     }
     if([cmd isEqual:@"device"])return deviceSummary();
-    if([cmd isEqual:@"windows"])return @{@"items":listWindows()};
+    if([cmd isEqual:@"windows"]||[cmd isEqual:@"peerWindows"])return @{@"items":listWindows(r[@"private"])};
+    if([cmd isEqual:@"peerPin"]||[cmd isEqual:@"peerFocus"])return sharedWindow(r,check);
     if([cmd isEqual:@"focus"])return focusTarget(r[@"id"]);
     if([cmd isEqual:@"apps"]){
         NSMutableDictionary *state=[NSMutableDictionary dictionary];
@@ -251,14 +271,14 @@ int32_t ms_window_owner(void) {
     return !stat(file,&caller)&&!stat(parentFile,&host)&&caller.st_dev==host.st_dev&&caller.st_ino==host.st_ino;
 }
 
-size_t ms_dispatch(const uint8_t *input,size_t length,uint8_t *output,size_t capacity,Emitter emit) {
+size_t ms_dispatch(const uint8_t *input,size_t length,uint8_t *output,size_t capacity,Emitter emit,PermitCheck check) {
     @autoreleasepool {
         if(!input || !length || length>4194304 || !output || !NSThread.isMainThread)return 0;
         if(!receiver)receiver=emit;
         @try {
             id msg=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:input length:length] options:0 error:nil];
             if(![msg isKindOfClass:NSDictionary.class])return 0;
-            NSDictionary *response=dispatchMessage(msg);
+            NSDictionary *response=dispatchMessage(msg,check);
             NSData *payload=[NSJSONSerialization dataWithJSONObject:response options:0 error:nil];
             if(payload.length>capacity || !payload.length)return 0;
             memcpy(output,payload.bytes,payload.length);

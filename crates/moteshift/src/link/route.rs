@@ -20,6 +20,43 @@ pub struct Grants {
     pub pages: bool,
 }
 
+/// A recipient-chosen alias and fresh random ticket. This intentionally cannot
+/// describe an OS window, native process or title.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowChoice {
+    /// Random, per-offer ticket. Never a native reference.
+    pub ticket: String,
+    /// Short plain-text name, explicitly published for two minutes.
+    pub label: String,
+}
+
+impl WindowChoice {
+    /// Reject ambiguous or unmarked labels and unbounded lists.
+    pub fn validate(items: &[Self]) -> bool {
+        let mut ids = std::collections::BTreeSet::new();
+        let mut names = std::collections::BTreeSet::new();
+        (1..=3).contains(&items.len())
+            && items.iter().all(|c| {
+                c.ticket.len() == 32
+                    && c.ticket
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    && !c.label.is_empty()
+                    && !c.label.contains("  ")
+                    && c.label.len() <= 60
+                    && c.label.chars().count() <= 24
+                    && c.label.trim() == c.label
+                    && c.label.chars().all(|c| {
+                        c.is_alphanumeric()
+                            || matches!(c, ' ' | '-' | '_' | '·' | '(' | ')' | '（' | '）')
+                    })
+                    && ids.insert(&c.ticket)
+                    && names.insert(c.label.to_lowercase())
+            })
+    }
+}
+
 /// The only navigation operations accepted from another computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +73,11 @@ pub enum Direction {
 pub enum Command {
     /// Negotiate connection and explicit receiving permissions.
     Select {},
+    /// Choose a single previously offered window. No typed text or hotkey.
+    Focus {
+        /// Must identify a current entry in the recipient's list.
+        ticket: String,
+    },
     /// Place a single message in an isolated inbox.
     Draft {
         /// Plain, user-reviewed content.
@@ -49,8 +91,19 @@ pub enum Command {
 }
 
 impl Grants {
-    pub(super) fn permits(self, command: &Command) -> bool {
+    fn permits(self, command: &Command, choices: &[WindowChoice]) -> bool {
+        if !choices.is_empty() {
+            return !self.text
+                && !self.pages
+                && WindowChoice::validate(choices)
+                && match command {
+                    Command::Select {} => true,
+                    Command::Focus { ticket } => choices.iter().any(|t| &t.ticket == ticket),
+                    _ => false,
+                };
+        }
         match command {
+            Command::Focus { .. } => false,
             Command::Select {} => self.text || self.pages,
             Command::Draft { text } => {
                 self.text
@@ -75,6 +128,8 @@ pub enum Receipt {
     Stored,
     /// The receiving foreground view accepted the page request.
     Moved,
+    /// Accepted a one-shot window selection, no proof of OS activation.
+    Reserved,
     /// No permission or no appropriate foreground surface.
     Refused,
 }
@@ -88,6 +143,8 @@ pub(super) struct Hello {
     epoch: u64,
     challenge: u64,
     grants: Grants,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    choices: Vec<WindowChoice>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -109,7 +166,9 @@ pub(super) struct Reply {
     challenge: u64,
     origin: u64,
     serial: u64,
-    status: Receipt,
+    pub(super) status: Receipt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window_ms: Option<u64>,
 }
 
 /// Local only. Every copy shares the same monotonic sender counter.
@@ -128,8 +187,13 @@ pub struct Selection {
     peer: String,
     expires: Instant,
     grants: Grants,
+    choices: Vec<WindowChoice>,
 }
 impl Selection {
+    /// Only aliases and unrelated tickets supplied by this receiver.
+    pub fn choices(&self) -> &[WindowChoice] {
+        &self.choices
+    }
     /// Receiver's current capability display.
     pub fn grants(&self) -> Grants {
         self.grants
@@ -167,7 +231,7 @@ impl Sender {
         stop.check()?;
         if let Some(s) = selected {
             if !s.switch.same(stop)
-                || !s.grants.permits(&command)
+                || !s.grants.permits(&command, &s.choices)
                 || s.expires <= Instant::now()
                 || s.origin != self.origin
                 || matches!(command, Command::Select {})
@@ -183,7 +247,7 @@ impl Sender {
             .map_err(|_| OFF)?
             + 1;
         let ttl = match command {
-            Command::Page { .. } => 1500,
+            Command::Page { .. } | Command::Focus { .. } => 1500,
             Command::Draft { .. } => 7000,
             _ => 9000,
         };
@@ -226,7 +290,7 @@ impl Sender {
         if hello.version != VERSION
             || hello.epoch == 0
             || hello.challenge == 0
-            || !hello.grants.permits(&command)
+            || !hello.grants.permits(&command, &hello.choices)
         {
             return Err("对方未开放这项功能");
         }
@@ -236,6 +300,7 @@ impl Sender {
                 || s.epoch != hello.epoch
                 || s.origin != self.origin
                 || s.grants != hello.grants
+                || s.choices != hello.choices
                 || s.expires <= Instant::now()
             {
                 return Err("对方授权已变化，请重新选择目标");
@@ -284,9 +349,25 @@ impl Sender {
             (Command::Select {}, Receipt::Ready)
                 | (Command::Draft { .. }, Receipt::Stored)
                 | (Command::Page { .. }, Receipt::Moved)
+                | (Command::Focus { .. }, Receipt::Reserved)
         ) {
             return Err(UNKNOWN);
         }
+        let expires = if hello.choices.is_empty() {
+            if r.window_ms.is_some() {
+                return Err(UNKNOWN);
+            }
+            Instant::now() + Duration::from_secs(90)
+        } else {
+            let ttl = r.window_ms.ok_or(UNKNOWN)?.min(90000);
+            // The sender read the hello before the receiver sampled this TTL.
+            // Never extend the receiver's permission by adding network time.
+            let until = hello.issued + Duration::from_millis(ttl);
+            if r.status == Receipt::Ready && until <= Instant::now() {
+                return Err(OFF);
+            }
+            until
+        };
         Ok(Acknowledgement {
             receipt: r.status,
             selected: Selection {
@@ -294,8 +375,9 @@ impl Sender {
                 epoch: r.epoch,
                 origin: self.origin,
                 peer,
-                expires: stop.expires().min(Instant::now() + Duration::from_secs(90)),
+                expires: stop.expires().min(expires),
                 grants: hello.grants,
+                choices: hello.choices,
             },
         })
     }
@@ -309,11 +391,20 @@ pub struct Receiver {
     retired: std::collections::BTreeSet<u64>,
     last: u64,
     grants: Grants,
+    choices: Vec<WindowChoice>,
+    window_spent: bool,
 }
 impl Receiver {
     /// New explicit receiving window, one sender at a time.
     pub fn new(grants: Grants) -> Result<Self> {
-        if !grants.permits(&Command::Select {}) {
+        Self::build(grants, Vec::new())
+    }
+    /// A one-use grant cannot also receive text or navigation.
+    pub fn windows(choices: Vec<WindowChoice>) -> Result<Self> {
+        Self::build(Grants::default(), choices)
+    }
+    fn build(grants: Grants, choices: Vec<WindowChoice>) -> Result<Self> {
+        if !grants.permits(&Command::Select {}, &choices) {
             return Err("请至少选择一项接收许可");
         }
         Ok(Self {
@@ -322,15 +413,25 @@ impl Receiver {
             retired: Default::default(),
             last: 0,
             grants,
+            choices,
+            window_spent: false,
         })
     }
+    /// A window decision permanently consumes its grant, even on refusal.
+    pub fn spent(&self) -> bool {
+        self.window_spent
+    }
     pub(super) fn hello(&self) -> Result<Hello> {
+        if self.window_spent {
+            return Err(OFF);
+        }
         Ok(Hello {
             issued: Instant::now(),
             version: VERSION,
             epoch: self.epoch,
             challenge: local_ref()?,
             grants: self.grants,
+            choices: self.choices.clone(),
         })
     }
     pub(super) fn accept(
@@ -344,7 +445,7 @@ impl Receiver {
         let selecting = matches!(p.command, Command::Select {});
         let different = self.origin != Some(p.origin);
         let max = match &p.command {
-            Command::Page { .. } => 1500,
+            Command::Page { .. } | Command::Focus { .. } => 1500,
             Command::Draft { .. } => 7000,
             _ => 9000,
         };
@@ -358,7 +459,9 @@ impl Receiver {
             || (!different && p.serial <= self.last)
             || different
                 && (!selecting || self.retired.contains(&p.origin) || self.retired.len() >= 128)
-            || !self.grants.permits(&p.command)
+            || self.window_spent
+            || h.choices != self.choices
+            || !self.grants.permits(&p.command, &self.choices)
         {
             return Err(INVALID);
         }
@@ -373,6 +476,11 @@ impl Receiver {
             .min(Instant::now() + Duration::from_millis(1250));
         if deadline <= Instant::now() {
             return Err(OFF);
+        }
+        // Even if processing or the reply later fails, there is no second
+        // chance to change the window under the same receiving approval.
+        if matches!(p.command, Command::Focus { .. }) {
+            self.window_spent = true;
         }
         let incoming = Incoming {
             stop: stop.clone(),
@@ -403,6 +511,12 @@ impl Receiver {
             origin: p.origin,
             serial: p.serial,
             status,
+            window_ms: (!self.choices.is_empty()).then(|| {
+                stop.expires()
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .min(120000) as u64
+            }),
         })
     }
 }
@@ -442,6 +556,7 @@ impl Incoming {
         }
         let actual = match &self.command {
             Command::Select {} => Receipt::Ready,
+            Command::Focus { .. } => Receipt::Reserved,
             Command::Draft { .. } => Receipt::Stored,
             Command::Page { .. } => Receipt::Moved,
         };

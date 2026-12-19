@@ -4,8 +4,8 @@ use super::{
     identity::{ALPN, Card, NAME, Pair},
     private,
     route::{
-        Acknowledgement, Command, Hello, Incoming, Order, Packet, Receiver, Reply, Selection,
-        Sender,
+        Acknowledgement, Command, Hello, Incoming, Order, Packet, Receipt, Receiver, Reply,
+        Selection, Sender,
     },
 };
 use crate::storage::Result;
@@ -305,7 +305,7 @@ pub fn receive(
     stop: &Switch,
     target: &mut Receiver,
     deliver: impl FnOnce(Incoming),
-) -> Result<()> {
+) -> Result<Receipt> {
     if incoming.invitation || !incoming.generation.same(stop) {
         return Err(INVALID);
     }
@@ -315,14 +315,14 @@ pub fn receive(
     match_identity(&connection, pair)?;
     let mut wire = StreamOwned::new(connection, pipe);
     let hello = target.hello()?;
-    write_msg(&mut wire, &hello, 512)?;
+    write_msg(&mut wire, &hello, 1024)?;
     let packet: Packet = read_msg(&mut wire, MAX_ACTION)?;
     let reply = target.accept(&hello, packet, stop, wire.sock.deadline, deliver)?;
     stop.check()?;
     write_msg(&mut wire, &reply, 512)?;
     wire.conn.send_close_notify();
     let _ = wire.flush();
-    Ok(())
+    Ok(reply.status)
 }
 
 /// Explicit route. Tied to the interface and remote IP entered in the UI.
@@ -394,7 +394,7 @@ pub(super) fn perform(
     match_identity(&connection, pair)?;
     let mut wire = StreamOwned::new(connection, pipe);
     let peer = pair.peer().fingerprint()?;
-    let hello: Hello = read_msg(&mut wire, 512)?;
+    let hello: Hello = read_msg(&mut wire, 1024)?;
     let frame = sender.frame(&peer, &hello, order)?;
     stop.check()?;
     write_msg(&mut wire, &frame, MAX_ACTION).map_err(|_| UNKNOWN)?;

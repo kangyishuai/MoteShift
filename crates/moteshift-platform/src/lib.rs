@@ -14,6 +14,7 @@ mod abi {
             reply: *mut u8,
             capacity: usize,
             emit: extern "C" fn(*const u8, usize),
+            check: extern "C" fn() -> i32,
         ) -> usize;
     }
 
@@ -46,6 +47,44 @@ mod abi {
 
     /// Send an owned, UTF-8 JSON request. The host selects the operation, never a web page.
     pub fn call(input: &str) -> Result<String, &'static str> {
+        dispatch(input, deny)
+    }
+
+    type Decision = Box<dyn FnOnce() -> bool>;
+    thread_local! {static CHECK:std::cell::RefCell<Option<Decision>>=const{std::cell::RefCell::new(None)};}
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            CHECK.with_borrow_mut(|slot| *slot = None);
+        }
+    }
+
+    extern "C" fn deny() -> i32 {
+        0
+    }
+    extern "C" fn decide() -> i32 {
+        std::panic::catch_unwind(|| {
+            CHECK
+                .with_borrow_mut(Option::take)
+                .map_or(0, |check| i32::from(check()))
+        })
+        .unwrap_or(0)
+    }
+
+    /// A one-shot, UI-thread-only check just before the native operation.
+    /// No context pointers cross the ABI. Reentry and late callbacks fail closed.
+    pub fn guarded(
+        input: &str,
+        live: impl FnOnce() -> bool + 'static,
+    ) -> Result<String, &'static str> {
+        if CHECK.with_borrow(Option::is_some) {
+            return Err("前一次操作尚未完成");
+        }
+        CHECK.with_borrow_mut(|slot| *slot = Some(Box::new(live)));
+        let _clear = Clear;
+        dispatch(input, decide)
+    }
+    fn dispatch(input: &str, check: extern "C" fn() -> i32) -> Result<String, &'static str> {
         if OWNER.get() != Some(&std::thread::current().id()) || CALLBACK.get().is_none() {
             return Err("系统操作只能在已注册的主线程调用");
         }
@@ -62,6 +101,7 @@ mod abi {
                 output.as_mut_ptr(),
                 output.len(),
                 receive,
+                check,
             )
         };
         if n == 0 || n > output.len() {
@@ -72,7 +112,7 @@ mod abi {
     }
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub use abi::{call, listen, window_owner};
+pub use abi::{call, guarded, listen, window_owner};
 
 /// Portable test environments cannot invoke native actions.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

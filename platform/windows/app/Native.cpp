@@ -27,6 +27,7 @@ using namespace winrt;
 using namespace winrt::Windows::Data::Json;
 using namespace std::literals;
 namespace fs=std::filesystem;
+using PermitCheck=int32_t(*)();
 using Emitter=void(*)(const uint8_t*,size_t);
 
 namespace {
@@ -59,15 +60,24 @@ void CALLBACK destroyed(HWINEVENTHOOK watcher,DWORD,HWND hwnd,LONG object,LONG c
     }
 }
 unsigned long long serial=0;
+static bool excluded(const wchar_t* path,const std::wstring& app,const JsonArray& blocked){
+    for(auto const& item:blocked){
+        auto name=item.GetString();
+        const auto same=[&](LPCWSTR s){return CompareStringOrdinal(name.c_str(),-1,s,-1,TRUE)==CSTR_EQUAL;};
+        if(same(path)||same(app.c_str())||same(fs::path(path).filename().c_str()))return true;
+    }
+    return false;
+}
+struct Scan{JsonArray items;JsonArray blocked;bool strict=false;bool failed=false;};
 static BOOL CALLBACK enumerate(HWND hwnd,LPARAM opaque) {
+    auto& scan=*reinterpret_cast<Scan*>(opaque);
     try {
         if (!IsWindowVisible(hwnd) || GetWindow(hwnd,GW_OWNER) ||
             (GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_TOOLWINDOW)) return TRUE;
         DWORD pid=0;
         auto thread=GetWindowThreadProcessId(hwnd,&pid);
         if(!thread || !pid || pid==GetCurrentProcessId()) return TRUE;
-        wchar_t title[256]{};
-        if (!GetWindowTextW(hwnd,title,256)) return TRUE;
+        if(scan.strict&&(IsIconic(hwnd)||!IsWindowEnabled(hwnd)||GetLastActivePopup(hwnd)!=hwnd))return TRUE;
         std::wstring app=L"应用";
         HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
         if(process) {
@@ -75,8 +85,13 @@ static BOOL CALLBACK enumerate(HWND hwnd,LPARAM opaque) {
             DWORD length=2048;
             const bool ok=QueryFullProcessImageNameW(process,0,full,&length)!=FALSE;
             CloseHandle(process);
-            if(ok) app=fs::path(full).stem().wstring();
-        }
+            if(ok){
+                app=fs::path(full).stem().wstring();
+                if(scan.strict&&excluded(full,app,scan.blocked))return TRUE;
+            }else if(scan.strict)return TRUE;
+        }else if(scan.strict)return TRUE;
+        wchar_t title[256]{};
+        if((scan.strict&&GetWindowTextLengthW(hwnd)>=256)||!GetWindowTextW(hwnd,title,256))return TRUE;
         std::wstring id=std::to_wstring(++serial);
         windows.emplace(id,WindowRef{hwnd,pid,thread,GetTickCount64()+30000,std::make_shared<std::atomic<bool>>(true)});
         JsonObject row;
@@ -84,9 +99,9 @@ static BOOL CALLBACK enumerate(HWND hwnd,LPARAM opaque) {
         put(row,L"title",title);
         row.SetNamedValue(L"exact",JsonValue::CreateBooleanValue(true));
         row.SetNamedValue(L"hidden",JsonValue::CreateBooleanValue(IsIconic(hwnd)!=FALSE));
-        reinterpret_cast<JsonArray*>(opaque)->Append(row);
+        scan.items.Append(row);
         return windows.size()<150;
-    } catch(...) {return FALSE;}
+    } catch(...) {scan.failed=true;return FALSE;}
 }
 
 JsonObject focus(std::wstring const& key) {
@@ -228,10 +243,16 @@ JsonObject devices() {
 #include "Pointer.hpp"
 #include "WindowLife.hpp"
 #include "Compact.hpp"
+#include "WindowShare.hpp"
 
 namespace {
-JsonObject dispatch(JsonObject const& request,Emitter callback) {
+JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check) {
     auto kind=request.GetNamedString(L"type");
+    if(kind==L"guardTest"){
+        const auto first=check();const auto again=check();
+        JsonObject out;out.SetNamedValue(L"accepted",JsonValue::CreateBooleanValue(first!=0));
+        out.SetNamedValue(L"again",JsonValue::CreateBooleanValue(again!=0));return out;
+    }
     if(kind==L"windowLife")return ms_window_life::check(request);
     if(kind==L"measureHost")return ms_compact::measureHost();
     if(kind==L"compactBuild"||kind==L"compactPaint"||kind==L"compactState"||kind==L"compactEnd")
@@ -261,13 +282,19 @@ JsonObject dispatch(JsonObject const& request,Emitter callback) {
         return current;
     }
     if(kind==L"device")return devices();
-    if(kind==L"windows") {
+    if(kind==L"peerPin"||kind==L"peerFocus")return ms_share::apply(request,check);
+    if(kind==L"windows"||kind==L"peerWindows") {
         clearInventory();
         lifecycle=SetWinEventHook(EVENT_OBJECT_DESTROY,EVENT_OBJECT_DESTROY,nullptr,destroyed,
                                   0,0,WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS);
         if(!lifecycle)return error(L"无法核对窗口生命周期");
-        JsonArray items;
-        EnumWindows(enumerate,reinterpret_cast<LPARAM>(&items));
+        Scan scan;
+        scan.strict=request.HasKey(L"private");
+        if(scan.strict)scan.blocked=request.GetNamedArray(L"private");
+        EnumWindows(enumerate,reinterpret_cast<LPARAM>(&scan));
+        if(scan.failed){clearInventory();return error(L"窗口清单不完整");}
+        const auto& items=scan.items;
+        if(kind==L"peerWindows")for(auto& item:windows)item.second.until=GetTickCount64()+90000;
         JsonObject out;out.SetNamedValue(L"items",items);return out;
     }
     if(kind==L"focus")return focus(std::wstring(request.GetNamedString(L"id")));
@@ -320,7 +347,7 @@ extern "C" int32_t ms_window_owner() noexcept {
     return match?1:0;
 }
 
-extern "C" size_t ms_dispatch(const uint8_t* input,size_t length,uint8_t* output,size_t capacity,Emitter callback) noexcept {
+extern "C" size_t ms_dispatch(const uint8_t* input,size_t length,uint8_t* output,size_t capacity,Emitter callback,PermitCheck check) noexcept {
     try {
         if(!input||!length||length>4194304||!output)return 0;
         static const bool ready=[] {
@@ -329,7 +356,7 @@ extern "C" size_t ms_dispatch(const uint8_t* input,size_t length,uint8_t* output
         }();
         if(!ready) return 0;
         auto text=to_hstring(std::string_view(reinterpret_cast<const char*>(input),length));
-        auto reply=to_string(dispatch(JsonObject::Parse(text),callback).Stringify());
+        auto reply=to_string(dispatch(JsonObject::Parse(text),callback,check).Stringify());
         if(reply.size()>capacity)return 0;
         std::memcpy(output,reply.data(),reply.size());
         return reply.size();

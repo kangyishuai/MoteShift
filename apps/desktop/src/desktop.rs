@@ -56,13 +56,28 @@ const SCRIPT: &str = concat!(
     include_str!("../ui/app.js")
 );
 
+#[derive(Clone)]
+struct Interrupts {
+    barrier: crate::actions::Signal,
+    audio_guard: crate::cable::Feed,
+    service_gate: crate::media::Gate,
+    peer_stop: crate::peer::Interlock,
+}
+
 enum Message {
     Menu(String),
     Supervisor(bool),
     FinishClose(u64),
     Compact(u64, u64, u64),
     Key(crate::keys::KeyEvent),
-    Browser(u64, String, Arc<std::sync::atomic::AtomicUsize>, u64, u64),
+    Browser(
+        u64,
+        String,
+        Arc<std::sync::atomic::AtomicUsize>,
+        u64,
+        u64,
+        u64,
+    ),
     Native(String),
     Media(Reply),
     Inbox(crate::inbox::Completion),
@@ -100,10 +115,14 @@ fn open_view(
     proxy: Arc<EventLoopProxy<Message>>,
     generation: u64,
     testing: bool,
-    barrier: crate::actions::Signal,
-    audio_guard: crate::cable::Feed,
-    service_gate: crate::media::Gate,
+    interrupts: Interrupts,
 ) -> Result<View> {
+    let Interrupts {
+        barrier,
+        audio_guard,
+        service_gate,
+        peer_stop,
+    } = interrupts;
     let mut builder = WindowBuilder::new()
         .with_title("轻遥  ·  MoteShift")
         .with_inner_size(LogicalSize::new(1110., 760.))
@@ -241,6 +260,7 @@ fn open_view(
                 && let Ok(r) = serde_json::from_str::<Value>(request.body())
             {
                 service_gate.incoming(&r);
+                peer_stop.incoming(&r);
             }
             let service_epoch = service_gate.epoch();
             let entered = barrier.current();
@@ -278,6 +298,7 @@ fn open_view(
                         pending.clone(),
                         entered,
                         service_epoch,
+                        peer_stop.epoch(),
                     ))
                     .is_err()
                 {
@@ -300,13 +321,15 @@ fn open_view(
     })
 }
 
-fn tray(
-    proxy: Arc<EventLoopProxy<Message>>,
-    barrier: crate::actions::Signal,
-    audio_guard: crate::cable::Feed,
-    service_gate: crate::media::Gate,
-) -> Result<TrayIcon> {
+fn tray(proxy: Arc<EventLoopProxy<Message>>, interrupts: Interrupts) -> Result<TrayIcon> {
+    let Interrupts {
+        barrier,
+        audio_guard,
+        service_gate,
+        peer_stop,
+    } = interrupts;
     install_menu(move |id| {
+        peer_stop.revoke();
         barrier.cancel();
         audio_guard.revoke();
         if matches!(id.as_str(), "emergency" | "lock" | "quit") {
@@ -368,6 +391,17 @@ fn tell(view: &Option<View>, event: Value) {
 }
 
 fn verify_bridge() -> Result<()> {
+    let probe = json!({"type":"guardTest"});
+    for granted in [true, false] {
+        let raw = moteshift_platform::guarded(&probe.to_string(), move || granted)?;
+        let value: Value = serde_json::from_str(&raw).map_err(|_| "原生许可回执无效")?;
+        if value["accepted"] != granted || value["again"] != false {
+            return Err("原生一次许可未隔离");
+        }
+    }
+    if crate::session::native(probe)?["accepted"] != false {
+        return Err("原生操作缺少许可");
+    }
     let reply = crate::session::native(json!({"type":"ping"}))?;
     if reply["ok"] != true {
         return Err("原生通信自测失败");
@@ -468,6 +502,14 @@ pub fn launch() -> Result<()> {
     let barrier = actions.control.clone();
     let mut media = Media::default();
     let service_gate = media.gate.clone();
+    let mut peer = crate::peer::Peer::default();
+    let interrupts = Interrupts {
+        barrier: barrier.clone(),
+        audio_guard: audio_guard.clone(),
+        service_gate: service_gate.clone(),
+        peer_stop: peer.cancel.clone(),
+    };
+    let power_route = peer.cancel.clone();
     let stop_services = service_gate.clone();
     let stop_actions = barrier.clone();
     moteshift_platform::listen(move |event| {
@@ -475,6 +517,7 @@ pub fn launch() -> Result<()> {
             && event.contains("powerPause")
             && serde_json::from_str::<Value>(&event).is_ok_and(|r| r["type"] == "powerPause")
         {
+            power_route.revoke();
             stop_services.revoke();
             stop_actions.cancel();
             guard_input.revoke();
@@ -510,9 +553,11 @@ pub fn launch() -> Result<()> {
         let keys_proxy = proxy.clone();
         let hot_stop = barrier.clone();
         let stop_feed = audio_guard.clone();
+        let hot_route = peer.cancel.clone();
         let service_stop = service_gate.clone();
         keys.listen(move |e| {
             if e.is_emergency() {
+                hot_route.revoke();
                 service_stop.revoke();
             }
             hot_stop.cancel();
@@ -520,7 +565,6 @@ pub fn launch() -> Result<()> {
             let _ = keys_proxy.send_event(Message::Key(e));
         });
     }
-    let mut peer = crate::peer::Peer::default();
     let mut inbox = crate::inbox::Inbox::default();
     let deadline = trial.as_ref().map_or_else(
         || Instant::now() + Duration::from_secs(40),
@@ -597,7 +641,7 @@ pub fn launch() -> Result<()> {
                 v.window.set_focus();
             } else {
                 *generation += 1;
-                *view = open_view(target, proxy.clone(), *generation, testing,barrier.clone(),audio_guard.clone(),service_gate.clone()).ok();
+                *view = open_view(target, proxy.clone(), *generation, testing,interrupts.clone()).ok();
             }
         };
         if let Some(t)=trial.as_mut(){
@@ -712,7 +756,7 @@ pub fn launch() -> Result<()> {
             Event::NewEvents(StartCause::Init) => {
                 if !testing {
                     session.monitored=crate::session::native(json!({"type":"watchPower","on":true})).is_ok_and(|v|v["ok"]==true);
-                    menu = tray(proxy.clone(),barrier.clone(),audio_guard.clone(),service_gate.clone()).ok();
+                    menu = tray(proxy.clone(),interrupts.clone()).ok();
                     if !session.monitored&&let Some(icon)=&menu{
                         let _=icon.set_tooltip(Some("轻遥 · 会话保护未就绪，请手动锁定"));
                     }
@@ -731,11 +775,12 @@ pub fn launch() -> Result<()> {
                 }
                 if worker{
                     let sender=proxy.clone();
+                    let stop_peer=peer.cancel.clone();
                     let stop=service_gate.clone();
                     let revoke=audio_guard.clone();
                     let cancel=barrier.clone();
                     if resident::ready(move|accepted|{
-                        if !accepted{stop.revoke();revoke.revoke();cancel.cancel();}
+                        if !accepted{stop_peer.revoke();stop.revoke();revoke.revoke();cancel.cancel();}
                         let _=sender.send_event(Message::Supervisor(accepted));
                     }).is_err(){*flow=ControlFlow::ExitWithCode(1);}
                     return;
@@ -918,7 +963,7 @@ pub fn launch() -> Result<()> {
                     if existing {tell(&view,json!({"type":"page","page":opening}));}
                 }
             }
-            Event::UserEvent(Message::Browser(epoch, msg, pending,entered,service_epoch))
+            Event::UserEvent(Message::Browser(epoch, msg, pending,entered,service_epoch,peer_epoch))
                 if view.as_ref().is_some_and(|v| v.generation == epoch) =>
             {
                 if pending.fetch_sub(1,std::sync::atomic::Ordering::AcqRel)==1&&closing==Some(epoch){
@@ -955,7 +1000,7 @@ pub fn launch() -> Result<()> {
                                     json!({"seq":0,"type":"lock"})
                                 };
                                 pending.fetch_add(1,std::sync::atomic::Ordering::AcqRel);
-                                if proxy.send_event(Message::Browser(epoch,last.to_string(),pending.clone(),barrier.current(),service_gate.epoch())).is_err(){*flow=ControlFlow::ExitWithCode(1);}
+                                if proxy.send_event(Message::Browser(epoch,last.to_string(),pending.clone(),barrier.current(),service_gate.epoch(),peer.cancel.epoch())).is_err(){*flow=ControlFlow::ExitWithCode(1);}
                             }
                             return;
                         }
@@ -969,6 +1014,7 @@ pub fn launch() -> Result<()> {
                 let before = peer.deadline().is_some();
                 let forward = proxy.clone();
                 let cmd=request["type"].as_str().unwrap_or("");
+                peer.entered=peer_epoch;
                 let cancelled=entered!=barrier.current();
                 if cmd=="snapshot"&&!testing&&!session.monitored{
                     session.monitored=crate::session::native(json!({"type":"watchPower","on":true})).is_ok_and(|r|r["ok"]==true);

@@ -71,6 +71,8 @@ async function checkLocalView(){
     await denied('cable_list',{confirmed:true,revision:state.revision});
     await denied('pointer_list',{confirmed:true});
     await denied('player_command',{action:'list',confirmed:true});
+    await denied('peer_windows',{confirmed:true,revision:state.revision});
+    await denied('peer_focus',{confirmed:true,revision:state.revision});
     await denied('peer_prepare',{revision:state.revision});
     await denied('inputs');
     await denied('standby_open',{seconds:900,confirmed:true,revision:state.revision});
