@@ -73,6 +73,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/peer.js"),
     "\n",
+    include_str!("../ui/task-window.js"),
+    "\n",
     include_str!("../ui/tasks.js"),
     "\n",
     include_str!("../ui/diagnostics.js"),
@@ -369,6 +371,7 @@ fn open_view(
                                 | "peer_stop"
                                 | "task_abort"
                                 | "task_command_drop"
+                                | "task_window_drop"
                                 | "task_watch_cancel"
                                 | "task_watch_stop"
                                 | "task_watch_end"
@@ -1323,6 +1326,11 @@ pub fn launch() -> Result<()> {
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
                     return;
                 }
+                if cmd=="task_window_drop"{
+                    inbox.drop_window(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
                 if cmd=="task_command_drop"{
                     inbox.drop_command(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
@@ -1347,6 +1355,18 @@ pub fn launch() -> Result<()> {
                         Err(reason)=>json!({"seq":seq,"error":reason}),
                     };
                     tell(&view,reply);
+                    return;
+                }
+                if inbox.choosing_window()&&!matches!(cmd,"task_window_review"|"task_window_focus"|"task_window_begin"|"task_window_list"|"task_list"|"voice_state"|"snapshot"|"key_profile"|"shortcut_state"){
+                    inbox.forget_windows();
+                }
+                if matches!(cmd,"task_window_begin"|"task_window_list"|"task_window_review"|"task_window_focus"){
+                    let result=if cancelled||closing==Some(epoch)||service_epoch!=service_gate.epoch()||before||
+                        keys.deadline().is_some()||!media.command_ready()||cable.deadline().is_some()||
+                        pointer.deadline().is_some()||players.deadline().is_some()||actions.deadline().is_some(){
+                        Err("请先结束验键、听写、双机或控制操作")
+                    }else{inbox.window_request(session,&request)};
+                    tell(&view,match result{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
                     return;
                 }
                 if matches!(cmd,"inventory_follow"|"inventory_refresh"){

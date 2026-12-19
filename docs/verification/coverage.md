@@ -75,11 +75,11 @@
 | 需求 | 标记 | 当前入口或限制 | 仍要核对 | 场景 |
 |---|---|---|---|---|
 | E01 | 接入 | [本机提示词和变量填入草稿](../../crates/moteshift/src/text.rs) | 真实助手不会因插入而启动 | T20 |
-| E02 | 有限 | [辨认并请求打开支持的助手](../../apps/desktop/ui/tasks.js) | 核对未安装、重名及多个实例 | T19 |
+| E02 | 有限 | [打开应用或核对已开窗口](../../apps/desktop/ui/task-window.js) | 核对未安装、重名、多个实例与真实置顶结果 | T19 |
 | E03 | 有限 | [OpenCode 临时勾选、核对 Codex 最近一轮](../decisions/0007-assistants.md) | 问题可能变化。答复、审批和中断仍回原助手处理 | T21 T22 T23 T24 |
 | E04 | 有限 | [核对本机会话与工作目录后受限入队](../../crates/moteshift/src/codex.rs) | 实际代理、会话和费用待单独验证 | T20 T21 T24 |
-| E05 | 有限 | [手动登记、提示和应用级定位](../engineering/activity.md) | 不把应用打开等同于定位到 Claude 会话 | T20 |
-| E06 | 有限 | [手动登记和兼容钩子提示](../engineering/activity.md) | 未直接控制 DeepSeek Harness 或执行 ACP 操作 | T20 T24 |
+| E05 | 有限 | [手动登记、提示和窗口定位](../engineering/activity.md) | 未验证实际 Claude 会话或终端标签 | T20 |
+| E06 | 有限 | [手动登记、已开窗口和兼容钩子提示](../engineering/activity.md) | 未直接控制 DeepSeek Harness 或执行 ACP 操作 | T20 T24 |
 | E07 | 有限 | [五类助手限时提示与单条 Codex 状态查询](../../apps/desktop/src/inbox.rs) | 部分宿主需适配器，未验证真实事件覆盖率 | T19 T25 |
 | E08 | 有限 | [OpenCode V2 按会话核对并切换模型或档位](../engineering/opencode.md) | 实际步骤模型仍未知，其他宿主需手动配置 | T14 T19 T24 |
 
@@ -128,4 +128,4 @@
 | I07 | 接入 | [分项核对代码词、数字和否定等变化](../../apps/desktop/ui/review.js) | 不保证识别纠错覆盖所有术语 | T17 |
 | I08 | 接入 | [按段改写、重说、撤销和补齐](../../apps/desktop/src/media/segments.rs) | 复核交错完成、原尝试迟到、隐私清除 | T10 T18 |
 | I09 | 有限 | [分列连接、服务自报及本机刷新间隔](../../apps/desktop/src/media/diagnostics.rs) | 不推断纯网络耗时和外部应用显示 | T35 T37 |
-| I10 | 有限 | [登记待办、定位、按等待时间排序](../../apps/desktop/ui/tasks.js) | 仅打开应用与精确深链分列，百次实机验证待做 | T25 |
+| I10 | 有限 | [登记待办、定位、按等待时间排序](../../apps/desktop/ui/tasks.js) | 应用、所选窗口与深链分开，百次实机验证待做 | T25 |

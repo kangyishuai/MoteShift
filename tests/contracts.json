@@ -1283,6 +1283,43 @@
         "accepted": 1,
         "refused": 1
       }
+    },
+    {
+      "id": "task-window-selected",
+      "rule": "panel",
+      "scenario": "T19",
+      "context": "一次窗口选择只请求原窗口，不能改选或再次请求",
+      "setup": "one_window",
+      "events": [
+        "select_a",
+        "commit",
+        "select_b",
+        "commit"
+      ],
+      "expect": {
+        "selected": 1,
+        "wrong_window": 0,
+        "requested": 1
+      }
+    },
+    {
+      "id": "task-window-dropped",
+      "rule": "panel",
+      "scenario": "T25",
+      "context": "选好本机助手窗口后撤权，旧请求被拒绝，重新聚焦后仍不可用",
+      "setup": "one_window",
+      "events": [
+        "select_a",
+        "revoke",
+        "commit",
+        "refocus",
+        "commit"
+      ],
+      "expect": {
+        "selected": 1,
+        "wrong_window": 0,
+        "requested": 0
+      }
     }
   ]
 }
