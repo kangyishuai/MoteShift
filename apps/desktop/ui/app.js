@@ -98,6 +98,7 @@ function dismiss(){if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
     patchConfirmation=false;
+    if(linkConfirmation){const grant=linkConfirmation;linkConfirmation=null;api('cable_dismiss',{grant}).catch(()=>{});}
     routineEdit=null;
     if(routinePreview){routinePreview=null;api('routine_stop').catch(()=>{});}
     if(taskPreview)abortTask();
@@ -590,7 +591,7 @@ window.addEventListener('blur',()=>{
     deckPress=null;pointPress=null;
     if(page==='pointer'&&dom.dialog.open)dismiss();
     if(page==='players'&&dom.dialog.open)dismiss();
-    if(patchConfirmation||routinePreview||peerReview||peerConfirm||peerActive()&&dom.dialog.open){peerConfirm='';dismiss();}
+    if(linkConfirmation||patchConfirmation||routinePreview||peerReview||peerConfirm||peerActive()&&dom.dialog.open){peerConfirm='';dismiss();}
     cancelGestures();
     if(dom.dialog.open&&($('#practice')||taskPreview))dismiss();
     if(page==='agents'&&board?.items.some(t=>t.scope))abortTask();

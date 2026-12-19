@@ -87,6 +87,7 @@ pub struct Output {
     stream: Stream,
     device: Device,
     id: DeviceId,
+    checked: std::cell::Cell<Option<std::time::Instant>>,
     label: String,
 }
 impl Output {
@@ -114,15 +115,31 @@ impl Output {
             stream,
             device,
             id: live.id,
+            checked: std::cell::Cell::new(None),
             label: live.label,
         })
     }
     pub fn present(&self) -> bool {
-        self.device.id().is_ok_and(|v| v == self.id)
-            && cpal::default_host()
-                .device_by_id(&self.id)
-                .and_then(|d| describe(&d))
-                .is_some_and(|choice| choice.id == self.id && choice.label == self.label)
+        if !self.device.id().is_ok_and(|v| v == self.id) {
+            return false;
+        }
+        // Keep the live stream/error callbacks and short foreground lease,
+        // but do not enumerate the full endpoint inventory on every pulse.
+        if self
+            .checked
+            .get()
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1))
+        {
+            return true;
+        }
+        let ok = cpal::default_host()
+            .device_by_id(&self.id)
+            .and_then(|d| describe(&d))
+            .is_some_and(|choice| choice.id == self.id && choice.label == self.label);
+        if ok {
+            self.checked.set(Some(std::time::Instant::now()));
+        }
+        ok
     }
 }
 impl Drop for Output {
@@ -169,12 +186,19 @@ impl Renderer {
         }
     }
     fn sample(&mut self) -> f32 {
-        if !self.pipe.alive() {
+        if !self.pipe.permitted() {
             self.current = None;
             return 0.0;
         }
         if self.current.is_none() {
-            self.current = self.pipe.0.queue.pop();
+            self.current = self.pipe.0.queue.pop().and_then(|(born, frame)| {
+                if born.elapsed() >= std::time::Duration::from_millis(160) {
+                    self.pipe.cancel();
+                    None
+                } else {
+                    Some(frame)
+                }
+            });
             if self.current.is_none() {
                 return 0.0;
             }

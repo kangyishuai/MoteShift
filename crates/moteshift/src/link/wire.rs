@@ -1,3 +1,4 @@
+pub mod sound;
 use super::{
     INVALID, IO, OFF, UNKNOWN,
     identity::{ALPN, Card, NAME, Pair},
