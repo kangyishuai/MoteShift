@@ -10,6 +10,7 @@ async function checkLocalView(){
     for(const key of Object.keys(pages)){
         page=key;render();
         check($('h1')?.textContent===pages[key],'render-'+key);
+        check($$('button[data-action]').every(b=>typeof actions[b.dataset.action]==='function'),'button-'+key);
     }
     check((await api('shortcut_state')).value==='off','idle-hotkey');
     await denied('shortcut_save',{value:'M',confirmed:true});
@@ -31,7 +32,7 @@ async function checkLocalView(){
     await setDraft('打开设置',true);
     check(page==='voice'&&$('#editor').value==='打开设置','manual');
     await denied('draft',{text:'stale',edit:before,before:''});
-    const cmd=await api('command_preview',{text:state.draft,edit:state.edit});
+    const cmd=await api('command_preview',{span:editorSpan()});
     check(cmd.page==='settings'&&page==='voice','preview');
     const group=await api('voice_group',{enabled:true,confirmed:true});
     check(!!group.group,'open-group');
@@ -61,6 +62,8 @@ async function checkLocalView(){
     const locked=await api('lock');
     check(locked.locked&&!locked.draft,'lock');
     await denied('copy',{text:'blocked'});
+    for(const edge of ['up','left','finish'])await api('unlock_step',{edge});
+    check((await api('snapshot')).locked,'short-unlock');
     check((await api('unlock')).draft==='打开设置','unlocked');
     const masked=await api('private',{enabled:true});
     check(masked.private&&!masked.draft,'private');

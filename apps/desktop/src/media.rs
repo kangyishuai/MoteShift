@@ -1,6 +1,6 @@
 //! Local speech workspace. Audio never crosses into the WebView.
 mod segments;
-use crate::session::Session;
+use crate::{selection::Scope, session::Session};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use moteshift::{
     config::{Boundary, Service},
@@ -55,7 +55,13 @@ struct PriorSample {
     hints: Vec<String>,
     reason: Option<&'static str>,
 }
+struct Review {
+    token: String,
+    span: Scope,
+    expires: Instant,
+}
 struct Segment {
+    span: Option<Scope>,
     prior: Option<PriorSample>,
     group: Option<String>,
     undo: bool,
@@ -80,6 +86,7 @@ struct Segment {
 #[derive(Default)]
 pub struct Media {
     book: Book,
+    preview: Option<Review>,
     group: Option<String>,
     slots: Vec<Segment>,
     capture: Option<String>,
@@ -129,7 +136,7 @@ impl Media {
             let output=self.book.preview(s.ticket);
             let risk=output.map(|out|text::risks(&s.original,out)).unwrap_or_default();
             json!({"job":s.job,"order":i+1,"text":output,"original":s.original,"service":s.service.name,
-                "group":s.group,"retaking":s.retaking,"undo":s.undo,"kind":s.service.kind,"time":s.timing.snapshot(),
+                "span":s.span.as_ref().map(Scope::summary),"group":s.group,"retaking":s.retaking,"undo":s.undo,"kind":s.service.kind,"time":s.timing.snapshot(),
                 "risk":risk,"error":s.failure,"adopted":s.adopted,"capturing":self.capture.as_ref()==Some(&s.job),
                 "retry":s.failure.is_some() && s.sample.is_some() && s.started.elapsed()<KEEP})
         }).collect();
@@ -159,10 +166,18 @@ impl Media {
                     None
                 }
             })
+            .chain(self.preview.as_ref().map(|v| v.expires))
             .chain(self.battery.map(|(_, t)| t + Duration::from_secs(120)))
             .min()
     }
     pub fn expire(&mut self, session: &Session) {
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|v| v.expires <= Instant::now())
+        {
+            self.preview = None;
+        }
         if self
             .battery
             .is_some_and(|(_, t)| t.elapsed() >= Duration::from_secs(120))
@@ -199,6 +214,7 @@ impl Media {
     }
     pub fn needs_foreground(&self) -> bool {
         self.capture.is_some()
+            || self.preview.is_some()
             || !self.workers.is_empty()
             || self.slots.iter().any(|s| s.sample.is_some())
     }
@@ -232,6 +248,7 @@ impl Media {
         }
     }
     pub fn stop(&mut self, session: &Session, clear: bool) {
+        self.preview = None;
         self.close_group();
         if let Some(job) = self.capture.take() {
             self.cancel_take(&job);
@@ -292,6 +309,7 @@ impl Media {
         let ticket = self.book.begin(dest, mode).ok_or("请先处理已有草稿")?;
         self.slots.push(Segment {
             prior: None,
+            span: None,
             group: self.group.clone(),
             undo: false,
             retaking: false,
@@ -504,6 +522,38 @@ impl Media {
         Ok(true)
     }
 
+    fn consume_rewrite(
+        &mut self,
+        session: &Session,
+        r: &Value,
+    ) -> Result<(Service, Scope, String, String)> {
+        if r["confirmed"] != true
+            || session.private_context()
+            || r["revision"] != session.revision
+            || session.store.settings()?.0 != session.revision
+        {
+            return Err("请重新核对文字和处理位置");
+        }
+        let preview = self.preview.take().ok_or("请先预览要发送的文字")?;
+        if preview.expires <= Instant::now()
+            || preview.token != r["token"]
+            || Scope::read(session, &r["span"])? != preview.span
+        {
+            return Err("确认已失效，请重新核对选区");
+        }
+        let service = selected(session, "llm")?;
+        let prompt = text::instruction(
+            &session.preferences.workflow,
+            &session.preferences.custom_prompt,
+        )
+        .ok_or("请先选择需要整理的工作流")?;
+        let original = preview.span.fragment(session)?.to_string();
+        if original.trim().is_empty() || original.len() > 16384 {
+            return Err("请选择有效的短文本");
+        }
+        Ok((service, preview.span, original, prompt))
+    }
+
     pub fn handle(
         &mut self,
         session: &mut Session,
@@ -514,7 +564,26 @@ impl Media {
         self.expire(session);
         if matches!(
             cmd,
-            "draft" | "voice_adopt" | "undo_draft" | "rewrite" | "voice_leave"
+            "draft"
+                | "voice_leave"
+                | "undo_draft"
+                | "voice_adopt"
+                | "correct_apply"
+                | "voice_group_adopt"
+                | "voice_start"
+                | "voice_retake"
+        ) {
+            self.preview = None;
+        }
+        if cmd == "rewrite_drop" {
+            if self.preview.as_ref().is_some_and(|p| r["token"] == p.token) {
+                self.preview = None;
+            }
+            return Ok(Some(Value::Null));
+        }
+        if matches!(
+            cmd,
+            "draft" | "voice_adopt" | "undo_draft" | "correct_apply" | "rewrite" | "voice_leave"
         ) {
             self.close_group();
         }
@@ -535,6 +604,7 @@ impl Media {
         if !matches!(
             cmd,
             "voice_state"
+                | "rewrite_preview"
                 | "voice_group"
                 | "voice_group_adopt"
                 | "voice_split"
@@ -586,9 +656,6 @@ impl Media {
         }
         if cmd == "inputs" {
             return session.call(json!({"type":"inputs"})).map(Some);
-        }
-        if matches!(cmd, "rewrite" | "speak") && r["text"].as_str() != Some(&session.scratch) {
-            return Err("草稿已变化，请重新核对正文");
         }
         match cmd {
             "voice_group" => {
@@ -694,7 +761,11 @@ impl Media {
                     return Err("请先结束这一批，按序合并或拆分");
                 }
                 if !s.original.is_empty()
-                    && (s.original != session.scratch || s.edit != session.edit)
+                    && (s.span.is_none()
+                        || s.edit != session.edit
+                        || s.revision != session.revision
+                        || r["confirmed"] != true
+                        || r["expected"] != json!(self.book.preview(s.ticket)))
                 {
                     return Err("改写前的草稿已变化。请保留现稿并重新整理。");
                 }
@@ -705,7 +776,9 @@ impl Media {
                 if r["before"].as_str() != Some(session.scratch.as_str()) {
                     return Err("草稿已经变化，请重新核对");
                 }
-                let draft = if s.original.is_empty() && !session.scratch.is_empty() {
+                let draft = if let Some(span) = s.span.as_ref() {
+                    span.replace(session, &s.original, text)?
+                } else if s.original.is_empty() && !session.scratch.is_empty() {
                     format!("{}\n{text}", session.scratch)
                 } else {
                     text.to_string()
@@ -752,18 +825,30 @@ impl Media {
                     return Err(e);
                 }
             }
-            "rewrite" => {
+            "rewrite_preview" => {
+                self.preview = None;
                 let service = selected(session, "llm")?;
+                let span = Scope::read(session, &r["span"])?;
                 let prompt = text::instruction(
                     &session.preferences.workflow,
                     &session.preferences.custom_prompt,
                 )
                 .ok_or("请先选择需要整理的工作流")?;
-                let original = session.scratch.clone();
-                if original.trim().is_empty() || original.len() > 16384 {
-                    return Err("请选择有效的短文本");
-                }
+                let original = span.fragment(session)?;
+                let token = format!("{:016x}{:016x}", local_ref()?, local_ref()?);
+                let reply = json!({"token":token,"span":span.summary(),"original":original,"prompt":prompt,"service":service});
+                self.preview = Some(Review {
+                    token,
+                    span,
+                    expires: Instant::now() + Duration::from_secs(60),
+                });
+                return Ok(Some(reply));
+            }
+            "rewrite" => {
+                let (service, span, original, prompt) = self.consume_rewrite(session, r)?;
                 let id = self.append(session, service, Vec::new(), original.clone())?;
+                let index = self.index(&id)?;
+                self.slots[index].span = Some(span);
                 if let Err(e) =
                     self.spawn(session, &id, Source::Rewrite { original, prompt }, callback)
                 {
@@ -772,7 +857,8 @@ impl Media {
                 }
             }
             "speak" => {
-                session.call(json!({"type":"speak","text":session.scratch}))?;
+                let span = Scope::local(session, &r["span"])?;
+                session.call(json!({"type":"speak","text":span.fragment(session)?}))?;
             }
             "speech_stop" => {
                 session.call(json!({"type":"speech_stop"}))?;
@@ -1146,5 +1232,124 @@ mod sequence_tests {
             );
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod rewrite_tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+    #[test]
+    fn history_limits_persistence_to_the_selected_fragment() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("history-scope-{}", local_ref()?));
+        let mut session = Session::new(moteshift::storage::Store::open(&path)?, true)?;
+        let mut prefs = session.preferences.clone();
+        prefs.history_minutes = 5;
+        session.store.save(session.revision, &prefs)?;
+        session.snapshot()?;
+        session.replace_draft("hiddenA chosen hiddenB".into(), false)?;
+        let span = json!({"start":8,"end":14,"selected":true,"revision":session.revision,"edit":session.edit.to_string(),"text":"chosen"});
+        session.handle(&json!({"type":"remember","span":span}))?;
+        let list = session.handle(&json!({"type":"history"}))?;
+        let item = session.handle(&json!({"type":"restore_history","id":list[0][0]}))?;
+        assert_eq!(item["text"], "chosen");
+        drop(session);
+        std::fs::remove_dir_all(path).map_err(|_| "cleanup")
+    }
+    #[test]
+    fn selected_rewrite_transmits_only_the_span_and_applies_only_once()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(format!("rewrite-boundary-{}", local_ref()?));
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let mut s = Session::new(moteshift::storage::Store::open(&path)?, true)?;
+        let mut prefs = s.preferences.clone();
+        let mut svc = prefs.services[0].clone();
+        svc.id = "test-llm".into();
+        svc.kind = "llm".into();
+        svc.model = "synthetic".into();
+        svc.url = format!("http://{}/complete", listener.local_addr()?);
+        prefs.selected.insert("llm".into(), svc.id.clone());
+        prefs.services.push(svc);
+        prefs.workflow = "W03".into();
+        s.store.save(s.revision, &prefs)?;
+        s.snapshot()?;
+        let prefix = "private-before🧰 ";
+        let original = "不要改 Git";
+        let suffix = " private-after";
+        s.replace_draft(format!("{prefix}{original}{suffix}"), false)?;
+        let mut m = Media::default();
+        let low = prefix.encode_utf16().count();
+        let span = json!({"start":low,"end":low+original.encode_utf16().count(),"edit":s.edit.to_string(),
+            "selected":true,"revision":s.revision,"text":original});
+        let preview = m
+            .handle(
+                &mut s,
+                &json!({"type":"rewrite_preview","span":span}),
+                |_| {},
+            )?
+            .ok_or("missing preview")?;
+        assert_eq!(preview["original"], original);
+        let request =
+            json!({"token":preview["token"],"confirmed":true,"revision":s.revision,"span":span});
+        let (service, range, slice, prompt) = m.consume_rewrite(&s, &request)?;
+        assert!(m.consume_rewrite(&s, &request).is_err());
+        let server = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut total = Vec::new();
+            let mut packet = [0u8; 1024];
+            while total.len() < 65536 {
+                let n = stream.read(&mut packet)?;
+                if n == 0 {
+                    break;
+                }
+                total.extend_from_slice(&packet[..n]);
+                if let Some(at) = total.windows(4).position(|b| b == b"\r\n\r\n") {
+                    let body = &total[at + 4..];
+                    if serde_json::from_slice::<Value>(body).is_ok() {
+                        break;
+                    }
+                }
+            }
+            let answer = r#"{"choices":[{"message":{"content":"请保留 Git"}}]}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            )?;
+            Ok(total)
+        });
+        let cancel = Cancel::default();
+        let response = Transfer {
+            service: &service,
+            allowed: Boundary::Local,
+            key: None,
+            cancel: &cancel,
+        }
+        .rewrite_timed(&slice, &prompt)?;
+        let bytes = server.join().map_err(|_| "server")??;
+        let actual = String::from_utf8(bytes)?;
+        assert!(actual.contains(original));
+        assert!(!actual.contains("private-before") && !actual.contains("private-after"));
+        let job = m.append(&s, service, vec![], slice)?;
+        m.slots[0].span = Some(range);
+        m.complete(
+            &s,
+            Reply {
+                job: job.clone(),
+                attempt: 1,
+                answer: Ok(response),
+            },
+        );
+        let apply = json!({"type":"voice_adopt","job":job,"confirmed":true,"expected":"请保留 Git","before":s.scratch});
+        m.handle(&mut s, &apply, |_| {})?;
+        assert_eq!(s.scratch, format!("{prefix}请保留 Git{suffix}"));
+        assert!(m.handle(&mut s, &apply, |_| {}).is_err());
+        drop(s);
+        std::fs::remove_dir_all(path)?;
+        Ok(())
     }
 }

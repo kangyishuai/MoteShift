@@ -30,7 +30,44 @@ fn value<'a>(request: &'a Value, key: &str, limit: usize) -> Result<&'a str> {
         .ok_or("输入格式不正确")
 }
 
+#[derive(Default)]
+enum Unlock {
+    #[default]
+    Idle,
+    Holding(std::time::Instant),
+    Released(std::time::Instant),
+    Left(std::time::Instant),
+}
+impl Unlock {
+    fn edge(&mut self, event: &str, now: std::time::Instant) -> &'static str {
+        let stage = std::mem::take(self);
+        match (stage, event) {
+            (Self::Idle, "down") => {
+                *self = Self::Holding(now);
+                "holding"
+            }
+            (Self::Holding(at), "up")
+                if (1200..=6000).contains(&now.saturating_duration_since(at).as_millis()) =>
+            {
+                *self = Self::Released(now);
+                "released"
+            }
+            (Self::Released(at), "left")
+                if now.saturating_duration_since(at).as_millis() < 3500 =>
+            {
+                *self = Self::Left(at);
+                "confirming"
+            }
+            (Self::Left(at), "finish") if now.saturating_duration_since(at).as_millis() < 3500 => {
+                "open"
+            }
+            _ => "idle",
+        }
+    }
+}
+
 pub struct Session {
+    release: Unlock,
     pub store: Store,
     pub locked: bool,
     pub sensitive: bool,
@@ -48,6 +85,7 @@ impl Session {
     pub fn new(store: Store, testing: bool) -> Result<Self> {
         let (revision, preferences) = store.settings()?;
         Ok(Self {
+            release: Unlock::default(),
             store,
             locked: false,
             sensitive: false,
@@ -79,7 +117,16 @@ impl Session {
         self.edit = self.edit.saturating_add(1);
     }
 
+    pub fn cancel_unlock(&mut self) {
+        self.release = Unlock::Idle;
+    }
+    pub fn tray_unlock(&mut self) -> Result<Value> {
+        self.locked = false;
+        self.cancel_unlock();
+        self.snapshot()
+    }
     pub fn end_view(&mut self) {
+        self.cancel_unlock();
         self.view = self.view.saturating_add(1);
         self.import = None;
         if self.no_retention() {
@@ -154,7 +201,12 @@ impl Session {
 
     pub fn handle(&mut self, r: &Value) -> Result<Value> {
         let cmd = value(r, "type", 60)?;
-        if self.locked && !matches!(cmd, "snapshot" | "unlock" | "emergency" | "device") {
+        if self.locked
+            && !matches!(
+                cmd,
+                "snapshot" | "unlock" | "unlock_step" | "emergency" | "device"
+            )
+        {
             return Err("已锁定，请先在本机解锁");
         }
         match cmd {
@@ -174,7 +226,8 @@ impl Session {
                 if self.no_retention() {
                     return Err("隐私模式中不复制");
                 }
-                self.call(json!({"type":"copy","text":value(r,"text",65536)?}))
+                let range = crate::selection::Scope::local(self, &r["span"])?;
+                self.call(json!({"type":"copy","text":range.fragment(self)?}))
             }
             "private_clear" => {
                 if !self.no_retention() {
@@ -203,12 +256,26 @@ impl Session {
                 self.replace_draft(previous, false)?;
                 self.snapshot()
             }
-            "lock" | "emergency" | "unlock" => {
+            "unlock" if self.testing => self.tray_unlock(),
+            "unlock_step" if self.locked => {
+                let edge = r["edge"].as_str().unwrap_or("cancel");
+                if !self.testing
+                    && !self
+                        .call(json!({"type":"foreground"}))
+                        .is_ok_and(|d| d["active"] == true)
+                {
+                    self.cancel_unlock();
+                    return Err("请在轻遥前台解锁");
+                }
+                let phase = self.release.edge(edge, std::time::Instant::now());
+                if phase == "open" {
+                    return self.tray_unlock();
+                }
+                Ok(json!({"phase":phase}))
+            }
+            "lock" | "emergency" => {
                 if cmd == "lock" {
                     self.locked = true;
-                }
-                if cmd == "unlock" {
-                    self.locked = false;
                 }
                 if self.no_retention() {
                     self.clear_draft();
@@ -229,24 +296,37 @@ impl Session {
                 self.snapshot()
             }
             "command_preview" => {
-                if self.private_context()
-                    || r["text"] != self.scratch
-                    || r["edit"].as_str().and_then(|s| s.parse::<u64>().ok()) != Some(self.edit)
-                    || self.scratch.trim().is_empty()
-                {
+                if self.private_context() {
                     return Err("请先核对草稿和隐私设置");
                 }
-                Ok(json!({"page":text::page_command(&self.scratch),"edit":self.edit.to_string()}))
+                let span = crate::selection::Scope::read(self, &r["span"])?;
+                Ok(
+                    json!({"page":text::page_command(span.fragment(self)?),"edit":self.edit.to_string()}),
+                )
             }
-            "correct" => {
-                let original = value(r, "text", 16384)?;
+            "correct" | "correct_apply" => {
+                let scope = crate::selection::Scope::read(self, &r["span"])?;
+                if self.store.settings()?.0 != self.revision {
+                    return Err("工作流已变化");
+                }
+                let original = scope.fragment(self)?;
                 let terms = self
                     .preferences
                     .dictionaries
                     .get(&self.preferences.dictionary)
                     .ok_or("请检查当前词表")?;
                 let proposed = text::replace(original, terms)?;
-                Ok(json!({"text":proposed,"risks":text::risks(original,&proposed)}))
+                if cmd == "correct_apply" {
+                    if r["confirmed"] != true || r["proposed"] != proposed {
+                        return Err("请重新核对变化");
+                    }
+                    let next = scope.replace(self, original, &proposed)?;
+                    self.replace_draft(next, true)?;
+                    return self.snapshot();
+                }
+                Ok(
+                    json!({"original":original,"text":proposed,"risks":text::risks(original,&proposed),"span":scope.summary()}),
+                )
             }
             "expand" => {
                 let index = r["index"].as_u64().ok_or("模板不存在")? as usize;
@@ -290,13 +370,12 @@ impl Session {
                 Ok(json!({"text":text}))
             }
             "remember" => {
-                let rev = r["revision"].as_u64().ok_or("请检查设置版本")?;
-                if self.private_context()
-                    || r["text"] != self.scratch
-                    || !self
-                        .store
-                        .remember(rev, value(r, "text", 16384)?, false, now()?)?
-                {
+                if self.private_context() {
+                    return Err("隐私状态下不允许保存");
+                }
+                let span = crate::selection::Scope::read(self, &r["span"])?;
+                let text = span.fragment(self)?.to_string();
+                if !self.store.remember(self.revision, &text, false, now()?)? {
                     return Err("历史保留已关闭，或配置已变化");
                 }
                 Ok(json!({"ok":true}))
@@ -355,6 +434,42 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_repeated_or_expired_sequences_cannot_unlock() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let t = |n| now + Duration::from_millis(n);
+        for sequence in [
+            vec![("down", 0), ("up", 1199), ("left", 1400), ("finish", 1500)],
+            vec![("down", 0), ("left", 1300), ("finish", 1400)],
+            vec![("down", 0), ("up", 1200), ("left", 1400), ("finish", 4700)],
+            vec![
+                ("down", 0),
+                ("up", 1200),
+                ("down", 1300),
+                ("left", 1400),
+                ("finish", 1500),
+            ],
+            vec![
+                ("down", 0),
+                ("up", 1200),
+                ("cancel", 1300),
+                ("left", 1400),
+                ("finish", 1500),
+            ],
+        ] {
+            let mut gate = Unlock::default();
+            for (event, ms) in sequence {
+                assert_ne!(gate.edge(event, t(ms)), "open");
+            }
+        }
+        let mut gate = Unlock::default();
+        for (event, ms) in [("down", 0), ("up", 1400), ("left", 1600)] {
+            gate.edge(event, t(ms));
+        }
+        assert_eq!(gate.edge("finish", t(1750)), "open");
+        assert_ne!(gate.edge("finish", t(1800)), "open");
+    }
     #[test]
     fn private_or_locked_cannot_access_output_or_hidden_history() -> Result<()> {
         let dir =

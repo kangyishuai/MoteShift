@@ -24,6 +24,10 @@ const CSS: &str = include_str!("../ui/style.css");
 const SCRIPT: &str = concat!(
     include_str!("../ui/icons.js"),
     "\n",
+    include_str!("../ui/selection.js"),
+    "\n",
+    include_str!("../ui/navigation.js"),
+    "\n",
     include_str!("../ui/cable.js"),
     "\n",
     include_str!("../ui/pointer.js"),
@@ -290,6 +294,7 @@ fn tray(
         ("pointer", "指针与窗口"),
         ("remote", "练习按键"),
         ("lock", "锁定轻遥"),
+        ("unlock", "解除口袋锁"),
         ("emergency", "停止当前操作"),
         ("settings", "设置"),
         ("quit", "退出轻遥"),
@@ -506,6 +511,7 @@ pub fn launch() -> Result<()> {
                 if let Some(report)=pointer.stop(session,"已失焦，停止指针控制"){tell(&view,report);}
                 if let Some(report)=players.stop(session,"失焦已断开，请在原播放器核对"){tell(&view,report);}
                 if let Some(report)=actions.stop(false){tell(&view,report);}
+                session.cancel_unlock();
                 inbox.invalidate();
                 keys.forget_context();tell(&view,keys.profile());
                 if let Some(report)=keys.stop(session,"窗口失焦，已停止观察"){tell(&view,report);}
@@ -559,6 +565,12 @@ pub fn launch() -> Result<()> {
                 tell(&view, peer.state());
                 if id == "quit" {
                     *flow = ControlFlow::Exit;
+                    return;
+                }
+                if id=="unlock"{
+                    if session.locked&&session.tray_unlock().is_ok(){
+                        tell(&view,json!({"type":"refresh","message":"已从托盘解除口袋锁"}));
+                    }
                     return;
                 }
                 if matches!(id.as_str(), "emergency" | "lock") {

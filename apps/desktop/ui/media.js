@@ -39,29 +39,29 @@ function sourceSummary(kind){
         '<p class="small">'+h(item.url)+'</p>'+(item.model?'<p class="small">'+h(item.model)+'</p>':'')+'</div>';
 }
 async function transferPrompt(kind,job){
-    const rev=state.revision;const preview=state.draft;
-    const rewrite=kind==='rewrite',retry=kind==='voice_retry',retake=kind==='voice_retake';
+    const rev=state.revision;
+    const retry=kind==='voice_retry',retake=kind==='voice_retake';
     const p=state.preferences;
     const source=p.microphone==='remote'?'遥控器':'电脑麦克风';
-    const action=rewrite?'整理这段文字':retry?'重新识别':retake?'仅重说这段':'开始听写';
-    const hint=rewrite?'将发送当前草稿和整理要求。结果只进入对照区，不会自动覆盖。':
+    const action=retry?'重新识别':retake?'仅重说这段':'开始听写';
+    const hint=
         retry?'只重试所选片段。前一次可能已经计费，请先核对。':
         source==='遥控器'?'请等准备完成，再按住遥控器语音键，说完松开。只在轻遥前台收音。':
         '确认后开始使用电脑麦克风。说完点击完成，离开窗口将自动取消。';
     let sources='';
-    if(!retry&&!rewrite&&p.microphone==='computer'){
+    if(!retry&&p.microphone==='computer'){
         const list=await api('inputs');const items=list.items||[];
         if(!items.length)throw Error('没有可核对的电脑麦克风');
         sources=field('输入设备',select('inputDevice',Object.fromEntries(items.map(x=>[x.id,x.name])),items[0].id));
     }
     if(state.revision!==rev||state.private||state.locked||page!=='voice')return;
-    const terms=!rewrite&&p.dictionaries[p.dictionary]?.length?
+    const terms=p.dictionaries[p.dictionary]?.length?
         '<label class="toggle"><span>同时提交当前词表的热词（最多 100 个）</span><input type="checkbox" id="sendTerms"></label>':'';
-    confirmDialog(action,(retake?'<p class="alert">这段新录音将替换选中片段，原有文字可以恢复。</p>':'')+'<p>'+hint+'</p>'+sourceSummary(rewrite?'llm':'asr')+sources+(rewrite?'<p class="limit">'+h(preview)+'</p>':'')+terms+
+    confirmDialog(action,(retake?'<p class="alert">这段新录音将替换选中片段，原有文字可以恢复。</p>':'')+'<p>'+hint+'</p>'+sourceSummary('asr')+sources+terms+
         '<p class="small">本次仅授权所选服务。收费由服务方决定。已交付的内容无法承诺召回。</p>',action,async()=>{
             if(state.revision!==rev||state.locked||state.private)throw Error('设置已变化，请重新确认');
-            if(rewrite&&preview!==state.draft)throw Error('草稿已改变，请重新确认');
-            const event=await api(kind,{revision:rev,confirmed:true,job,input:$('#inputDevice')?.value,text:rewrite?preview:undefined,terms:!!$('#sendTerms')?.checked}).catch(async error=>{if(!state.private&&!state.locked)voiceEvent(await api('voice_state'));throw error;});
+
+            const event=await api(kind,{revision:rev,confirmed:true,job,input:$('#inputDevice')?.value,terms:!!$('#sendTerms')?.checked}).catch(async error=>{if(!state.private&&!state.locked)voiceEvent(await api('voice_state'));throw error;});
             voiceEvent(event);
         });
 }
@@ -97,8 +97,8 @@ function mediaActions(){return {
         if(!target.adopted&&target.group)confirmDialog('从这批中移除','<p>第 '+target.order+' 段将从合并结果中跳过。其他段顺序不变。</p>','移除这段',run,true);
         else await run();
     },
-    rewrite:()=>transferPrompt('rewrite'),
-    read:async()=>{await api('speak',{text:state.draft});notify('已请求系统朗读');},
+    rewrite:rewriteRange,
+    read:async()=>{const span=editorSpan();await api('speak',{span});notify(span.selected?'已请求朗读选区':'已请求朗读全文');},
     stopRead:()=>api('speech_stop'),
     credentials:b=>manageKey(b.dataset.key),
     forgetKey:b=>confirmDialog('移除服务凭据','<p>删除后，再次请求可能需要重新输入密钥。</p>','移除',async()=>{
@@ -113,14 +113,16 @@ function mediaActions(){return {
             const replace=!!s.original;
             const text=(replace||!state.draft?'':state.draft+'\n')+s.text;
             if(new TextEncoder().encode(text).length>65536)throw Error('草稿过长，请先另存内容');
-            const result=await api('voice_adopt',{job:s.job,before:state.draft});
+            const result=await api('voice_adopt',{job:s.job,before:state.draft,expected:s.text,confirmed:true});
             if(scope!==contextVersion||revision!==userEdit||state.locked||state.private)return;
-            adoptResult(result);
+            adoptResult(result);restoreSpan(s.span,s.text);
         };
         if(s.original||s.risk?.length){
-            confirmDialog('核对后采用',(s.original?'<b>当前草稿</b><p class="limit">'+h(state.draft)+'</p>':'')+
-            '<b>待采用文字</b><p class="limit">'+h(s.text)+'</p>'+
-            (s.risk?.length?'<div class="alert">'+h(s.risk.join('、'))+'</div>':''),s.original?'替换草稿':'添加到草稿',take);
+            const label=s.span?.selected?'替换原选区':'替换草稿';
+            const body=s.original?comparison(s.original,s.text,s.risk):
+                '<b>待采用文字</b><p class="limit">'+h(s.text)+'</p><p class="alert">'+h(s.risk.join('、'))+'</p>';
+            confirmDialog(s.span?.selected?'核对选区修改':'核对后采用',body,s.original?label:'添加到草稿',take);
+
         }else await take();
     }
 };}
