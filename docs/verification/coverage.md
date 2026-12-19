@@ -66,8 +66,8 @@
 | D02 | 接入 | [逐次预览和不连锁替换](../../crates/moteshift/src/text.rs) | 复查混合语言、路径和代码边界 | T15 T17 T18 |
 | D03 | 有限 | [逐类核对改写前后的关键变化](../../crates/moteshift/src/text/review.rs) | 不能保证语义保真，实际模型效果待验 | T15 T17 |
 | D04 | 接入 | [手动保存、按期清除、恢复和复制](../../crates/moteshift/src/storage.rs) | 历史默认关闭，新增隐私限制后复查清除 | T34 |
-| D05 | 有限 | [仅把当前文字明确当作一次本地口令](../../apps/desktop/ui/segments.js) | 不持续监听，不自动执行任意命令 | T12 |
-| D06 | 有限 | [未命中时引导用户进入助手页](../../apps/desktop/ui/segments.js) | 要自行选择会话并按宿主能力重新确认 | T20 |
+| D05 | 有限 | [仅把明确选定的文字当作一次导航口令](../../apps/desktop/ui/command.js) | 不持续监听，不自动执行任意命令 | T12 |
+| D06 | 有限 | [未命中时选择本机运行会话，按原选区单次核对](../../apps/desktop/src/inbox/command.rs) | 限兼容的本机 Codex，其他助手仅定位。实际代理和执行结果待验 | T20 |
 | D07 | 有限 | [系统朗读、兼容服务生成与本机播放](../engineering/dictation.md) | 真实听感、设备切换和停止延迟待验，未跨机朗读或自动播报助手消息 | T15 T25 |
 
 ## E　编程助手

@@ -298,6 +298,16 @@ impl Media {
     pub fn capturing(&self) -> bool {
         self.capture.is_some()
     }
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn command_ready(&self) -> bool {
+        !self.capturing()
+            && !self.has_input()
+            && !self.speech_active()
+            && self.group.is_none()
+            && !self.destination_active()
+            && self.preview.is_none()
+            && self.workers.is_empty()
+    }
     pub fn has_local_work(&self) -> bool {
         self.needs_foreground() || !self.slots.is_empty() || self.group.is_some()
     }

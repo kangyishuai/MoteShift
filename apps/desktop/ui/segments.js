@@ -75,19 +75,7 @@ function groupReview(button,adopt){
     });
 }
 function segmentActions(){return {
-    commandOnce:async()=>{
-        const span=editorSpan(),edit=span.edit,text=span.text,view=activeView;
-        const data=await api('command_preview',{span});
-        if(view!==activeView||!sameSpan(span)||data.edit!==edit||state.private||state.locked)return;
-        const recognized=Object.hasOwn(pages,data.page);
-        const body='<p class="limit">'+h(text)+'</p><p>'+(recognized?'这次只打开「'+h(pages[data.page])+'」。下次听写仍然只产生文字。':
-            '没有匹配本机口令。可以前往助手页，手动选择要处理的会话。不会发送这段文字。')+'</p>'+
-            '<p class="small">试试“打开设置”“切换窗口”或“查看待办”。</p>';
-        confirmDialog('单次口令',body,recognized?'打开'+pages[data.page]:'前往助手页',()=>{
-            if(view!==activeView||!sameSpan(span)||state.private||state.locked)throw Error('草稿已发生变化');
-            go(recognized?data.page:'agents');
-        });
-    },
+    commandOnce,
     groupToggle:async()=>{
         if(voiceStatus.group){voiceEvent(await api('voice_group',{enabled:false}));return;}
         confirmDialog('开始连续口述','<p>后续片段按开始顺序组成一批。每段单独确认收音。改动草稿、离开此页或失去焦点时结束本批。</p>',

@@ -45,6 +45,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/keys.js"),
     "\n",
+    include_str!("../ui/command.js"),
+    "\n",
     include_str!("../ui/segments.js"),
     "\n",
     include_str!("../ui/services.js"),
@@ -354,6 +356,7 @@ fn open_view(
                                 | "practice_stop"
                                 | "peer_stop"
                                 | "task_abort"
+                                | "task_command_drop"
                                 | "task_watch_cancel"
                                 | "task_watch_stop"
                                 | "task_watch_end"
@@ -1250,6 +1253,11 @@ pub fn launch() -> Result<()> {
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
                     return;
                 }
+                if cmd=="task_command_drop"{
+                    inbox.drop_command(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
                 if cmd=="task_drop" {
                     inbox.discard_preview(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
@@ -1295,6 +1303,10 @@ pub fn launch() -> Result<()> {
                     }
                     if matches!(cmd,"task_prepare"|"task_confirm"|"task_view_forms")&&(cancelled||service_epoch!=service_gate.epoch()){
                         return Err("本次助手操作已取消");
+                    }
+                    if (cmd.starts_with("task_command_")||cmd=="task_confirm"&&request.get("owner").is_some())
+                        && (cancelled||service_epoch!=service_gate.epoch()||before||!media.command_ready()||keys.deadline().is_some()){
+                        return Err("请先结束双机连接、听写、连续口述、返回窗口或按键观察");
                     }
                     if cmd=="desktop_quit"{
                         if testing||session.locked||request["confirmed"]!=true||session.revision!=request["revision"]||

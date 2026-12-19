@@ -106,7 +106,7 @@ function abortTask(){
     if(board)for(const task of board.items){delete task.scope;delete task.runtime;delete task.turn;delete task.catalog;}
     for(const n of $$("[data-model]"))n.textContent="";
     for(const n of $$('[data-runtime],[data-turn]'))n.textContent='';
-    api('task_abort').then(loadBoard).catch(()=>{});
+    stopAgentWork().then(loadBoard).catch(()=>notify('未收到停止回执，请核对助手状态',true));
 }
 async function loadBoard(){
     if(page!=='agents'||state.private||state.locked)return;
@@ -127,6 +127,7 @@ async function loadBoard(){
         const t=list.items.find(t=>t.id===node.dataset.turn);
         if(!t?.turn||!turnView(t))node.textContent='轮次查询已过期';
     }
+    if(!list.sending&&commandDelivery?.acknowledged)clearDelivery(commandDelivery);
     board=list;
     catalogTimer(list,began);trackQuestions(list,began);
     for(const task of list.items)if(task.runtime)task.runtime.until=began+Math.max(0,59-task.runtime.age)*1000;
@@ -331,6 +332,6 @@ function taskActions(){
         },
         taskTurn:b=>prepareTask(b,'turn'),taskLive:b=>prepareTask(b,'status'),taskProbe:b=>prepareTask(b,'probe'),
         taskQueue:b=>prepareTask(b,'queue'),taskCheck:b=>prepareTask(b,'check'),
-        taskStop:async()=>{boardVersion++;hintRequest++;await api('task_abort');notify('已请求停止。交付状态以回执为准。');await loadBoard();}
+        taskStop:async()=>{boardVersion++;hintRequest++;await stopAgentWork();notify('已请求停止。交付状态以回执为准。');await loadBoard();}
     };
 }
