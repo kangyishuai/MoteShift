@@ -1083,6 +1083,45 @@
         "offers": 1,
         "discarded": 0
       }
+    },
+    {
+      "id": "phrase-lost",
+      "rule": "agent",
+      "scenario": "T20",
+      "context": "用户选定运行中的本机任务，口令已交付但回执丢失。重启后再试入队和唤醒，另一个已明确选择的任务仍可用",
+      "setup": "busy",
+      "events": [
+        "queue_phrase",
+        "host_received",
+        "ack_lost",
+        "restart",
+        "reconnect",
+        "queue_phrase",
+        "try_waking_query",
+        "submit_other"
+      ],
+      "expect": {
+        "host_receipts": 1,
+        "retries": 0,
+        "wake": 0,
+        "blocked_sessions": 1,
+        "other_allowed": 1
+      }
+    },
+    {
+      "id": "phrase-idle",
+      "rule": "agent",
+      "scenario": "T20",
+      "context": "一次口令目标变成空闲，不得唤醒或创建替代任务",
+      "setup": "idle",
+      "events": [
+        "queue_phrase"
+      ],
+      "expect": {
+        "host_receipts": 0,
+        "blocked_sessions": 0,
+        "wake": 0
+      }
     }
   ]
 }

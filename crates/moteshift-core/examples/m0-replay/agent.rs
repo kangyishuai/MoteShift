@@ -53,6 +53,7 @@ impl Store {
             Some(intent),
             &[
                 Intent::Start,
+                Intent::Queue,
                 Intent::Steer,
                 Intent::Configure,
                 Intent::Interrupt,
@@ -108,6 +109,18 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     let mut delivered = false;
     for event in events {
         match *event {
+            "queue_phrase" => {
+                if let Some(op) = store.arm(HERE, Intent::Queue, setup == "busy") {
+                    if op.target != HERE || !store.disk.1.iter().any(|(o, _)| *o == op) {
+                        return Err("command lacks a durable reservation for this task");
+                    }
+                    increment(&mut results, "host_receipts");
+                    if delivered {
+                        increment(&mut results, "retries");
+                    }
+                    delivered = true;
+                }
+            }
             "change_model" => {
                 if let Some(op) = store.arm(HERE, Intent::Configure, setup == "busy") {
                     if setup == "busy" {

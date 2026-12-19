@@ -1,4 +1,5 @@
 //! Explicit local task list. Never infer authority from an app name or a window title.
+mod command;
 mod forms;
 mod models;
 use crate::session::Session;
@@ -19,23 +20,44 @@ use std::{
 
 // Publish the one-shot pipe permission before returning a preview. Native
 // power/stop events can invalidate it even when the UI queue is full.
+struct Active {
+    owner: Option<String>,
+    gate: Gate,
+}
 #[derive(Default, Clone)]
-pub struct Abort(Arc<Mutex<Option<Gate>>>);
+pub struct Abort(Arc<Mutex<Option<Active>>>);
 impl Abort {
     fn issue(&self, expires: Instant) -> Result<Gate> {
+        self.publish(expires, None)
+    }
+    fn publish(&self, expires: Instant, owner: Option<String>) -> Result<Gate> {
         let gate = Gate::until(expires);
         let mut current = self.0.lock().map_err(|_| "助手操作暂不可用")?;
-        if let Some(old) = current.replace(gate.clone()) {
-            old.cancel();
+        if let Some(old) = current.replace(Active {
+            owner,
+            gate: gate.clone(),
+        }) {
+            old.gate.cancel();
         }
         Ok(gate)
     }
     pub fn stop(&self) {
         if let Some(g) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            g.cancel();
+            g.gate.cancel();
         }
     }
     pub fn incoming(&self, r: &Value) {
+        if r["type"] == "task_command_drop" {
+            if let Some(active) = self
+                .0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take_if(|p| p.owner.as_ref().is_some_and(|owner| r["owner"] == *owner))
+            {
+                active.gate.cancel();
+            }
+            return;
+        }
         if matches!(
             r["type"].as_str(),
             Some(
@@ -52,6 +74,9 @@ impl Abort {
                     | "voice_group_adopt"
                     | "undo_draft"
                     | "voice_start"
+                    | "live_confirm"
+                    | "ime_adopt"
+                    | "peer_adopt"
                     | "voice_retake"
                     | "launch"
                     | "vault_save"
@@ -97,12 +122,35 @@ struct Permit {
     config: u64,
     target: Option<codex::QueueTarget>,
     receipt: Option<codex::Receipt>,
+    command: Option<command::Selection>,
     edit: u64,
 }
 impl Permit {
     fn matches_queue(&self, session: &Session, r: &Value) -> bool {
         self.edit == session.edit
-            && self.body == session.scratch
+            && match &self.command {
+                Some(route) => {
+                    route.matches(session, r, &self.body)
+                        && self.task.id == r["id"]
+                        && self.task.revision == r["revision"]
+                        && self.task.entry.reference == r["reference"]
+                }
+                None => {
+                    self.body == session.scratch
+                        && [
+                            "owner",
+                            "id",
+                            "revision",
+                            "span",
+                            "text",
+                            "body",
+                            "selection",
+                            "range",
+                        ]
+                        .iter()
+                        .all(|key| r.get(*key).is_none())
+                }
+            }
             && r["targetChecked"] == true
             && self.target.as_ref().is_some_and(|t| {
                 r["directory"] == t.directory
@@ -132,6 +180,7 @@ pub struct Inbox {
     turn: Option<LastTurn>,
     enrollment: Option<Enrollment>,
     watch: Option<Watch>,
+    command: Option<command::Offer>,
     permit: Option<Permit>,
     running: Option<Gate>,
     muted: bool,
@@ -162,6 +211,7 @@ impl Origin {
 pub enum Completion {
     Done(Origin, Result<&'static str>),
     Inspected(String, u64, Instant, Result<codex::QueueTarget>),
+    Command(String, Result<codex::QueueTarget>),
     Observed(String, u64, Instant, Result<codex::Runtime>),
     Models(Result<Box<models::Snapshot>>),
     Forms(Result<Box<forms::Sheet>>),
@@ -192,7 +242,7 @@ fn args(request: &Value) -> Result<(&str, u64)> {
 impl Inbox {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn busy(&self) -> bool {
-        self.running.is_some() || self.permit.is_some()
+        self.running.is_some() || self.permit.is_some() || self.command.is_some()
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn can_retire(&self) -> bool {
@@ -200,6 +250,7 @@ impl Inbox {
     }
     pub fn invalidate(&mut self) {
         self.abort.stop();
+        self.command = None;
         self.recent.clear();
         self.turn = None;
         self.forms = None;
@@ -238,6 +289,7 @@ impl Inbox {
     }
 
     pub fn expire(&mut self, session: &Session) {
+        self.expire_command(session);
         if self.forms.as_ref().is_some_and(|v| !v.valid(session)) {
             self.forms = None;
         }
@@ -288,6 +340,7 @@ impl Inbox {
             .and_then(Watch::deadline)
             .into_iter()
             .chain(self.permit.as_ref().map(|p| p.expires))
+            .chain(self.command.as_ref().map(|v| v.gate.deadline()))
             .chain(self.turn.as_ref().map(|w| w.until))
             .chain(self.forms.as_ref().map(|w| w.until))
             .chain(self.catalog.as_ref().map(|m| m.expires))
@@ -333,6 +386,9 @@ impl Inbox {
         // One worker at a time, including during cancellation.
         let gate = self.running.take();
         match complete {
+            Completion::Command(owner, result) => {
+                self.command_observed(owner, result, gate.as_ref())
+            }
             Completion::Turn(origin, until, result) if gate.as_ref().is_some_and(Gate::valid) => {
                 match result {
                     Ok(info) if until > Instant::now() => {
@@ -556,6 +612,7 @@ impl Inbox {
             token: nonce,
             target,
             receipt,
+            command: None,
             edit: session.edit,
             expires,
             body,
@@ -740,6 +797,9 @@ impl Inbox {
                 | "correct_apply"
                 | "task_abort"
                 | "voice_start"
+                | "live_confirm"
+                | "ime_adopt"
+                | "peer_adopt"
                 | "voice_retake"
                 | "voice_adopt"
                 | "voice_group_adopt"
@@ -756,6 +816,32 @@ impl Inbox {
         }
         if session.private_context() {
             return Err("隐私或锁定状态下暂不显示会话");
+        }
+        if kind == "task_command_drop" {
+            self.drop_command(r);
+            return Ok(Some(Value::Null));
+        }
+        if kind.starts_with("task_command_") {
+            return self.command_request(session, r, dir, send).map(Some);
+        }
+        let reserved = self.permit.as_ref().filter(|p| p.command.is_some());
+        let original_confirm = kind == "task_confirm"
+            && reserved.is_some_and(|p| {
+                p.token == r["token"] && p.action == r["action"] && p.matches_queue(session, r)
+            });
+        if (self.command.is_some() || reserved.is_some())
+            && !original_confirm
+            && !matches!(
+                kind,
+                "task_abort"
+                    | "task_list"
+                    | "task_hints"
+                    | "task_watch_stop"
+                    | "task_watch_end"
+                    | "task_watch_cancel"
+            )
+        {
+            return Err("请先结束这次口令核对");
         }
         if self.running.is_some()
             && !matches!(
@@ -1049,11 +1135,28 @@ mod tests {
             config: s.revision,
             target: Some(target),
             receipt: None,
+            command: None,
             edit: s.edit,
         };
         let r =
             json!({"directory":"synthetic directory","scope":"123456abcdef","targetChecked":true});
         assert!(permit.matches_queue(&s, &r));
+        for key in [
+            "span",
+            "owner",
+            "id",
+            "revision",
+            "text",
+            "body",
+            "selection",
+            "range",
+        ] {
+            let mut mixed = r.clone();
+            mixed[key] = json!({"selected":true,"text":"疑似选区"});
+            assert!(!permit.matches_queue(&s, &mixed));
+            mixed[key] = Value::Null;
+            assert!(!permit.matches_queue(&s, &mixed));
+        }
         for (k, v) in [
             ("directory", json!("other")),
             ("targetChecked", json!(false)),
@@ -1112,6 +1215,7 @@ mod tests {
             config: session.revision,
             target: None,
             receipt: None,
+            command: None,
             edit: session.edit,
         });
         let never = |_: Completion| panic!("no requests should reach an assistant");

@@ -127,6 +127,8 @@ class ScopeTests(unittest.TestCase):
         for name, key, changed in (
             ("batch-late", "events", items["batch-early"]["events"]),
             ("prompt-queued-error", "scenario", "T01"),
+            ("phrase-lost", "setup", "idle"),
+            ("phrase-idle", "events", ["submit_a"]),
             ("model-lost", "events", ["change_model", "change_model"]),
             ("model-lost-busy", "setup", "idle"),
             ("model-after-unknown", "scenario", "T19"),

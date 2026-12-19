@@ -206,6 +206,26 @@ async function checkLocalView(){
     check(state.draft==='打开设置','ime-restored');
     const cmd=await api('command_preview',{span:editorSpan()});
     check(cmd.page==='settings'&&page==='voice','preview');
+    for(const type of ['task_command_list','task_command_probe','task_command_review']){
+        await denied(type,{owner:'synthetic',span:editorSpan()});
+    }
+    const choice={owner:'test-only',stage:'choose',until:performance.now()+10000,view:activeView,ctx:contextVersion,span:editorSpan()};
+    const sampleChoice={id:'a',provider:'codex',instance:'local',revision:1,state:'running',title:'同名任务',project:'项目',reference:'11111111-1111-4111-8111-111111111111'};
+    commandPanel=choice;
+    chooseCommandTask(choice,[sampleChoice,{...sampleChoice,id:'b',reference:'22222222-2222-4222-8222-222222222222'}]);
+    const fieldCommand=$('#commandChoice'),reviewButton=dom.dialog.querySelector('[data-action=accept]');
+    check(!fieldCommand.value&&reviewButton.disabled,'command-default-empty');
+    fieldCommand.value='b';fieldCommand.dispatchEvent(new Event('change'));
+    check(choice.task.id==='b'&&!reviewButton.disabled&&$('#commandTarget').textContent.includes('22222222-'),'command-by-reference');
+    dismiss();check(!commandPanel,'command-cleanup');
+    const load=Array.from({length:32},(_,i)=>-i-1);
+    for(const key of load)calls.set(key,{});
+    try{
+        const waiting=trackDelivery(choice);
+        const pending=stopAgentWork();
+        check(!commandDelivery&&waiting.owner==='test-only','command-drop-with-full-queue');
+        await pending;
+    }finally{for(const key of load)calls.delete(key);}
     const group=await api('voice_group',{enabled:true,confirmed:true});
     check(!!group.group,'open-group');
     check(!(await api('voice_group',{enabled:false})).group,'close-group');
