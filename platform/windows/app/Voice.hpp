@@ -244,18 +244,22 @@ void computerCapture(std::shared_ptr<Recording> op){
 } // namespace
 #include "Bluetooth.hpp"
 namespace {
+static bool stopReading(){
+    if(!speaker)return true;
+    return speaker->Speak(nullptr,SPF_PURGEBEFORESPEAK,nullptr)==S_OK &&
+        speaker->WaitUntilDone(100)==S_OK;
+}
+
 JsonObject voiceAction(const JsonObject& request,Emitter callback) {
     auto kind=request.GetNamedString(L"type");
     if(kind==L"inputs")return microphoneList();
     if(kind==L"foreground"){JsonObject out;out.SetNamedValue(L"active",JsonValue::CreateBooleanValue(isFront()));return out;}
     if(kind==L"speech_stop"){
-        if(speaker)speaker->Speak(nullptr,SPF_PURGEBEFORESPEAK,nullptr);
-        return done();
+        return stopReading()?done():error(L"未确认停读");
     }
     if(kind==L"voice_cancel"){
         if(capture && (!request.HasKey(L"job") || capture->job==request.GetNamedString(L"job").c_str())) capture->revoke();
-        if(speaker)speaker->Speak(nullptr,SPF_PURGEBEFORESPEAK,nullptr);
-        return done();
+        return stopReading()?done():error(L"未确认停读");
     }
     if(kind==L"voice_finish"){
         if(capture && capture->job==request.GetNamedString(L"job",L"").c_str())capture->stopping=true;
@@ -271,7 +275,7 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
             ?done():error(L"朗读失败");
     }
     if(!isFront() || (capture&&!capture->finished))return error(L"请回到轻遥并等待上一段停止");
-    if(speaker)speaker->Speak(nullptr,SPF_PURGEBEFORESPEAK,nullptr);
+    if(!stopReading())return error(L"请确认系统已停读");
     auto op=std::make_shared<Recording>(callback,std::wstring(request.GetNamedString(L"job")));
     if(request.GetNamedString(L"source")==L"computer"){
         auto selected=inputs.find(std::wstring(request.GetNamedString(L"input")));

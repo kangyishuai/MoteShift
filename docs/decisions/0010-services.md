@@ -14,3 +14,15 @@
 ## 耗时与诊断
 
 G04、I09、T35 的测量与[诊断导出](../engineering/diagnostics.md)共用分阶段定义。连接计时包在现有默认连接器外，不添加请求，不改变请求目标、TLS、代理、取消或重试规则。服务自报计时只接收合理的数值，不采集原始响应头。回执只描述轻遥编辑框刷新，不能授权写入任何其他应用。摘要确认一次有效，保存原始预览字节，系统保存面板返回后再检查许可。
+
+## 合成和播放分别授权
+
+2026-12-19 UTC，D07、T15、T25。按[朗读流程](../engineering/dictation.md)先核对文字和处理位置，再单独核对音频输出。选区使用原视图、编辑修订、UTF-16 范围和原文比对。服务地址、模型、音色及是否取密钥均绑定本次确认。参考 [OpenAI 的合成语音说明](https://developers.openai.com/api/docs/guides/text-to-speech)，在发送和播放界面标明 AI 合成。现有配置格式不变，系统朗读独立可用。
+
+[服务返回检查](../../crates/moteshift/src/services/speech.rs)按 [RIFF 结构](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-) 和 [PCM 块对齐](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/ns-mmeapi-waveformatex)验证完整性、类型、采样率和时长。只读有限格式，不调用媒体执行器。合成接口和其他请求共用工作线程上限、传输限制及取消检查。在途读取可能等到一次读操作结束或超时，取消后不继续排空整段回复。
+
+[朗读状态](../../apps/desktop/src/media/narration.rs)只在原视图、同一草稿和同一配置下接收对应回复。领取本次设备清单只用于播放这一份音频，不能自动续期。音频只在原生进程内暂存，浏览器仅收到核对所需的状态、文字、设备显示名和临时编号。不接收跨机播放请求。
+
+[本机输出](../../apps/desktop/src/media/speaker.rs)复用已有 CPAL 依赖，按选中端点重新核对设备。Mac 通过 Core Audio 查询设备传输类型和输出能力。Windows 核验当前活动的渲染端点，并要求可判定的设备及连接类型。均不接受已知网络、虚拟和聚合设备。标签和驱动报告不能证明最终物理去向，仍需核对外接设备或系统混音。播放前复核焦点，输出回调在撤销或 500 毫秒未获前台续期后静音。正常完成等待末帧预计播放时刻。不以此保证听感或承诺设备缓存能撤回。
+
+排队中的系统朗读单独检查有效期。Windows 清队列后用 [WaitUntilDone](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ms719834%28v%3Dvs.85%29) 确认，Mac 同时检查停止结果和活动状态。无法确认时允许重试停读并禁止新收音。可撤下服务朗读和专用输出入口，保留停读保护。虚拟麦克风仍走原来的单独授权流程。

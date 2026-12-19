@@ -29,6 +29,8 @@ function mediaRows(){
 function voiceEvent(event){
     if(!state||state.private||state.locked)return;
     const previous=voiceStatus;voiceStatus=event;
+    if(previous.phase!==event.phase||previous.group!==event.group||previous.destination?.tag!==event.destination?.tag||
+        JSON.stringify(previous.speech)!==JSON.stringify(event.speech))speechUpdate();
     checkDestination(previous.destination,event.destination,previous.phase!==event.phase);
     if($('#probeStatus'))$('#probeStatus').innerHTML=probeResult();
     if(page==='voice'&&$('#captureState')){
@@ -141,7 +143,6 @@ function mediaActions(){return {
     },
     rewrite:rewriteRange,
     read:async()=>{const span=editorSpan();await api('speak',{span});notify(span.selected?'已请求朗读选区':'已请求朗读全文');},
-    stopRead:()=>api('speech_stop'),
     credentials:b=>manageKey(b.dataset.key),
     forgetKey:b=>confirmDialog('移除服务凭据','<p>将停止这项服务的请求并清除相关失败片段的录音。再次请求可能需要重新输入密钥。</p>','移除',async()=>{
         voiceEvent(await api('vault_remove',{confirmed:true,id:b.dataset.key,revision:state.revision}));notify('凭据已移除');

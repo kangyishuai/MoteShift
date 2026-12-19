@@ -20,6 +20,23 @@ fn timed_mock(
     wait_headers: Duration,
     wait_body: Duration,
 ) -> std::io::Result<(Service, std::thread::JoinHandle<Vec<u8>>)> {
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    binary_mock(
+        headers.to_string(),
+        body.as_bytes().to_vec(),
+        wait_headers,
+        wait_body,
+        None,
+    )
+}
+
+fn binary_mock(
+    headers: String,
+    body: Vec<u8>,
+    wait_headers: Duration,
+    wait_body: Duration,
+    cancel_at_response: Option<Cancel>,
+) -> std::io::Result<(Service, std::thread::JoinHandle<Vec<u8>>)> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let mut service = Preferences::default().services.remove(0);
     service.url = format!("http://{}/recognize", listener.local_addr()?);
@@ -70,15 +87,13 @@ fn timed_mock(
                 break;
             }
         }
-        if wait_body.is_zero() {
-            std::thread::sleep(wait_headers);
-            let _ = stream.write_all(response.as_bytes());
-        } else if let Some((headers, body)) = response.split_once("\r\n\r\n") {
-            std::thread::sleep(wait_headers);
-            let _ = stream.write_all(format!("{headers}\r\n\r\n").as_bytes());
-            std::thread::sleep(wait_body);
-            let _ = stream.write_all(body.as_bytes());
+        if let Some(stop) = cancel_at_response {
+            stop.stop();
         }
+        std::thread::sleep(wait_headers);
+        let _ = stream.write_all(format!("{headers}\r\n\r\n").as_bytes());
+        std::thread::sleep(wait_body);
+        let _ = stream.write_all(&body);
         bytes
     });
     Ok((service, recording))
@@ -414,5 +429,99 @@ fn response_delay_and_reported_processing_are_not_interchangeable() -> Test {
         assert!(sample.total_ms >= sample.response_ms && sample.total_ms + 3 >= server + tail);
         assert_eq!(sample.model_ms, reported);
     }
+    Ok(())
+}
+
+#[test]
+fn speech_posts_only_the_approved_plain_text_and_validates_the_wav_response() -> Test {
+    let pcm = wav(&[4; 8000])?;
+    let text = "只读选区\n别改 Git 0.05 🌲";
+    for (status, content_type, good) in [
+        (200, "audio/wav", true),
+        (200, "audio/x-wav; charset=binary", true),
+        (206, "audio/wav", false),
+        (307, "audio/wav", false),
+        (401, "audio/wav", false),
+        (200, "application/json", false),
+        (200, "audio/wav\r\nContent-Type: text/plain", false),
+    ] {
+        let (mut service, server) = binary_mock(
+            format!(
+                "HTTP/1.1 {status} Reply\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close",
+                pcm.len()
+            ),
+            pcm.clone(),
+            Duration::ZERO,
+            Duration::ZERO,
+            None,
+        )?;
+        service.kind = "tts".into();
+        service.model = "sample-synth".into();
+        let cancel = Cancel::default();
+        let result = Transfer {
+            service: &service,
+            allowed: Boundary::Local,
+            key: None,
+            cancel: &cancel,
+        }
+        .synthesize(text, "sample");
+        assert_eq!(result.is_ok(), good);
+        if let Ok((clip, _)) = result {
+            assert_eq!((clip.duration_ms(), clip.samples().len()), (250, 4000));
+        }
+        let sent = String::from_utf8(server.join().map_err(|_| "fixture")?)?;
+        let (head, body) = sent.split_once("\r\n\r\n").ok_or("missing body")?;
+        assert!(
+            head.starts_with("POST /recognize ") && !head.to_lowercase().contains("authorization:")
+        );
+        let raw: serde_json::Value = serde_json::from_str(body)?;
+        assert_eq!(
+            raw,
+            serde_json::json!({"model":"sample-synth","voice":"sample","response_format":"wav","input":text})
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn speech_will_not_use_a_different_service_or_restore_a_late_response() -> Test {
+    use moteshift::services::check_speech;
+    let mut old = Preferences::default().services.remove(0);
+    old.model = "tts-model".into();
+    assert!(check_speech(&old, "ok", "voice").is_err());
+    old.kind = "tts".into();
+    for (text, voice) in [
+        ("ok", ""),
+        ("", "voice"),
+        ("ok", "bad/voice"),
+        ("ok", "bad\nvalue"),
+        ("a\u{202e}b", "voice"),
+    ] {
+        assert!(check_speech(&old, text, voice).is_err());
+    }
+    assert!(check_speech(&old, &"a".repeat(4097), "one").is_err());
+    let stop = Cancel::default();
+    let pcm = wav(&[3; 800])?;
+    let (mut service, server) = binary_mock(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close",
+            pcm.len()
+        ),
+        pcm,
+        Duration::ZERO,
+        Duration::ZERO,
+        Some(stop.clone()),
+    )?;
+    service.kind = "tts".into();
+    service.model = "local".into();
+    let value = Transfer {
+        service: &service,
+        key: None,
+        allowed: Boundary::Local,
+        cancel: &stop,
+    }
+    .synthesize("test", "one");
+    assert!(!server.join().map_err(|_| "server")?.is_empty());
+    assert!(stop.stopped() && value.is_err());
     Ok(())
 }

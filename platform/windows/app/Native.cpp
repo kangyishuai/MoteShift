@@ -301,6 +301,22 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
         put(picked,L"path",path.native());
         return picked;
     }
+    if(kind==L"speakerProfile"){
+        const auto id=request.GetNamedString(L"uid",L"");
+        if(id.empty()||id.size()>2048)return error(L"播放设备无效");
+        winrt::com_ptr<IMMDeviceEnumerator> enumerator;
+        winrt::com_ptr<IMMDevice> device;
+        if(FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_INPROC_SERVER,
+                __uuidof(IMMDeviceEnumerator),enumerator.put_void()))||
+            FAILED(enumerator->GetDevice(id.c_str(),device.put())))return error(L"播放设备离线");
+        auto endpoint=device.try_as<IMMEndpoint>();
+        DWORD state=0;
+        EDataFlow flow=eAll;
+        if(!endpoint||FAILED(device->GetState(&state))||state!=DEVICE_STATE_ACTIVE||
+            FAILED(endpoint->GetDataFlow(&flow))||flow!=eRender)return error(L"播放设备已变化");
+        JsonObject profile;profile.SetNamedValue(L"activeRender",JsonValue::CreateBooleanValue(true));
+        return profile;
+    }
     if(kind==L"reportTest")return reportTest(request,check);
     if(kind==L"guardTest"){
         const auto first=check();const auto again=check();
