@@ -4,8 +4,6 @@
 #define UNICODE
 #define _UNICODE
 #include <windows.h>
-#include <initguid.h>
-#include <devpkey.h>
 #include <roapi.h>
 #include <shellapi.h>
 #include <commdlg.h>

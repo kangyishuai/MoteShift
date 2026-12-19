@@ -2,7 +2,9 @@
 // a Windows container match, GATT identity and an explicit physical start.
 // No audio upload, keyboard injection or microphone-open command here.
 #include <cfgmgr32.h>
-#include <devpkey.h>
+#include <devpropdef.h>
+extern "C" const DEVPROPKEY* ms_instance_key() noexcept;
+extern "C" const DEVPROPKEY* ms_container_key() noexcept;
 #include <mutex>
 #include <winrt/Windows.Devices.Bluetooth.h>
 #include <winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h>
@@ -21,15 +23,15 @@ using Clock=std::chrono::steady_clock;
 static bool containerOf(const std::vector<wchar_t>& path,GUID& container) {
     DEVPROPTYPE type=0;
     ULONG size=0;
-    if(CM_Get_Device_Interface_PropertyW(path.data(),&DEVPKEY_Device_InstanceId,&type,nullptr,&size,0)!=CR_BUFFER_SMALL ||
+    if(CM_Get_Device_Interface_PropertyW(path.data(),ms_instance_key(),&type,nullptr,&size,0)!=CR_BUFFER_SMALL ||
         size<sizeof(wchar_t) || size>65536 || type!=DEVPROP_TYPE_STRING) return false;
     std::vector<wchar_t> instance(size/sizeof(wchar_t)+1);
-    if(CM_Get_Device_Interface_PropertyW(path.data(),&DEVPKEY_Device_InstanceId,&type,
+    if(CM_Get_Device_Interface_PropertyW(path.data(),ms_instance_key(),&type,
         reinterpret_cast<PBYTE>(instance.data()),&size,0)!=CR_SUCCESS || type!=DEVPROP_TYPE_STRING)return false;
     DEVINST node{};
     if(CM_Locate_DevNodeW(&node,instance.data(),CM_LOCATE_DEVNODE_NORMAL)!=CR_SUCCESS)return false;
     size=sizeof(container);
-    return CM_Get_DevNode_PropertyW(node,&DEVPKEY_Device_ContainerId,&type,reinterpret_cast<PBYTE>(&container),&size,0)==CR_SUCCESS
+    return CM_Get_DevNode_PropertyW(node,ms_container_key(),&type,reinterpret_cast<PBYTE>(&container),&size,0)==CR_SUCCESS
            && size==sizeof(container) && type==DEVPROP_TYPE_GUID && !IsEqualGUID(container,GUID_NULL);
 }
 
