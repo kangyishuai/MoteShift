@@ -27,6 +27,8 @@ pub enum RequestKind {
     Question,
     /// Includes questions whose options would grant permission.
     Authorization,
+    /// A turn-bound control request, never a question to answer.
+    Turn,
 }
 
 /// Snapshot to compare with the still-pending host request at execution.
@@ -71,13 +73,19 @@ pub enum Control {
     TurnChecked,
     /// A single serialized writer keeps the turn stable through execution.
     Exclusive,
+    /// The original ID is checked at admission, then a later operation
+    /// may target a different turn. This is insufficient even on one host.
+    AdmissionOnly,
     /// Other clients may advance the session. Hand off to the host.
     SharedSession,
 }
 
 /// Executed at the receiving boundary, never as a preflight for a later blind stop.
 pub fn stop(sent: Request, live: Request, capability: Control, now_ms: u64) -> Option<u64> {
-    (capability != Control::SharedSession && sent.valid(now_ms) && sent == live)
+    (sent.kind == RequestKind::Turn
+        && matches!(capability, Control::TurnChecked | Control::Exclusive)
+        && sent.valid(now_ms)
+        && sent == live)
         .then_some(sent.turn)
 }
 
@@ -101,6 +109,8 @@ pub enum Intent {
     Steer,
     /// A separately approved setting for one session, never a prompt.
     Configure,
+    /// Stop just the specified active turn on a turn-aware host.
+    Interrupt,
 }
 
 /// Identifies a single operation independently of the current connection.
@@ -205,7 +215,7 @@ impl Journal {
             || !matches!(
                 (busy, wanted),
                 (false, Intent::Start)
-                    | (true, Intent::Queue | Intent::Steer)
+                    | (true, Intent::Queue | Intent::Steer | Intent::Interrupt)
                     | (_, Intent::Configure)
             )
         {

@@ -76,7 +76,7 @@
 |---|---|---|---|---|
 | E01 | 接入 | [本机提示词和变量填入草稿](../../crates/moteshift/src/text.rs) | 真实助手不会因插入而启动 | T20 |
 | E02 | 有限 | [辨认并请求打开支持的助手](../../apps/desktop/ui/tasks.js) | 核对未安装、重名及多个实例 | T19 |
-| E03 | 未接入 | [只定位到原助手后人工处理](../../apps/desktop/ui/tasks.js) | 请求停止只打断本次投递等待，不回答、审批或中断宿主当前轮 | T21 T22 T23 T24 |
+| E03 | 未接入 | [核对最近一轮后回原助手处理](../../crates/moteshift/src/codex/turn.rs) | 停止等待只打断本次核对，不回答、审批或中断宿主当前轮 | T21 T22 T23 T24 |
 | E04 | 有限 | [已有本机运行会话预检、受限入队和核对](../../crates/moteshift/src/codex.rs) | 实际代理、会话和费用待单独验证 | T20 T21 T24 |
 | E05 | 有限 | [手动登记、提示和应用级定位](../engineering/activity.md) | 不把应用打开等同于定位到 Claude 会话 | T20 |
 | E06 | 有限 | [手动登记和兼容钩子提示](../engineering/activity.md) | 未直接控制 DeepSeek Harness 或执行 ACP 操作 | T20 T24 |

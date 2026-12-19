@@ -9,11 +9,12 @@ const A: Conversation = Conversation {
     session: 1,
 };
 const B: Conversation = Conversation { device: 2, ..A };
-const INTENTS: [Intent; 4] = [
+const INTENTS: [Intent; 5] = [
     Intent::Start,
     Intent::Queue,
     Intent::Steer,
     Intent::Configure,
+    Intent::Interrupt,
 ];
 const LIMIT: usize = 3;
 type Image = (u64, Vec<(Operation, Evidence)>);

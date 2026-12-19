@@ -105,7 +105,8 @@ async function checkLocalView(){
     check(!$('.task-list b b')&&$('.task-list b')?.textContent===item.title,'escape');
     const key=taskKey(list.items[0]);
     await denied('task_probe',{...key,confirmed:true});
-    for(const action of ['status','probe','queue','check'])await denied('task_prepare',{...key,action});
+    await denied('task_interrupt',{...key,confirmed:true,token:'old'});
+    for(const action of ['status','probe','queue','check','turn'])await denied('task_prepare',{...key,action});
     const seen={provider:'codex',runtime:{info:{state:'both'},until:performance.now()+1000}};
     check(runtimeText(seen).includes('答复和审批'),'runtime-summary');
     seen.runtime.until=0;

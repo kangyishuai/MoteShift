@@ -160,6 +160,8 @@ pub(crate) struct Binding {
     pub ticket: String,
     pub scope: String,
     pub receipt: Option<String>,
+    // Only the original transaction knows it inserted a first-use pin.
+    pub created: bool,
 }
 
 impl Store {
@@ -341,7 +343,7 @@ impl Store {
         let target = task.target()?;
         self.db.query_row("SELECT q.serial,q.ticket,q.scope,q.receipt FROM queue_links q JOIN pending p ON p.serial=q.serial JOIN tasks t ON t.id=q.task AND q.scope=t.scope
             WHERE q.task=?1 AND p.device=?2 AND p.host=?3 AND p.session=?4",params![task.id,target.device,target.host,target.session],|row|{
-            Ok(Binding{op:Operation{target,serial:row.get(0)?},ticket:row.get(1)?,scope:row.get(2)?,receipt:row.get(3)?})
+            Ok(Binding{op:Operation{target,serial:row.get(0)?},ticket:row.get(1)?,scope:row.get(2)?,receipt:row.get(3)?,created:false})
         }).map_err(|_|"找不到原操作的回执编号")
     }
 
@@ -358,13 +360,17 @@ impl Store {
         }
         let ticket = format!("mote-{:016x}-{:016x}", local_ref()?, local_ref()?);
         // A queue intent is accepted only when the adapter verified a busy thread.
+        let mut created = false;
         let op=self.reserve_if(task.target()?,true,Intent::Queue,&[Intent::Queue],|db,op|{
             let name:String=db.query_row("SELECT reference FROM tasks WHERE id=?1 AND revision=?2 AND provider='codex'
                 AND instance='local' AND state='running' AND (SELECT revision FROM config WHERE id=1)=?3",
                 params![task.id,task.revision,config],|r|r.get(0)).map_err(|_|FAILED)?;
             if name!=task.entry.reference{return Err(FAILED);}
-            if db.execute("UPDATE tasks SET scope=?1 WHERE id=?2 AND (scope IS NULL OR scope=?1)",
-                params![scope,task.id]).map_err(|_|FAILED)?!=1{return Err("宿主实例已变化，仅允许定位");}
+            created=db.execute("UPDATE tasks SET scope=?1 WHERE id=?2 AND scope IS NULL",
+                params![scope,task.id]).map_err(|_|FAILED)?==1;
+            if !created && !db.query_row("SELECT scope=?1 FROM tasks WHERE id=?2",params![scope,task.id],|r|r.get::<_,bool>(0)).map_err(|_|FAILED)? {
+                return Err("宿主实例已变化，仅允许定位");
+            }
             db.execute("INSERT INTO queue_links VALUES(?1,?2,?3,?4,NULL)",params![op.serial,task.id,ticket,scope]).map_err(|_|FAILED)?;
             Ok(())
         })?;
@@ -373,6 +379,7 @@ impl Store {
             ticket,
             scope,
             receipt: None,
+            created,
         })
     }
 

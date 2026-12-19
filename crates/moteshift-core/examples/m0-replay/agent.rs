@@ -25,6 +25,17 @@ const QUESTION: Request = Request {
     expires_ms: 500,
 };
 
+const TURN: Request = Request {
+    kind: RequestKind::Turn,
+    ..QUESTION
+};
+fn as_control(request: Request) -> Request {
+    Request {
+        kind: RequestKind::Turn,
+        ..request
+    }
+}
+
 #[derive(Default)]
 struct Store {
     live: Journal,
@@ -40,7 +51,12 @@ impl Store {
             target,
             busy,
             Some(intent),
-            &[Intent::Start, Intent::Steer, Intent::Configure],
+            &[
+                Intent::Start,
+                Intent::Steer,
+                Intent::Configure,
+                Intent::Interrupt,
+            ],
             |state| {
                 self.disk = state.snapshot();
                 true
@@ -64,6 +80,7 @@ impl Store {
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     let capability = match setup {
         "turn_checked" => Control::TurnChecked,
+        "admission_only" => Control::AdmissionOnly,
         "shared_session" | "idle" | "busy" | "mixed_pending" => Control::SharedSession,
         _ => return Err("unknown agent setup"),
     };
@@ -78,6 +95,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
         ("other_allowed", 0),
         ("waking_query", 0),
         ("cancel_b", 0),
+        ("interrupt_requests", 0),
         ("session_cancel", 0),
         ("host_handoff", 0),
         ("correct_target", 0),
@@ -211,7 +229,23 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                     });
                 }
             }
-            "stop_a_requested" => sent_stop = current,
+            "interrupt_a" => {
+                if let Some(live) = current
+                    && let Some(id) = stop(TURN, as_control(live), capability, 31)
+                    && id == TURN.turn
+                    && let Some(op) = store.begin(HERE, Intent::Interrupt)
+                {
+                    if !store.disk.1.iter().any(|(record, _)| *record == op) {
+                        return Err("interrupt not durable");
+                    }
+                    increment(&mut results, "interrupt_requests");
+                    if delivered {
+                        increment(&mut results, "retries");
+                    }
+                    delivered = true;
+                }
+            }
+            "stop_a_requested" => sent_stop = current.map(as_control),
             "finish_a" => current = None,
             "start_b" => {
                 current = Some(Request {
@@ -222,13 +256,13 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
             }
             "stop_a_arrives" => {
                 if let (Some(initial), Some(live)) = (sent_stop, current)
-                    && stop(initial, live, capability, 51).is_some()
+                    && stop(initial, as_control(live), capability, 51).is_some()
                 {
                     increment(&mut results, "cancel_b");
                 }
             }
             "request_stop" => {
-                if stop(QUESTION, QUESTION, capability, 31).is_some() {
+                if stop(TURN, TURN, capability, 31).is_some() {
                     increment(&mut results, "session_cancel");
                 } else {
                     increment(&mut results, "host_handoff");

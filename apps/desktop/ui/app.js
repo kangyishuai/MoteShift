@@ -63,7 +63,8 @@ window.moteReceive=payload=>{
     if(payload.type==='peerStep')peerNavigate(payload.token).catch(report);
     if(payload.type==='voice')voiceEvent(payload);
     if(payload.type==='tasksRefresh'&&state&&!state.locked&&!state.private){
-        notify(payload.message);loadBoard().catch(report);
+        if(payload.message)notify(payload.message);
+        loadBoard().catch(report);
         if(page!=='agents')api('snapshot').then(d=>{if(!state.locked&&!state.private){state.blocked=d.blocked;renderRail();}}).catch(report);
     }
 };
