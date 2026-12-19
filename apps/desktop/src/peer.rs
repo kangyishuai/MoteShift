@@ -1,0 +1,890 @@
+//! Own the current connection generation on the foreground UI thread.
+//! No network listener, discovery, key generation or vault access at boot.
+use crate::session::Session;
+use moteshift::{
+    config::Boundary,
+    link::{
+        self, Acknowledgement, Announcement, Candidate, Channel, Command, Direction, Grants,
+        Identity, Incoming, Listener, Pair, Receipt, Receiver, Selection, Switch,
+    },
+    storage::{Result, local_ref},
+};
+use serde_json::{Value, json};
+use std::{
+    net::Ipv4Addr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const CHANGED: &str = "目标或许可已变化，请重新核对";
+const DISABLED: &str = "请先允许局域网处理，并保持轻遥在前台";
+const BUSY: &str = "前一个动作还在等待回执";
+const WINDOW: Duration = Duration::from_secs(900);
+
+pub enum Event {
+    Candidates(Vec<Ipv4Addr>),
+    Offer(Ipv4Addr, Candidate),
+    Error(&'static str),
+    Closed(&'static str),
+    Inbound(Incoming),
+    Outbound(Result<Acknowledgement>),
+}
+
+pub struct Envelope(Switch, Event);
+type Notify = Arc<dyn Fn(Envelope) + Send + Sync + 'static>;
+
+struct Review {
+    token: String,
+    action: String,
+    parameters: Value,
+    revision: u64,
+    deadline: Instant,
+}
+
+struct Pending {
+    token: String,
+    text: String,
+    expires: Instant,
+}
+
+struct Parcel {
+    token: String,
+    text: String,
+}
+
+#[derive(Default)]
+pub struct Peer {
+    local: Option<Ipv4Addr>,
+    remote: Option<Ipv4Addr>,
+    checked: bool,
+    pair: Option<Pair>,
+    gate: Option<Switch>,
+    config: u64,
+    invitation: Option<Identity>,
+    candidate: Option<Candidate>,
+    nearby: Vec<Ipv4Addr>,
+    receiver: Option<Grants>,
+    channel: Option<Channel>,
+    selected: Option<Selection>,
+    control: String,
+    pending: Option<Pending>,
+    review: Option<Review>,
+    received: Option<Parcel>,
+    page: Option<(String, Incoming)>,
+    sending: bool,
+    status: &'static str,
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        self.stop(false);
+    }
+}
+
+fn token() -> Result<String> {
+    Ok(format!("{:016x}{:016x}", local_ref()?, local_ref()?))
+}
+fn addr(r: &Value, key: &str) -> Result<Ipv4Addr> {
+    r[key]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .filter(|ip| link::private(*ip))
+        .ok_or("请填写有效的内网 IPv4 地址")
+}
+fn local(r: &Value) -> Result<Ipv4Addr> {
+    let ip = addr(r, "local")?;
+    if !link::interfaces()?.contains(&ip) {
+        return Err("网卡已变化，请重新选择");
+    }
+    Ok(ip)
+}
+fn confirm(r: &Value) -> Result<()> {
+    if r["confirmed"] != true {
+        return Err("请先核对本次操作");
+    }
+    Ok(())
+}
+fn active(s: &Session) -> bool {
+    !s.testing
+        && !s.private_context()
+        && s.preferences.boundary >= Boundary::Lan
+        && s.call(json!({"type":"foreground"}))
+            .is_ok_and(|v| v["active"] == true)
+}
+fn transmit(event: Event, gate: &Switch, post: &Notify) {
+    if gate.check().is_ok() {
+        post(Envelope(gate.clone(), event));
+    }
+}
+fn invitation(
+    listener: Listener,
+    ip: Ipv4Addr,
+    card: link::Card,
+    discover: bool,
+    gate: Switch,
+    post: Notify,
+) {
+    let announce = if discover && gate.check().is_ok() {
+        match Announcement::start(ip, &gate) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                transmit(Event::Error(e), &gate, &post);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    while gate.check().is_ok() {
+        if let Some(a) = &announce {
+            let found = a.candidates();
+            if !found.is_empty() {
+                transmit(Event::Candidates(found), &gate, &post);
+            }
+        }
+        match listener.poll(&gate, None) {
+            Ok(Some(raw)) => {
+                if let Ok((from, other)) = link::answer(raw, &card, &gate) {
+                    transmit(Event::Offer(from, other), &gate, &post);
+                    break;
+                }
+            }
+            Err(e) => {
+                transmit(Event::Closed(e), &gate, &post);
+                break;
+            }
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(75));
+    }
+}
+
+fn receive(
+    listener: Listener,
+    remote: Ipv4Addr,
+    pair: Pair,
+    mut target: Receiver,
+    gate: Switch,
+    post: Notify,
+) {
+    while gate.check().is_ok() {
+        match listener.poll(&gate, Some(remote)) {
+            Ok(Some(raw)) => {
+                let outcome = link::receive(raw, &pair, &gate, &mut target, |request| {
+                    transmit(Event::Inbound(request), &gate, &post)
+                });
+                if outcome.is_err() {
+                    transmit(
+                        Event::Error("未完成双向核验或没有收到完整回执"),
+                        &gate,
+                        &post,
+                    );
+                }
+            }
+            Err(e) => {
+                transmit(Event::Closed(e), &gate, &post);
+                break;
+            }
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(45));
+    }
+}
+
+impl Peer {
+    pub fn stop(&mut self, forget: bool) {
+        if let Some(s) = self.gate.take() {
+            s.stop();
+        }
+        self.status = if self.sending {
+            "已停止后续动作。已交付的内容可能送达，请在另一端核对。"
+        } else {
+            "已停止双机操作"
+        };
+        self.review = None;
+        self.channel = None;
+        self.selected = None;
+        self.sending = false;
+        self.receiver = None;
+        self.invitation = None;
+        self.candidate = None;
+        self.nearby.clear();
+        self.pending = None;
+        self.control.clear();
+        self.page = None;
+        self.received = None;
+        if forget {
+            self.pair = None;
+            self.checked = false;
+            self.remote = None;
+            self.local = None;
+        }
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        [
+            self.gate.as_ref().map(Switch::expires),
+            self.selected.as_ref().map(Selection::expires),
+            self.pending.as_ref().map(|p| p.expires),
+            self.review.as_ref().map(|v| v.deadline),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+    pub fn expire(&mut self) -> bool {
+        if self
+            .review
+            .as_ref()
+            .is_some_and(|x| x.deadline <= Instant::now())
+        {
+            self.review = None;
+            self.status = "确认已过期，请重新选择";
+            return true;
+        }
+        if self.gate.as_ref().is_some_and(|g| g.check().is_err())
+            || self
+                .selected
+                .as_ref()
+                .is_some_and(|s| s.expires() <= Instant::now())
+        {
+            self.stop(false);
+            self.status = "授权时间已到，双机控制已停止。已交付的内容请在另一端核对。";
+            return true;
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.expires <= Instant::now())
+        {
+            self.pending = None;
+            self.status = "草稿确认过期，请重新核对";
+            return true;
+        }
+        false
+    }
+
+    pub fn state(&self) -> Value {
+        let offer = self.candidate.as_ref().map(Candidate::card);
+        let mine = self.invitation.as_ref().map(Identity::public);
+        let this = mine
+            .as_ref()
+            .or_else(|| self.pair.as_ref().map(Pair::local));
+        let other = offer.or_else(|| self.pair.as_ref().map(Pair::peer));
+        let describe = |c: &link::Card| json!({"name":c.name(),"print":c.fingerprint().ok()});
+        let seconds = |until: Instant| until.saturating_duration_since(Instant::now()).as_secs();
+        json!({"type":"peer","checked":self.checked,"paired":self.pair.is_some(),
+            "local":self.local,"remote":self.remote,"offering":self.invitation.is_some(),
+            "mine":this.map(describe),"other":other.map(describe),"nearby":self.nearby,
+            "candidate":offer.is_some(),"incoming":self.received.as_ref().map(|p|json!({"token":p.token,"text":p.text})),
+            "previewing":self.pending.is_some(),"reviewing":self.review.is_some(),"receiving":self.receiver,"selected":self.selected.as_ref().map(Selection::grants),
+            "control":self.control,"sending":self.sending,"status":self.status,
+            "remaining":self.selected.as_ref().map(|s|seconds(s.expires())).or_else(||self.gate.as_ref().map(|g|seconds(g.expires())))})
+    }
+
+    fn gate(&self) -> Result<&Switch> {
+        let sw = self.gate.as_ref().ok_or(CHANGED)?;
+        sw.check()?;
+        Ok(sw)
+    }
+
+    fn send(&mut self, op: Command, post: Notify) -> Result<()> {
+        if self.sending {
+            return Err(BUSY);
+        }
+        let gate = self.gate()?.clone();
+        let action =
+            self.channel
+                .as_ref()
+                .ok_or(CHANGED)?
+                .prepare(&gate, self.selected.as_ref(), op)?;
+        self.control.clear();
+        self.pending = None;
+        std::thread::Builder::new()
+            .name("mote-peer-send".into())
+            .spawn(move || {
+                let received = action.send();
+                transmit(Event::Outbound(received), &gate, &post);
+            })
+            .map_err(|_| "无法发送请求")?;
+        self.sending = true;
+        self.status = "正在核验身份，等待对方回执";
+        Ok(())
+    }
+
+    fn begin(
+        &mut self,
+        s: &Session,
+        ip: Ipv4Addr,
+        remote: Option<Ipv4Addr>,
+        span: Duration,
+    ) -> Switch {
+        self.stop(false);
+        self.config = s.revision;
+        self.local = Some(ip);
+        self.remote = remote;
+        let gate = Switch::window(span);
+        self.gate = Some(gate.clone());
+        gate
+    }
+
+    fn current(&self, s: &Session) -> bool {
+        active(s)
+            && self.config == s.revision
+            && s.store.settings().is_ok_and(|(v, _)| v == self.config)
+    }
+
+    pub fn event(&mut self, s: &Session, Envelope(gate, event): Envelope) -> Option<Value> {
+        if !self.gate.as_ref().is_some_and(|g| g.same(&gate)) {
+            return None;
+        }
+        if self.expire() || !self.current(s) {
+            self.stop(s.private_context());
+            return Some(self.state());
+        }
+        match event {
+            Event::Candidates(list) => {
+                if self.invitation.is_none() || self.candidate.is_some() {
+                    return None;
+                }
+                let n = self.nearby.len();
+                for ip in list {
+                    if self.nearby.len() < 12 && !self.nearby.contains(&ip) {
+                        self.nearby.push(ip);
+                    }
+                }
+                if self.nearby.len() == n {
+                    return None;
+                }
+            }
+            Event::Offer(ip, card) => {
+                if self.invitation.is_none() || self.candidate.is_some() {
+                    return None;
+                }
+                self.sending = false;
+                self.remote = Some(ip);
+                self.candidate = Some(card);
+                self.status = "请当面对照两台电脑的指纹";
+            }
+            Event::Inbound(request) => {
+                self.receiver?;
+                if request.direction().is_some() {
+                    let id = token().ok()?;
+                    self.page = Some((id.clone(), request));
+                    return Some(json!({"type":"peerStep","token":id}));
+                }
+                request.apply(&gate, |c| match c {
+                    Command::Select {} => {
+                        self.status = "对方已连接，可在允许范围内操作";
+                        true
+                    }
+                    Command::Draft { text }
+                        if self.received.is_none() && self.receiver.is_some_and(|g| g.text) =>
+                    {
+                        let Ok(id) = token() else {
+                            return false;
+                        };
+                        self.received = Some(Parcel { token: id, text });
+                        self.status = "收到一份文字，尚未写入草稿";
+                        true
+                    }
+                    _ => false,
+                });
+            }
+            Event::Outbound(result) => {
+                if !self.sending {
+                    return None;
+                }
+                self.sending = false;
+                match result {
+                    Ok(ack) => {
+                        let Ok(next) = token() else {
+                            self.stop(false);
+                            return Some(self.state());
+                        };
+                        self.selected = Some(ack.selected);
+                        self.control = next;
+                        self.status = match ack.receipt {
+                            Receipt::Ready => "已确认这台电脑，可以开始操作",
+                            Receipt::Stored => "文字已放进对方的轻遥收件区",
+                            Receipt::Moved => "对方已接收翻页请求",
+                            Receipt::Refused => "对方拒绝了请求",
+                        };
+                    }
+                    Err(e) => {
+                        self.stop(false);
+                        self.status = e;
+                    }
+                }
+            }
+            Event::Error(e) => {
+                self.status = e;
+            }
+            Event::Closed(e) => {
+                self.stop(false);
+                self.status = e;
+            }
+        }
+        Some(self.state())
+    }
+
+    fn load(&mut self, s: &Session) -> Result<()> {
+        if self.gate.is_some() {
+            return Err("请先停止当前连接");
+        }
+        let mut item = s.call(json!({"type":"vaultGet","slot":Pair::slot()}))?;
+        if item["missing"] == true {
+            self.pair = None;
+            self.status = "本机尚未配对";
+        } else {
+            let raw = item["value"].as_str().ok_or("系统配对记录不可用")?;
+            self.pair = Some(Pair::from_vault(raw)?);
+            item["value"] = Value::Null;
+            self.status = "已恢复配对，接收权限仍然关闭";
+        }
+        self.checked = true;
+        Ok(())
+    }
+
+    fn set_pair(&mut self, s: &Session, r: &Value) -> Result<()> {
+        confirm(r)?;
+        let fingerprint = r["fingerprint"].as_str().ok_or(CHANGED)?;
+        if !self.current(s) || self.pair.is_some() || !self.checked {
+            return Err(CHANGED);
+        }
+        let gate = self.gate()?.clone();
+        let card = self.candidate.take().ok_or(CHANGED)?;
+        let agreed = card.approve(self.invitation.as_ref().ok_or(CHANGED)?, &gate, fingerprint)?;
+        let saved = agreed.seal_for_vault()?;
+        // Stop advertising before any credential manager prompt.
+        self.stop(false);
+        s.call(json!({"type":"vaultSet","slot":Pair::slot(),"value":saved.as_str()}))?;
+        self.pair = Some(agreed);
+        self.checked = true;
+        self.status = "本机已保存配对，对方也需确认。接收权限默认关闭。";
+        Ok(())
+    }
+
+    fn refresh_allowed(&self, s: &Session, r: &Value) -> Result<()> {
+        if !active(s)
+            || s.store.settings()?.0 != s.revision
+            || r["revision"].as_u64() != Some(s.revision)
+        {
+            return Err(DISABLED);
+        }
+        Ok(())
+    }
+
+    fn authorize(&mut self, action: &str, r: &Value, revision: u64) -> Result<Value> {
+        let v = self.review.take().ok_or(CHANGED)?;
+        if v.deadline <= Instant::now()
+            || v.revision != revision
+            || r["grant"] != v.token
+            || v.action != action
+            || r["confirmed"] != true
+        {
+            return Err(CHANGED);
+        }
+        // Ignore all parameters supplied at redemption. Restore the frozen
+        // operation exactly as it was presented for confirmation.
+        let mut restored = v.parameters;
+        restored["confirmed"] = json!(true);
+        restored["revision"] = json!(revision);
+        Ok(restored)
+    }
+
+    pub fn handle(
+        &mut self,
+        s: &mut Session,
+        r: &Value,
+        post: Notify,
+        recording: bool,
+    ) -> Result<Option<Value>> {
+        let before = self.gate.is_some();
+        let ans = self.process(s, r, post, recording);
+        if ans.is_err() && !before && self.gate.is_some() {
+            self.stop(false);
+            self.status = "连接未开启，请检查所选地址和端口后重试";
+        }
+        ans
+    }
+
+    fn process(
+        &mut self,
+        s: &mut Session,
+        r: &Value,
+        post: Notify,
+        recording: bool,
+    ) -> Result<Option<Value>> {
+        let kind = r["type"].as_str().unwrap_or("");
+        if self.received.is_some()
+            && matches!(
+                kind,
+                "save"
+                    | "rollback"
+                    | "import_apply"
+                    | "task_probe"
+                    | "task_confirm"
+                    | "voice_start"
+            )
+        {
+            let revoke = kind == "save"
+                && (r["preferences"]["boundary"] == "local"
+                    || r["preferences"]["private_apps"] != json!(s.preferences.private_apps));
+            if !revoke {
+                return Err("有未处理的来稿。请在双机互联中采用或丢弃后再操作。");
+            }
+        }
+        if matches!(
+            kind,
+            "lock"
+                | "emergency"
+                | "private"
+                | "save"
+                | "rollback"
+                | "import_apply"
+                | "task_probe"
+                | "task_confirm"
+                | "voice_start"
+        ) {
+            self.stop(matches!(kind, "lock" | "private"));
+        }
+        if matches!(kind, "draft" | "voice_adopt") {
+            self.pending = None;
+        }
+        if !kind.starts_with("peer_") {
+            return Ok(None);
+        }
+        self.expire();
+        if kind == "peer_stop" {
+            self.stop(false);
+            return Ok(Some(self.state()));
+        }
+        if s.private_context() {
+            self.stop(true);
+            return Err(DISABLED);
+        }
+        if kind == "peer_state" {
+            return Ok(Some(self.state()));
+        }
+        if s.testing {
+            return Err("自测模式不会打开局域网或系统凭据");
+        }
+        if kind == "peer_review" {
+            let action = r["action"].as_str().ok_or(CHANGED)?;
+            self.review = None;
+            if !matches!(
+                action,
+                "peer_invite"
+                    | "peer_exchange"
+                    | "peer_receive"
+                    | "peer_select"
+                    | "peer_forget"
+                    | "peer_trust"
+            ) || !r["params"].is_object()
+                || self.sending
+                || r["params"].to_string().len() > 1200
+            {
+                return Err(CHANGED);
+            }
+            if action != "peer_forget" {
+                self.refresh_allowed(s, r)?;
+            } else if s.call(json!({"type":"foreground"}))?["active"] != true {
+                return Err(CHANGED);
+            }
+            let grant = token()?;
+            self.review = Some(Review {
+                token: grant.clone(),
+                action: action.to_string(),
+                parameters: r["params"].clone(),
+                revision: s.revision,
+                deadline: Instant::now() + Duration::from_secs(45),
+            });
+            return Ok(Some(json!({"grant":grant})));
+        }
+        if kind == "peer_cancel_review" {
+            self.review = None;
+            return Ok(Some(self.state()));
+        }
+        let verified;
+        let r = if matches!(
+            kind,
+            "peer_invite"
+                | "peer_exchange"
+                | "peer_receive"
+                | "peer_select"
+                | "peer_forget"
+                | "peer_trust"
+        ) {
+            verified = self.authorize(kind, r, s.revision)?;
+            &verified
+        } else {
+            r
+        };
+        if kind == "peer_forget" {
+            if s.call(json!({"type":"foreground"}))?["active"] != true {
+                return Err(CHANGED);
+            }
+            confirm(r)?;
+            self.stop(true);
+            s.call(json!({"type":"vaultForget","slot":Pair::slot()}))?;
+            self.checked = true;
+            self.status = "本机身份和信任关系已删除。下次须重新配对。";
+            return Ok(Some(self.state()));
+        }
+        if kind == "peer_decline" {
+            self.pending = None;
+            return Ok(Some(self.state()));
+        }
+        self.refresh_allowed(s, r)?;
+        if recording {
+            return Err("请先停止收音，然后再操作双机");
+        }
+        if self.sending && kind != "peer_accept_page" {
+            return Err(BUSY);
+        }
+        match kind {
+            "peer_prepare" => {
+                self.load(s)?;
+                let mut state = self.state();
+                state["interfaces"] = json!(link::interfaces()?);
+                return Ok(Some(state));
+            }
+            "peer_invite" => {
+                confirm(r)?;
+                if !self.checked || self.pair.is_some() || self.gate.is_some() {
+                    return Err(CHANGED);
+                }
+                let ip = local(r)?;
+                let identity = Identity::create(r["name"].as_str().ok_or("请填本机别名")?)?;
+                let card = identity.public();
+                let discover = r["discover"] == true;
+                let gate = self.begin(s, ip, None, Duration::from_secs(120));
+                let listener = Listener::pairing(ip, &gate)?;
+                std::thread::Builder::new()
+                    .name("mote-pair".into())
+                    .spawn(move || invitation(listener, ip, card, discover, gate, post))
+                    .map_err(|_| "无法开启配对")?;
+                self.invitation = Some(identity);
+                self.status = "等待对方连接。请在两分钟内完成配对。";
+            }
+            "peer_exchange" => {
+                confirm(r)?;
+                if self.candidate.is_some() {
+                    return Err(CHANGED);
+                }
+                let card = self.invitation.as_ref().ok_or(CHANGED)?.public();
+                let from = self.local.ok_or(CHANGED)?;
+                let remote = addr(r, "remote")?;
+                let gate = self.gate()?.clone();
+                std::thread::Builder::new()
+                    .name("mote-invite".into())
+                    .spawn(move || {
+                        let event = match link::exchange(from, remote, &card, &gate) {
+                            Ok(c) => Event::Offer(remote, c),
+                            Err(e) => Event::Closed(e),
+                        };
+                        transmit(event, &gate, &post);
+                    })
+                    .map_err(|_| "无法发起配对")?;
+                self.sending = true;
+                self.status = "正在交换公开身份，请稍候";
+            }
+            "peer_trust" => self.set_pair(s, r)?,
+            "peer_receive" | "peer_select" => {
+                confirm(r)?;
+                let pair = self.pair.clone().ok_or("请先配对")?;
+                if r["fingerprint"] != pair.peer().fingerprint()? || self.gate.is_some() {
+                    return Err(CHANGED);
+                }
+                let ip = local(r)?;
+                let remote = addr(r, "remote")?;
+                link::validate_route(ip, remote)?;
+                if kind == "peer_receive" {
+                    let grants = Grants {
+                        text: r["text"] == true,
+                        pages: r["pages"] == true,
+                    };
+                    let rx = Receiver::new(grants)?;
+                    let gate = self.begin(s, ip, Some(remote), WINDOW);
+                    let listener = Listener::secured(ip, &gate)?;
+                    std::thread::Builder::new()
+                        .name("mote-receive".into())
+                        .spawn(move || receive(listener, remote, pair, rx, gate, post))
+                        .map_err(|_| "无法开启接收")?;
+                    self.receiver = Some(grants);
+                    self.status = "等待这台电脑。失焦、锁定或手动停止都会关闭接收。";
+                } else {
+                    let channel = Channel::new(pair, ip, remote)?;
+                    self.begin(s, ip, Some(remote), WINDOW);
+                    self.channel = Some(channel);
+                    self.send(Command::Select {}, post)?;
+                }
+            }
+            "peer_preview" => {
+                let target = self.selected.as_ref().ok_or(CHANGED)?;
+                if !target.grants().text
+                    || r["control"] != self.control
+                    || r["text"] != s.scratch
+                    || s.scratch.trim().is_empty()
+                    || s.scratch.len() > 16384
+                {
+                    return Err("请核对目标和正文，草稿上限为 16 KiB");
+                }
+                let token = token()?;
+                self.pending = Some(Pending {
+                    token: token.clone(),
+                    text: s.scratch.clone(),
+                    expires: target
+                        .expires()
+                        .min(Instant::now() + Duration::from_secs(45)),
+                });
+                return Ok(Some(
+                    json!({"token":token,"text":s.scratch,"to":self.pair.as_ref().map(|p|p.peer().name())}),
+                ));
+            }
+            "peer_confirm" => {
+                confirm(r)?;
+                let p = self.pending.take().ok_or(CHANGED)?;
+                if p.token != r["token"]
+                    || p.expires <= Instant::now()
+                    || s.scratch != p.text
+                    || self.control != r["control"]
+                {
+                    return Err(CHANGED);
+                }
+                self.send(Command::Draft { text: p.text }, post)?;
+            }
+            "peer_page" => {
+                if r["control"] != self.control || self.selected.is_none() {
+                    return Err(CHANGED);
+                }
+                let direction = serde_json::from_value::<Direction>(r["direction"].clone())
+                    .map_err(|_| CHANGED)?;
+                self.send(Command::Page { direction }, post)?;
+            }
+            "peer_accept_page" => {
+                let (token, request) = self.page.take().ok_or(CHANGED)?;
+                if token != r["token"] || !self.receiver.is_some_and(|g| g.pages) {
+                    return Err(CHANGED);
+                }
+                let direction = request.direction().ok_or(CHANGED)?;
+                let remaining = request.remaining().as_millis() as u64;
+                if !request.apply(self.gate()?, |op| matches!(op, Command::Page { .. })) {
+                    return Err(CHANGED);
+                }
+                return Ok(Some(json!({"direction":direction,"remaining":remaining})));
+            }
+            "peer_adopt" | "peer_discard" => {
+                let parcel = self.received.as_ref().ok_or(CHANGED)?;
+                if r["token"] != parcel.token {
+                    return Err(CHANGED);
+                }
+                if kind == "peer_adopt" {
+                    confirm(r)?;
+                    if r["before"] != s.scratch {
+                        return Err("当前草稿已变化，请重新核对");
+                    }
+                    let mut body = s.scratch.clone();
+                    if !body.is_empty() {
+                        body.push('\n');
+                    }
+                    body.push_str(&parcel.text);
+                    if body.len() > 65536 {
+                        return Err("合并后超长，请先处理当前草稿");
+                    }
+                    s.scratch = body;
+                }
+                self.received = None;
+                self.status = if kind == "peer_adopt" {
+                    "已放入本机草稿，未写入其他应用"
+                } else {
+                    "已丢弃来稿"
+                };
+            }
+            _ => return Err("不支持该跨机操作"),
+        }
+        Ok(Some(self.state()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn proof() -> Review {
+        Review {
+            action: "peer_receive".into(),
+            parameters: json!({"text":true,"pages":false}),
+            revision: 4,
+            deadline: Instant::now() + Duration::from_secs(2),
+            token: "once".into(),
+        }
+    }
+    #[test]
+    fn required_grant_can_only_redeem_the_reviewed_operation() -> Result<()> {
+        let mut p = Peer::default();
+        p.review = Some(proof());
+        let r = json!({"grant":"once","confirmed":true,"pages":true});
+        let check = p.authorize("peer_receive", &r, 4)?;
+        assert_eq!(check["text"], true);
+        assert_eq!(check["pages"], false);
+        assert!(p.authorize("peer_receive", &r, 4).is_err());
+        p.review = Some(proof());
+        assert!(p.authorize("peer_forget", &r, 4).is_err());
+        p.review = Some(proof());
+        assert!(p.authorize("peer_receive", &r, 5).is_err());
+        p.review = Some(proof());
+        p.stop(false);
+        assert!(p.authorize("peer_receive", &r, 4).is_err());
+        p.review = Some(Review {
+            deadline: Instant::now(),
+            ..proof()
+        });
+        assert!(p.expire());
+        assert!(p.authorize("peer_receive", &r, 4).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn self_test_cannot_open_a_listener_or_read_the_vault() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("mote-test-link-{}", local_ref()?));
+        let mut s = Session::new(moteshift::storage::Store::open(&dir)?, true)?;
+        let mut p = Peer::default();
+        for command in [
+            "peer_prepare",
+            "peer_review",
+            "peer_forget",
+            "peer_receive",
+            "peer_trust",
+            "peer_select",
+            "peer_page",
+            "peer_confirm",
+        ] {
+            assert!(
+                p.handle(
+                    &mut s,
+                    &json!({"type":command,"confirmed":true}),
+                    Arc::new(|_| panic!("illegal effect")),
+                    false
+                )
+                .is_err()
+            );
+            assert!(p.deadline().is_none());
+        }
+        p.received = Some(Parcel {
+            text: "synthetic".into(),
+            token: token()?,
+        });
+        for action in ["voice_start", "rollback", "task_probe"] {
+            assert!(
+                p.handle(&mut s, &json!({"type":action}), Arc::new(|_| {}), false)
+                    .is_err()
+            );
+            assert!(p.received.is_some());
+        }
+        p.handle(&mut s, &json!({"type":"lock"}), Arc::new(|_| {}), false)?;
+        assert!(p.received.is_none());
+        drop(s);
+        std::fs::remove_dir_all(dir).map_err(|_| "fixture")
+    }
+}

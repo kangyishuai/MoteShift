@@ -7,6 +7,8 @@ mod desktop;
 mod inbox;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod media;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod peer;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod session;
 

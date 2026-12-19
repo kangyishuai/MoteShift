@@ -17,7 +17,7 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const native=(type,data={})=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_cancel','voice_discard','speech_stop','vault_remove','task_abort'].includes(type);
+    const urgent=['lock','private','emergency','voice_cancel','voice_discard','speech_stop','vault_remove','task_abort','peer_stop'].includes(type);
     if(calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
     const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},120000);
     calls.set(id,{resolve,reject,timeout});
@@ -46,6 +46,8 @@ window.moteReceive=payload=>{
     if(payload.type==='page')go(payload.page);
     if(payload.type==='error')notify(payload.message,true);
     if(payload.type==='refresh'){locking=false;dismiss();refresh().catch(report);if(payload.message)notify(payload.message);}
+    if(payload.type==='peer')peerState(payload);
+    if(payload.type==='peerStep')peerNavigate(payload.token).catch(report);
     if(payload.type==='voice')voiceEvent(payload);
     if(payload.type==='tasksRefresh'&&state&&!state.locked&&!state.private){
         notify(payload.message);loadBoard().catch(report);
@@ -84,6 +86,8 @@ function dismiss(){if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
     if(taskPreview)abortTask();
+    if(peerReview){peerReview='';peerApi('cancel_review').catch(()=>{});}
+    if(peerConfirm){peerConfirm='';peerApi('decline').catch(()=>{});}
     dom.dialog.replaceChildren();dialogCommit=null;
     delete actions.restoreText;
     if(lastFocus?.isConnected)lastFocus.focus();else dom.page.focus({preventScroll:true});});
@@ -92,7 +96,7 @@ function renderRail(){
     dom.rail.innerHTML='<div class="brand">'+emblem()+'<div><strong>轻遥</strong><small>MoteShift</small></div></div>'+
         '<nav aria-label="工作区">'+['home','windows','voice','agents'].map(link).join('')+'<div class="navlabel">设备</div>'+link('remote')+link('peer')+'</nav>'+
         '<div class="rail-bottom">'+link('settings')+btn(state.locked?'unlock':'lock',state.locked?'解锁':'口袋锁','lock','nav')+
-        '<div class="machine">'+icon('peer')+'<div><strong>'+h(hostName())+'</strong><small>'+(state.private?'隐私模式':'仅控制本机')+'</small></div></div></div>';
+        '<div class="machine">'+icon('peer')+'<div><strong>'+h(hostName())+'</strong><small>'+(state.private?'隐私模式':h(peerSummary()))+'</small></div></div></div>';
 }
 function appearance(){
     const p=state.preferences;
@@ -104,20 +108,22 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>state&&
 function cover(){
     contextVersion++;dismiss();cancelGestures();
     activeView++;winList=[];voiceStatus={phase:'idle'};delete actions.restoreText;
-    clearTasks();state.locked=true;state.draft='';
+    peerClear();clearTasks();state.locked=true;state.draft='';
     render();
 }
 function render(){
     cancelGestures();appearance();renderRail();
     let inner=locking?empty('lock','正在请求停止','等待本机确认，请勿继续操作。'):state.locked?empty('lock','轻遥已锁定','自定义动作和录音已暂停。系统仍可能响应遥控器原键。',btn('unlock','解锁轻遥','lock','primary')):
         ({home,remote,windows,agents,voice,settings,peer})[page]();
-    dom.page.innerHTML='<div class="wrap">'+inner+'</div>';
+    dom.page.innerHTML='<div class="wrap">'+peerBanner()+inner+'</div>';
     if(!state.locked && page==='windows')renderWindows();
 }
 function go(key){
     if(!Object.hasOwn(pages,key))return;
     if(page==='voice'&&key!=='voice'&&voiceStatus.phase!=='idle'){api('voice_cancel',{job:voiceStatus.job}).then(voiceEvent).catch(report);}
     if(page==='windows'&&key!=='windows'){api('leave_windows').catch(()=>{});}
+    peerPress=null;
+    if(page==='peer'&&key!=='peer'&&peers.offering)peerDo('stop').catch(report);
     if(page==='agents'){if(key!==page)abortTask();clearTasks();}
     cancelGestures();
     dismiss();page=key;activeView++;
@@ -126,6 +132,7 @@ function go(key){
     if(state.locked)return;
     if(page==='voice'&&!state.private)api('voice_state').then(voiceEvent).catch(report);
     if(page==='windows')listWindows().catch(report);
+    if(page==='peer'&&peerReady())peerDo('state').catch(report);
     if(page==='agents'){apps().catch(report);loadBoard().catch(report);}
 }
 async function refresh(){
@@ -230,12 +237,6 @@ function voice(){
         '<span class="grow"></span>'+btn('clear','清空','','quiet')+btn('copy','复制文字','copy','primary',state.private?'disabled':'')+'</div>'+
         '<div class="small" id="draftHint">'+h(p.history_minutes?'只有手动保存才写入历史。':'未启用历史记录。退出轻遥后将清空本次草稿。')+'</div></section></div>';
 }
-function peer(){
-    return title('双机互联','每次操作只交给明确选择的一端。')+
-        '<div class="stack"><section class="panel"><div class="spread"><h2>'+h(hostName())+'</h2>'+badge('本机控制','good')+'</div>'+
-        '<p>遥控器跟随接入电脑。配对其他设备后才能切换目标。</p></section>'+
-        '<section class="panel">'+empty('peer','未连接其他电脑','局域网控制默认关闭。请先在双方打开轻遥并核对设备身份。',jump('settings','查看本机设置'))+'</section></div>';
-}
 const serviceKinds={asr:'语音识别',llm:'文字整理',tts:'朗读',agent:'助手'};
 function settings(){
     const p=state.preferences;
@@ -333,7 +334,7 @@ const actions={
     practice,lock:async()=>{locking=true;cover();try{state=await api('lock');}catch(e){notify('未确认停止，请使用托盘急停',true);return;}finally{locking=false;}go('home');},
     unlock:()=>confirmDialog('解锁轻遥','<p>请确认遥控器已拿稳。解锁不会重放之前的按键或口述。</p>','确认解锁',async()=>{state=await api('unlock');render();}),
     private:()=>confirmDialog(state.private?'退出隐私模式':'打开隐私模式','<p>切换模式会立即清空当前草稿，并取消正在进行的收音和识别。已交付的内容不能召回。</p>','清空并切换',async()=>{
-        clearTasks();contextVersion++;voiceStatus={phase:'idle'};state=await api('private',{enabled:!state.private});render();if(page==='agents')await loadBoard();
+        peerClear();clearTasks();contextVersion++;voiceStatus={phase:'idle'};state=await api('private',{enabled:!state.private});render();if(page==='agents')await loadBoard();
     },true),
     windows:listWindows,focus:async b=>{const a=await api('focus',{id:b.dataset.key});notify(a.message||'已请求切换');},
     help:b=>api('help',{key:b.dataset.key}),launch:async b=>{await api('launch',{app:b.dataset.key});notify('已请求打开应用');},
@@ -407,6 +408,7 @@ const actions={
         if(a.text===state.draft){notify('未发现可替换的词条');return;}
         confirmDialog('核对词表修改','<p class="limit">'+h(a.text)+'</p>'+(a.risks.length?'<p class="alert">'+h(a.risks.join('、'))+'</p>':''),'采用修改',()=>setDraft(a.text,true));
     },
+    ...peerActions(),
     ...taskActions(),
     ...mediaActions()
 };
@@ -428,6 +430,7 @@ document.addEventListener('change',e=>{
     const id=e.target.id;
     if(id==='flowSelect')update({workflow:e.target.value}).catch(report);
     if(id==='dictionary')update({dictionary:e.target.value}).catch(report);
+    if(id==='printsAgree'){const b=$('[data-action="peerTrust"]');if(b)b.disabled=!e.target.checked;}
     if(id==='boundary'){
         const next=e.target.value;e.target.value=state.preferences.boundary;
         confirmDialog('更改处理范围','<p>将改为“'+h(modeNames[next])+'”。仅修改允许范围，不会主动发送内容。</p>','确认更改',()=>update({boundary:next}));
@@ -483,6 +486,10 @@ for(const op of ['copy','cut','dragstart'])document.addEventListener(op,e=>{
 document.addEventListener('contextmenu',e=>{if(state?.private||state?.locked)e.preventDefault();});
 document.addEventListener('keydown',e=>{
     if(!state)return;
+    if(e.key==='Escape'&&page==='peer'&&peerActive()&&!dom.dialog.open){
+        e.preventDefault();if(!e.repeat)actions.peerStop().catch(report);return;
+    }
+    if(peerKey(e,true))return;
     const logical=e.key==='Enter'?'ok':keyMap[e.code];
     if((pendingTap&&logical!==pendingTap.key)||(pressed&&pressed.key!==logical))cancelGestures();
     if((e.ctrlKey||e.metaKey)&&e.key===','){e.preventDefault();go('settings');return;}
@@ -516,6 +523,7 @@ document.addEventListener('keydown',e=>{
     }
 });
 document.addEventListener('keyup',e=>{
+    if(state&&peerKey(e,false))return;
     if(pressed && (keyMap[e.code]===pressed.key || (e.key==='Enter'&&pressed.key==='ok'))){
         const saved=pressed;pressed=null;e.preventDefault();
         if(!sameFocus(saved))return;
@@ -526,6 +534,8 @@ document.addEventListener('keyup',e=>{
     if(dom.dialog.open&&$('#practice')&&keyMap[e.code])$('#practiceHint').textContent='窗口收到松开。本次没有执行动作。';
 });
 window.addEventListener('blur',()=>{
+    peerPress=null;
+    if(peerReview||peerConfirm||peerActive()&&dom.dialog.open){peerConfirm='';dismiss();}
     cancelGestures();
     if(dom.dialog.open&&($('#practice')||taskPreview))dismiss();
     if(page==='agents'&&board?.items.some(t=>t.scope))abortTask();

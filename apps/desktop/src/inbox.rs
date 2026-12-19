@@ -233,7 +233,7 @@ impl Inbox {
         if !kind.starts_with("task_") {
             return Ok(None);
         }
-        if session.locked || session.sensitive {
+        if session.private_context() {
             return Err("隐私或锁定状态下暂不显示会话");
         }
         if self.running.is_some() && !matches!(kind, "task_list" | "task_abort") {

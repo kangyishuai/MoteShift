@@ -61,6 +61,7 @@ def mac(root: Path, binary: Path, host: str) -> Path:
             "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "14.0",
             "NSBluetoothAlwaysUsageDescription": "核对你选择的遥控器及其语音通路。需要在轻遥内主动开始收音。",
             "NSMicrophoneUsageDescription": "仅在你选择电脑麦克风并主动录音时，用于口述文字。",
+            "NSBonjourServices": ["_moteshift._tcp"],
             "NSLocalNetworkUsageDescription": "在你启用双机互联后查找和连接经确认的电脑。",
         }, stream)
     checked("iconutil", "-c", "icns", icon.mac(root), "-o", resources / "MoteShift.icns")

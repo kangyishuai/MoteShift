@@ -710,6 +710,21 @@
         "wake": 0,
         "append": 0
       }
+    },
+    {
+      "id": "panel-old-receiver",
+      "rule": "panel",
+      "scenario": "T27",
+      "context": "切换接收端后，原控制窗口的迟到选择不得派发面板操作",
+      "setup": "panel_open",
+      "events": [
+        "route_generation_revoked",
+        "stale_panel_action"
+      ],
+      "expect": {
+        "panel": 0,
+        "confirm_hint": 0
+      }
     }
   ]
 }

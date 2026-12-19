@@ -144,6 +144,9 @@ impl Media {
             }
         }
     }
+    pub fn capturing(&self) -> bool {
+        self.capture.is_some()
+    }
     pub fn needs_foreground(&self) -> bool {
         self.capture.is_some()
             || !self.workers.is_empty()
@@ -154,15 +157,7 @@ impl Media {
         if session.testing {
             return Err("自测模式不连接真实服务");
         }
-        if session.sensitive
-            || session.locked
-            || session.preferences.private_apps.iter().any(|s| {
-                matches!(
-                    s.to_lowercase().as_str(),
-                    "moteshift" | "moteshift-desktop" | "io.github.kangyishuai.moteshift" | "轻遥"
-                )
-            })
-        {
+        if session.private_context() {
             return Err("当前隐私设置禁止处理");
         }
         if session.call(json!({"type":"foreground"}))?["active"] != true {
