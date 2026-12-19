@@ -301,6 +301,42 @@ impl Store {
         Ok(())
     }
 
+    /// Bound references cannot be assumed to belong to a default desktop URI handler.
+    pub fn bound_tasks(&self) -> Result<std::collections::BTreeSet<String>> {
+        let mut query = self
+            .db
+            .prepare("SELECT id FROM tasks WHERE scope IS NOT NULL LIMIT 201")
+            .map_err(|_| FAILED)?;
+        let ids = query
+            .query_map([], |r| r.get(0))
+            .map_err(|_| FAILED)?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<String>>>()
+            .map_err(|_| FAILED)?;
+        if ids.len() > 200 {
+            return Err(FAILED);
+        }
+        Ok(ids)
+    }
+
+    /// Retrieve a previous, successfully persisted binding, if any. Never
+    /// infer a scope or remember a new one from an unsolicited notification.
+    pub fn task_scope(&self, task: &Task) -> Result<Option<String>> {
+        let scope:Option<String>=self.db.query_row(
+            "SELECT scope FROM tasks WHERE id=? AND revision=? AND instance=? AND provider=? AND reference=?",
+            params![task.id,task.revision,task.entry.instance,task.entry.provider,task.entry.reference],
+            |row|row.get(0)
+        ).map_err(|_|FAILED)?;
+        if scope.as_ref().is_some_and(|s| {
+            s.len() != 64
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        }) {
+            return Err(FAILED);
+        }
+        Ok(scope)
+    }
+
     pub(crate) fn binding(&self, task: &Task) -> Result<Binding> {
         let target = task.target()?;
         self.db.query_row("SELECT q.serial,q.ticket,q.scope,q.receipt FROM queue_links q JOIN pending p ON p.serial=q.serial JOIN tasks t ON t.id=q.task AND q.scope=t.scope

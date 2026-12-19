@@ -9,12 +9,67 @@ use moteshift::{
 use moteshift_core::agent::Evidence;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     path::Path,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+// Publish the one-shot pipe permission before returning a preview. Native
+// power/stop events can invalidate it even when the UI queue is full.
+#[derive(Default, Clone)]
+pub struct Abort(Arc<Mutex<Option<Gate>>>);
+impl Abort {
+    fn issue(&self, expires: Instant) -> Result<Gate> {
+        let gate = Gate::until(expires);
+        let mut current = self.0.lock().map_err(|_| "助手操作暂不可用")?;
+        if let Some(old) = current.replace(gate.clone()) {
+            old.cancel();
+        }
+        Ok(gate)
+    }
+    pub fn stop(&self) {
+        if let Some(g) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            g.cancel();
+        }
+    }
+    pub fn incoming(&self, r: &Value) {
+        if matches!(
+            r["type"].as_str(),
+            Some(
+                "task_abort"
+                    | "private"
+                    | "emergency"
+                    | "lock"
+                    | "save"
+                    | "rollback"
+                    | "import_apply"
+                    | "draft"
+                    | "correct_apply"
+                    | "voice_adopt"
+                    | "voice_group_adopt"
+                    | "undo_draft"
+                    | "voice_start"
+                    | "voice_retake"
+                    | "launch"
+                    | "task_open"
+            )
+        ) {
+            self.stop();
+        }
+    }
+}
+
+struct Seen {
+    revision: u64,
+    at: Instant,
+    runtime: codex::Runtime,
+}
+
 struct Permit {
     task: Task,
+    gate: Gate,
+    view: u64,
     action: String,
     token: String,
     expires: Instant,
@@ -35,6 +90,8 @@ struct Enrollment {
 #[derive(Default)]
 pub struct Inbox {
     pub shutoff: Shutoff,
+    pub abort: Abort,
+    recent: BTreeMap<String, Seen>,
     enrollment: Option<Enrollment>,
     watch: Option<Watch>,
     permit: Option<Permit>,
@@ -44,7 +101,16 @@ pub struct Inbox {
 
 pub enum Completion {
     Done(Result<&'static str>),
-    Inspected(String, u64, Result<String>),
+    Inspected(String, u64, Instant, Result<String>),
+    Observed(String, u64, Instant, Result<codex::Runtime>),
+}
+
+fn navigation(task: &Task, bound: bool, mac: bool) -> Value {
+    if !bound && mac && task.entry.provider == "codex" {
+        json!({"type":"open_task","app":"codex","reference":task.entry.reference})
+    } else {
+        json!({"type":"launch","app":task.entry.provider})
+    }
 }
 
 fn now() -> Result<u64> {
@@ -70,6 +136,8 @@ impl Inbox {
         !self.busy() && self.watch.is_none()
     }
     pub fn invalidate(&mut self) {
+        self.abort.stop();
+        self.recent.clear();
         self.enrollment = None;
         self.permit = None;
         self.probe = None;
@@ -103,6 +171,20 @@ impl Inbox {
     }
 
     pub fn expire(&mut self, session: &Session) {
+        if self
+            .probe
+            .as_ref()
+            .is_some_and(|(_, _, _, until)| *until <= Instant::now())
+        {
+            self.probe = None;
+        }
+        if self.permit.as_ref().is_some_and(|p| {
+            !p.gate.valid() || p.view != session.view || p.config != session.revision
+        }) {
+            self.permit = None;
+        }
+        self.recent
+            .retain(|_, v| !session.private_context() && v.at.elapsed() < Duration::from_secs(60));
         if self.enrollment.as_ref().is_some_and(|plan| {
             plan.view != session.view
                 || plan.config != session.revision
@@ -125,7 +207,14 @@ impl Inbox {
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn deadline(&self) -> Option<Instant> {
-        self.watch.as_ref().and_then(Watch::deadline)
+        self.watch
+            .as_ref()
+            .and_then(Watch::deadline)
+            .into_iter()
+            .chain(self.permit.as_ref().map(|p| p.expires))
+            .chain(self.probe.as_ref().map(|v| v.3))
+            .chain(self.recent.values().map(|v| v.at + Duration::from_secs(60)))
+            .min()
     }
 
     pub fn hints(&self, session: &Session) -> Result<Value> {
@@ -146,16 +235,41 @@ impl Inbox {
         let gate = self.running.take();
         match complete {
             Completion::Done(outcome) => outcome.unwrap_or_else(|reason| reason),
-            Completion::Inspected(id, revision, Ok(scope)) if gate.is_some_and(|g| g.valid()) => {
-                self.probe = Some((
+            Completion::Observed(id, revision, at, Ok(runtime))
+                if gate.as_ref().is_some_and(Gate::valid)
+                    && at.elapsed() < Duration::from_secs(60) =>
+            {
+                if self.recent.len() >= 16
+                    && let Some(old) = self
+                        .recent
+                        .iter()
+                        .min_by_key(|(_, v)| v.at)
+                        .map(|(id, _)| id.clone())
+                {
+                    self.recent.remove(&old);
+                }
+                self.recent.insert(
                     id,
-                    revision,
-                    scope,
-                    Instant::now() + Duration::from_secs(60),
-                ));
+                    Seen {
+                        revision,
+                        at,
+                        runtime,
+                    },
+                );
+                "已读取当前状态。不会更改标记、回执或发送权限。"
+            }
+            Completion::Observed(_, _, _, Err(reason))
+                if gate.as_ref().is_some_and(Gate::valid) =>
+            {
+                reason
+            }
+            Completion::Inspected(id, revision, at, Ok(scope))
+                if gate.is_some_and(|g| g.valid()) && at.elapsed() < Duration::from_secs(60) =>
+            {
+                self.probe = Some((id, revision, scope, at + Duration::from_secs(60)));
                 "已核对本机运行实例。请打开任务核对正文。"
             }
-            Completion::Inspected(_, _, Err(reason)) => reason,
+            Completion::Inspected(_, _, _, Err(reason)) => reason,
             _ => "已停止核对，未提交正文",
         }
     }
@@ -171,6 +285,7 @@ impl Inbox {
 
     fn board(&self, session: &Session) -> Result<Value> {
         let pending = session.store.journal()?.snapshot().1;
+        let pinned = session.store.bound_tasks()?;
         let mut items = Vec::new();
         for task in session.store.tasks()? {
             let target = task.target()?;
@@ -184,7 +299,23 @@ impl Inbox {
                 value["watching"] = json!(true);
                 value["hint"] = json!(w.hint(&task));
             }
+            if let Some(seen) = self.recent.get(&task.id)
+                && seen.revision == task.revision
+                && seen.at.elapsed() < Duration::from_secs(60)
+            {
+                value["runtime"] = json!({"info":seen.runtime,"age":seen.at.elapsed().as_secs()});
+            }
+            value["pinned"] = json!(pinned.contains(&task.id));
             value["canQueue"] = json!(task.can_queue());
+            if self.scope(&task).is_some()
+                && let Some((_, _, _, expires)) = &self.probe
+            {
+                value["scopeRemaining"] = json!(
+                    expires
+                        .saturating_duration_since(Instant::now())
+                        .as_millis() as u64
+                );
+            }
             value["scope"] = json!(self.scope(&task).and_then(|s| s.get(..12)));
             items.push(value);
         }
@@ -208,6 +339,14 @@ impl Inbox {
         }
         let blocked = session.store.journal()?.blocked(task.target()?);
         let body = match action {
+            "status" => String::new(),
+            "probe"
+                if !blocked
+                    && task.can_queue()
+                    && session.preferences.boundary == moteshift::config::Boundary::Cloud =>
+            {
+                String::new()
+            }
             "check" if blocked => String::new(),
             "queue" if !blocked && task.can_queue() => {
                 if session.preferences.boundary != moteshift::config::Boundary::Cloud {
@@ -229,12 +368,16 @@ impl Inbox {
         };
         self.probe = None;
         let preview = json!({"token":nonce,"target":task,"body":body,"scope":scope.get(..12)});
+        let expires = Instant::now() + Duration::from_secs(60);
+        let gate = self.abort.issue(expires)?;
         self.permit = Some(Permit {
             task,
+            gate,
+            view: session.view,
             action: action.to_string(),
             token: nonce,
             scope,
-            expires: Instant::now() + Duration::from_secs(60),
+            expires,
             body,
             config: session.revision,
         });
@@ -248,9 +391,14 @@ impl Inbox {
         dir: &Path,
         send: impl FnOnce(Completion) + Send + 'static,
     ) -> Result<()> {
-        let permit = self.permit.take().ok_or("请重新核对任务")?;
+        let permit = self
+            .permit
+            .take_if(|p| r["token"] == p.token)
+            .ok_or("请重新核对任务")?;
         if Instant::now() >= permit.expires
-            || r["token"] != permit.token
+            || !permit.gate.valid()
+            || session.view != permit.view
+            || session.store.settings()?.0 != permit.config
             || r["action"] != permit.action
             || r["confirmed"] != true
             || session.revision != permit.config
@@ -267,18 +415,44 @@ impl Inbox {
         {
             return Err("目标或草稿已变更，请重新核对");
         }
+        let pinned = session.store.task_scope(&task)?;
+        if permit.action == "probe"
+            && (!task.can_queue()
+                || session.store.journal()?.blocked(task.target()?)
+                || session.preferences.boundary != moteshift::config::Boundary::Cloud)
+        {
+            return Err("不能为此任务准备入队");
+        }
+        self.recent.remove(&task.id);
         let dir = dir.to_path_buf();
-        let gate = Gate::until(permit.expires);
+        let gate = permit.gate;
         let authority = gate.clone();
         std::thread::Builder::new()
             .name("codex-receipt".into())
             .spawn(move || {
+                // Age from the start of the worker, never from UI delivery.
+                let at = Instant::now();
+                if permit.action == "status" {
+                    let result = Store::open(&dir).and_then(|db| {
+                        if db.settings()?.0 != permit.config || db.task_scope(&task)? != pinned {
+                            return Err("会话或设置已变化");
+                        }
+                        codex::read_status(&db, &task, &authority)
+                    });
+                    send(Completion::Observed(task.id, task.revision, at, result));
+                    return;
+                }
+                if permit.action == "probe" {
+                    let result = codex::inspect_local(&task, &authority, pinned.as_deref());
+                    send(Completion::Inspected(task.id, task.revision, at, result));
+                    return;
+                }
                 let outcome = (|| -> Result<&'static str> {
                     let mut store = Store::open(&dir)?;
                     if permit.action == "check" {
                         codex::recheck_local(&mut store, &task, &authority)?;
                         Ok("找到原消息的终态。可重新发起操作，不会补发。")
-                    } else {
+                    } else if permit.action == "queue" {
                         codex::queue_local(
                             &mut store,
                             &task,
@@ -288,6 +462,8 @@ impl Inbox {
                             &permit.scope,
                         )?;
                         Ok("仅已入队。请回原会话查看执行情况。")
+                    } else {
+                        Err("未知助手操作")
                     }
                 })();
                 send(Completion::Done(outcome));
@@ -305,6 +481,7 @@ impl Inbox {
         send: impl FnOnce(Completion) + Send + 'static,
     ) -> Result<Option<Value>> {
         let kind = r["type"].as_str().unwrap_or("");
+        self.abort.incoming(r);
         self.shutoff.incoming(r);
         self.expire(session);
         if matches!(
@@ -453,34 +630,10 @@ impl Inbox {
             "task_open" => {
                 let (id, rev) = args(r)?;
                 let task = session.store.task(id, rev)?;
+                let bound = session.store.task_scope(&task)?.is_some();
                 return session
-                    .call(json!({"type":"open_task","app":task.entry.provider,
-                    "reference":task.entry.reference}))
+                    .call(navigation(&task, bound, cfg!(target_os = "macos")))
                     .map(Some);
-            }
-            "task_probe" => {
-                self.invalidate();
-                let (id, rev) = args(r)?;
-                let task = session.store.task(id, rev)?;
-                if session.testing
-                    || !task.can_queue()
-                    || session.store.journal()?.blocked(task.target()?)
-                    || session.preferences.boundary != moteshift::config::Boundary::Cloud
-                    || r["confirmed"] != true
-                    || session.call(json!({"type":"foreground"}))?["active"] != true
-                {
-                    return Err("当前只允许定位");
-                }
-                let gate = Gate::until(Instant::now() + Duration::from_secs(20));
-                let authority = gate.clone();
-                std::thread::Builder::new()
-                    .name("codex-read".into())
-                    .spawn(move || {
-                        let result = codex::inspect_local(&task, &authority);
-                        send(Completion::Inspected(task.id, rev, result));
-                    })
-                    .map_err(|_| "无法开始核对")?;
-                self.running = Some(gate);
             }
             "task_prepare" => return self.prepare(session, r).map(Some),
             "task_confirm" => self.confirm(session, r, dir, send)?,
@@ -493,6 +646,118 @@ impl Inbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_preflight_has_no_new_lease_from_the_ui_queue() {
+        let mut inbox = Inbox::default();
+        let at = Instant::now();
+        inbox.running = Some(Gate::until(at + Duration::from_secs(120)));
+        let start = at.checked_sub(Duration::from_secs(51)).unwrap_or(at);
+        inbox.receive(Completion::Inspected(
+            "task".into(),
+            1,
+            start,
+            Ok("scope".into()),
+        ));
+        assert_eq!(
+            inbox.probe.as_ref().map(|p| p.3),
+            Some(start + Duration::from_secs(60))
+        );
+        inbox.invalidate();
+        if let Some(old) = at.checked_sub(Duration::from_secs(61)) {
+            inbox.running = Some(Gate::until(at + Duration::from_secs(120)));
+            inbox.receive(Completion::Inspected(
+                "task".into(),
+                1,
+                old,
+                Ok("scope".into()),
+            ));
+            assert!(inbox.probe.is_none());
+        }
+    }
+
+    #[test]
+    fn abort_retires_the_published_permission_before_the_next_ui_event() -> Result<()> {
+        let interlock = Abort::default();
+        for kind in [
+            "task_abort",
+            "lock",
+            "private",
+            "emergency",
+            "save",
+            "rollback",
+            "import_apply",
+            "draft",
+            "correct_apply",
+            "voice_adopt",
+            "voice_group_adopt",
+            "undo_draft",
+            "voice_start",
+            "voice_retake",
+            "launch",
+            "task_open",
+        ] {
+            let g = interlock.issue(Instant::now() + Duration::from_secs(2))?;
+            interlock.incoming(&json!({"type":"task_hints"}));
+            assert!(g.valid());
+            let handle = interlock.clone();
+            std::thread::spawn(move || handle.incoming(&json!({"type":kind})))
+                .join()
+                .map_err(|_| "interrupt")?;
+            assert!(!g.valid());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_old_token_cannot_consume_or_change_a_new_preview() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("mote-permit-{}", local_ref()?));
+        let session = Session::new(Store::open(&dir)?, true)?;
+        let mut inbox = Inbox::default();
+        let reference = "11111111-0000-4000-8000-000000000001";
+        let id = session.store.bind_task(
+            Entry {
+                provider: "codex".into(),
+                title: "test".into(),
+                instance: "local".into(),
+                project: "sample".into(),
+                reference: reference.into(),
+                state: "unknown".into(),
+            },
+            1,
+        )?;
+        let task = session.store.task(&id, 1)?;
+        assert_eq!(navigation(&task, false, true)["reference"], reference);
+        for (bound, mac) in [(true, true), (true, false), (false, false)] {
+            assert_eq!(
+                navigation(&task, bound, mac),
+                json!({"type":"launch","app":"codex"})
+            );
+        }
+        let expires = Instant::now() + Duration::from_secs(10);
+        let gate = inbox.abort.issue(expires)?;
+        inbox.permit = Some(Permit {
+            task,
+            action: "status".into(),
+            view: session.view,
+            gate: gate.clone(),
+            token: "new".into(),
+            expires,
+            body: String::new(),
+            config: session.revision,
+            scope: String::new(),
+        });
+        let never = |_: Completion| panic!("no requests should reach an assistant");
+        let old = json!({"type":"task_confirm","token":"old","reference":reference,"action":"queue","confirmed":true});
+        assert!(inbox.confirm(&session, &old, &dir, never).is_err() && gate.valid());
+        assert!(inbox.permit.is_some());
+        let wrong = json!({"type":"task_confirm","token":"new","reference":reference,"action":"queue","confirmed":true});
+        assert!(inbox.confirm(&session, &wrong, &dir, never).is_err());
+        assert!(inbox.permit.is_none() && inbox.running.is_none());
+        assert_eq!(session.store.journal()?.blocked_count(), 0);
+        drop(session);
+        std::fs::remove_dir_all(dir).map_err(|_| "fixture")
+    }
 
     #[test]
     fn status_cannot_create_authority_release_a_hold_or_survive_privacy() -> Result<()> {
@@ -650,7 +915,12 @@ mod tests {
                 .handle(&mut session, &json!({"type":"task_list"}), &dir, blocked)
                 .is_err()
         );
-        board.receive(Completion::Inspected(String::new(), 1, Ok(String::new())));
+        board.receive(Completion::Inspected(
+            String::new(),
+            1,
+            Instant::now(),
+            Ok(String::new()),
+        ));
         assert!(board.probe.is_none() && board.running.is_none());
         drop(session);
         std::fs::remove_dir_all(dir).map_err(|_| "failed to clean fixture")
