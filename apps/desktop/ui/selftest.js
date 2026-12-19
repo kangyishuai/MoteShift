@@ -40,7 +40,11 @@ async function checkLocalView(){
     check((await api('resident_save',{confirmed:true,revision:state.revision,enabled:false})).nextLight===false,'restore-resident');
     const service=state.preferences.services[0];
     page='settings';tab='service';render();
-    check(!!$('#probeStatus'),'service-list');
+    check(!!$('#probeStatus')&&!!$('[data-action="addModelHost"]'),'service-list');
+    check(modelLabel({id:'demo',providerID:'sample',variant:'tiny'})==='sample · demo · tiny','model-label');
+    check(!isModelHost(service)&&modelHosts().length===0,'no-auto-host');
+    modelHostDialog();
+    check(!!$('#ocOrigin')&&!$('#ocOrigin').value,'no-default-port');dismiss();
     serviceDialog(service.id,true);
     $('#svcResult').value='/data/0/output';
     $('#svcSample').value=JSON.stringify({data:[{output:'<b>only text</b>'}]});

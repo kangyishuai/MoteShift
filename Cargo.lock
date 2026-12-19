@@ -1631,6 +1631,7 @@ dependencies = [
  "tao",
  "tray-icon",
  "wry",
+ "zeroize",
 ]
 
 [[package]]

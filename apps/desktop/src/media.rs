@@ -120,6 +120,9 @@ pub struct Media {
 }
 
 fn scoped(service: &Service) -> String {
+    if service.kind == "agent" && service.model == "opencode-v2" {
+        return moteshift::opencode::password_slot(service);
+    }
     let bytes = format!("{}\n{}\n{}", service.id, service.kind, service.url);
     let digest = ring::digest::digest(&ring::digest::SHA256, bytes.as_bytes());
     digest.as_ref().iter().map(|s| format!("{s:02x}")).collect()

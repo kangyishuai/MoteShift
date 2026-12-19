@@ -49,7 +49,7 @@ window.addEventListener('focus',()=>scheduleHints(0));
 const taskKey=t=>({id:t.id,revision:t.revision});
 const taskLabel=t=>[agentNames[t.provider],t.project||'本机',t.reference.slice(-8)].join(' · ');
 const runtimeStates={running:'正在运行',question:'等待答复',approval:'等待审批',both:'等待答复和审批',idle:'当前空闲',unloaded:'尚未加载',error:'宿主异常',unknown:'未知状态'};
-let runtimeTimer;
+let runtimeTimer,prepareSeq=0;
 function runtimeText(t,detail=false){
     const sample=t.runtime,info=sample?.info;
     if(!info||t.provider!=='codex'||!Number.isFinite(sample.until)||performance.now()>=sample.until)return '';
@@ -75,14 +75,15 @@ function expireRuntimes(){
     if(Number.isFinite(delay))runtimeTimer=setTimeout(expireRuntimes,Math.ceil(delay));
 }
 function clearTasks(){
-    clearTimeout(runtimeTimer);
+    prepareSeq++;clearTimeout(catalogExpiry);clearTimeout(runtimeTimer);
     cancelWatch();clearTimeout(hintTimer);clearTimeout(probeTimer);hintRequest++;board=null;boardVersion++;
     taskPreview=null;
 }
 function abortTask(){
-    boardVersion++;hintRequest++;clearTimeout(probeTimer);clearTimeout(runtimeTimer);
+    boardVersion++;prepareSeq++;hintRequest++;clearTimeout(catalogExpiry);clearTimeout(probeTimer);clearTimeout(runtimeTimer);
     taskPreview=null;
-    if(board)for(const task of board.items){delete task.scope;delete task.runtime;}
+    if(board)for(const task of board.items){delete task.scope;delete task.runtime;delete task.catalog;}
+    for(const n of $$("[data-model]"))n.textContent="";
     for(const n of $$('[data-runtime]'))n.textContent='';
     api('task_abort').then(loadBoard).catch(()=>{});
 }
@@ -92,7 +93,12 @@ async function loadBoard(){
     const began=performance.now();
     const list=await api('task_list');
     if(v!==boardVersion||view!==activeView||ctx!==contextVersion||state.private||state.locked)return;
+    for(const node of $$('#dialog [data-runtime]')){
+        const fresh=list.items.find(t=>t.id===node.dataset.runtime);
+        if(!fresh?.runtime)node.textContent='查询已过期';
+    }
     board=list;
+    catalogTimer(list,began);
     for(const task of list.items)if(task.runtime)task.runtime.until=began+Math.max(0,59-task.runtime.age)*1000;
     expireRuntimes();scheduleHints();
     clearTimeout(probeTimer);
@@ -120,7 +126,7 @@ function taskRows(){
         const hint=t.pending?(t.pending.queued?'已入队，未结束':'回执未知'):((watching||queried)&&t.state!=='unknown'?'手动 · ':'')+taskStates[t.state];
         return '<button type="button" class="row" data-action="taskShow" data-id="'+h(t.id)+'" data-index="'+i+'" data-revision="'+t.revision+'" '+(board.sending?'disabled':'')+'>'+
             tile(t.pending?'lock':t.state==='approval'?'warn':t.state==='question'?'agents':'note','violet')+
-            '<span class="body"><b>'+h(t.title)+'</b><small>'+h(taskLabel(t))+'</small>'+runtimeLine(t)+activityLine(t)+'</span>'+
+            '<span class="body"><b>'+h(t.title)+'</b><small>'+h(taskLabel(t))+'</small>'+(t.catalog?'<small class="activity" data-model="'+h(t.id)+'">已选 · '+h(modelLabel(t.catalog.models.selected))+'</small>':'')+runtimeLine(t)+activityLine(t)+'</span>'+
             badge(hint,t.pending||t.state==='approval'?'warn':'')+icon('right',16)+'</button>';
     }).join('');
     const help=watching||queried?'左侧为状态提示，右侧保留本机标记或回执。请回宿主核实。':'待答复和待审批按等待时间排列。点开任务可接收状态提示。';
@@ -166,6 +172,7 @@ function showTask(i){
         (board.queue&&t.provider==='codex'&&t.pending?btn('taskCheck','查原回执','refresh','',attributes):'')+
         (board.queue&&!t.pending&&t.canQueue&&state.draft.trim()&&state.preferences.boundary==='cloud'?btn(t.scope?'taskQueue':'taskProbe',t.scope?'核对草稿':'检查会话','note','',attributes):'')+
         (t.pending?'':btn('taskRemove','移除登记','trash','quiet',attributes))+'</div>';
+    body+=modelSection(t,attributes);
     body+='<div class="spread"><div><b>本机状态提示</b>'+activityLine(t)+'</div><div class="actions">'+
         btn('taskWatch',t.watching?'接入说明':'接收提示','agents','chip',attributes)+
         (t.watching?btn('taskWatchStop','停止接收','stop','chip',attributes):'')+'</div></div>'+
@@ -175,27 +182,30 @@ function showTask(i){
         await loadBoard();notify('仅更新本机标记');
     });
 }
-async function prepareTask(b,action){
-    const t=taskAt(b),view=activeView,version=boardVersion,send=action==='queue';
+async function prepareTask(b,action,extra={},target=null){
+    const t=target||taskAt(b),view=activeView,version=boardVersion,send=action==='queue';
+    const request=++prepareSeq,ctx=contextVersion;
+    const stale=()=>request!==prepareSeq||view!==activeView||version!==boardVersion||!dom.dialog.open||
+        !b.isConnected||state.private||state.locked||ctx!==contextVersion||!document.hasFocus();
     let preview;
-    try{preview=await api('task_prepare',{...taskKey(t),action,text:send?state.draft:''});}
-    catch(error){dismiss();abortTask();throw error;}
-    if(view!==activeView||version!==boardVersion||!dom.dialog.open||!b.isConnected||state.private||state.locked||
-        preview.target.id!==t.id||preview.target.reference!==t.reference||(send&&preview.body!==state.draft)){
-        abortTask();return;
+    try{preview=await api('task_prepare',{...taskKey(t),action,...extra,text:send?state.draft:''});}
+    catch(error){if(stale())return;throw error;}
+    if(stale()||preview.target.id!==t.id||preview.target.revision!==t.revision||
+        preview.target.reference!==t.reference||(send&&preview.body!==state.draft)){
+        await api('task_drop',{token:preview.token}).catch(()=>{});return;
     }
     taskPreview=preview.token;
-    const inspect=action==='status',probe=action==='probe';
-    const warning=send?'<p class="limit" dir="auto">'+h(preview.body)+'</p><div class="alert">将交给本机 Codex 正在运行的会话。助手可能上云、计费并执行操作。入队后不能靠轻遥撤回。</div>':
+    const inspect=action==='status',probe=action==='probe',models=action==='models';
+    const warning=models?modelReview(preview.models):send?'<p class="limit" dir="auto">'+h(preview.body)+'</p><div class="alert">将交给本机 Codex 正在运行的会话。助手可能上云、计费并执行操作。入队后不能靠轻遥撤回。</div>':
         inspect||probe?'<p>通过本机 Codex 代理核对这一条已登记会话。只请求基本信息，不恢复会话、不查询历史轮次或提交文字。</p>'+
         '<p class="small">宿主可能附带标题和摘要，不会显示或保存这些内容。</p>'+
         (probe?'<p>仅在会话进行中且没有待处理请求时允许进一步核对草稿。不会自动入队。</p>':
         '<p>状态只在当前视图短暂显示。不会解冻未决操作，也不能证明任务已完成或正在使用哪个模型。</p>'):
         '<p>只向本机 Codex 请求这个会话最多 96 轮摘要和 256 项队列，用编号核对原消息。摘要仅在内存中核对，不进历史。</p>';
-    confirmDialog(send?'确认加入队列':inspect?'查当前状态':probe?'入队前核对':'核对原操作',identity(preview.target)+(send?'<p class="small">本机实例及会话指纹 · '+h(preview.scope)+'</p>':'')+warning+
-        '<p class="small">本次确认 60 秒内有效，离开窗口须重新核对。</p>',send?'确认入队':inspect?'只查状态':probe?'检查会话':'只读核对',async()=>{
-            if(taskPreview!==preview.token)throw Error('已过期，请重新核对');
-            const response=api('task_confirm',{token:preview.token,reference:t.reference,confirmed:true,action});
+    confirmDialog(models?'只读核对模型':send?'确认加入队列':inspect?'查当前状态':probe?'入队前核对':'核对原操作',identity(preview.target)+(send?'<p class="small">本机实例及会话指纹 · '+h(preview.scope)+'</p>':'')+warning+
+        '<p class="small">本次确认 60 秒内有效，离开窗口须重新核对。</p>',models?'确认读取':send?'确认入队':inspect?'只查状态':probe?'检查会话':'只读核对',async()=>{
+            if(taskPreview!==preview.token||ctx!==contextVersion||state.private||state.locked||!document.hasFocus())throw Error('已过期，请重新核对');
+            const response=api('task_confirm',{token:preview.token,reference:t.reference,models:preview.models,confirmed:true,action});
             taskPreview=null;
             dismiss();
             if(board){board.sending=true;render();}
@@ -203,7 +213,7 @@ async function prepareTask(b,action){
         },send);
     dom.dialog.querySelector('[data-action="dismiss"]')?.focus();
     setTimeout(()=>{
-        if(taskPreview===preview.token){dismiss();abortTask();notify('确认已过期，请重新检查会话');}
+        if(taskPreview===preview.token){taskPreview=null;dismiss();api('task_drop',{token:preview.token}).catch(()=>{});notify('确认已过期，请重新检查会话');}
     },60000);
 }
 async function reviewWatch(b){

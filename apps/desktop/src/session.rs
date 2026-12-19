@@ -433,6 +433,9 @@ impl Session {
                 for item in &next.services {
                     if !self.preferences.services.contains(item) {
                         item.transfer_url(moteshift::config::Boundary::Cloud)?;
+                        if item.kind == "agent" && item.model == "opencode-v2" {
+                            moteshift::opencode::origin(item)?;
+                        }
                     }
                 }
                 self.store.save(revision, &next)?;

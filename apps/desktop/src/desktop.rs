@@ -59,6 +59,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/guide.js"),
     "\n",
+    include_str!("../ui/models.js"),
+    "\n",
     include_str!("../ui/updates.js"),
     "\n",
     include_str!("../ui/app.js")
@@ -1163,6 +1165,11 @@ pub fn launch() -> Result<()> {
                     if session.monitored&&let Some(icon)=menu.as_ref(){let _=icon.set_tooltip(Some("轻遥 · 本机"));}
                 }
                 // Passive refreshes and delayed acknowledgements cannot stop other work.
+                if cmd=="task_drop" {
+                    inbox.discard_preview(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
                 if cmd=="update_drop" {
                     media.drop_update(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));

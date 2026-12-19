@@ -459,6 +459,7 @@ const actions={
     ...playerActions(),
     ...routineActions(),
     ...peerActions(),
+    ...modelActions(),
     ...taskActions(),
     ...segmentActions(),
     ...destinationActions(),...mediaActions()

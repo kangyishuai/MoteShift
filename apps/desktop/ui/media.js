@@ -101,7 +101,7 @@ function manageKey(id){
     if(!s)return;
     const rev=state.revision;
     confirmDialog('服务凭据','<p>'+h(s.name)+' · '+h(s.url)+'</p>'+
-        field('访问密钥（只写入系统凭据库）',input('apiSecret','','输入新密钥','type="password" autocomplete="new-password" maxlength="2048"'))+
+        field(isModelHost(s)?'本机服务密码（用户名 opencode）':'访问密钥（只写入系统凭据库）',input('apiSecret','','输入新密钥','type="password" autocomplete="new-password" maxlength="2048"'))+
         '<p class="small">仅供这项服务和这个地址使用。不会显示已有密钥。</p>'+
         btn('forgetKey','移除当前地址的凭据','trash','danger','data-key="'+h(id)+'"'),
         '保存凭据',async()=>{
