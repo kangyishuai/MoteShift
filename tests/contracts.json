@@ -1251,6 +1251,38 @@
       "expect": {
         "editor_writes": 1
       }
+    },
+    {
+      "id": "remote-change-before-seal",
+      "rule": "audio",
+      "scenario": "T29",
+      "context": "同款设备在接纳前替换，旧回执和重复回执都拒绝",
+      "setup": "remote_handoff",
+      "events": [
+        "inventory_change",
+        "seal_pcm",
+        "seal_pcm"
+      ],
+      "expect": {
+        "accepted": 0,
+        "refused": 2
+      }
+    },
+    {
+      "id": "remote-change-after-seal",
+      "rule": "audio",
+      "scenario": "T37",
+      "context": "已接纳的本地片段保留，设备更换后旧回执不能再用",
+      "setup": "remote_handoff",
+      "events": [
+        "seal_pcm",
+        "inventory_change",
+        "seal_pcm"
+      ],
+      "expect": {
+        "accepted": 1,
+        "refused": 1
+      }
     }
   ]
 }

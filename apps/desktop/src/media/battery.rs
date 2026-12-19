@@ -10,6 +10,7 @@ const BUSY: &str = "请先结束听写、按键观察或其他操作";
 struct Request {
     id: String,
     view: u64,
+    generation: u64,
     revision: u64,
     token: Arc<Permit>,
     until: Instant,
@@ -19,6 +20,7 @@ struct Request {
 impl Request {
     fn valid(&self, s: &Session, now: Instant) -> bool {
         self.view == s.view
+            && self.generation == s.inventory.generation()
             && self.revision == s.revision
             && !s.private_context()
             && s.monitored
@@ -141,11 +143,11 @@ impl Meter {
             // Serialize the single in-memory update with an incoming drop. All
             // queries of the foreground and settings have already completed.
             let _ = gate.commit_local(&p.token, || {
-                if Instant::now() >= p.until {
+                if !p.valid(s, Instant::now()) {
                     return Err(OLD);
                 }
                 self.receive(&event["value"], received);
-                self.source = Some(p.id);
+                self.source = Some(p.id.clone());
                 Ok(())
             });
         }
@@ -188,6 +190,7 @@ impl Media {
         self.meter.active = Some(Request {
             id,
             view: s.view,
+            generation: s.inventory.generation(),
             revision: s.revision,
             token,
             until: Instant::now() + LIMIT,
@@ -260,6 +263,23 @@ mod tests {
     }
     fn answer(r: &Value, value: Value) -> Value {
         json!({"type":"battery_result","job":r["token"],"value":value})
+    }
+    #[test]
+    fn a_change_during_foreground_recheck_invalidates_the_reply() -> Result<()> {
+        fixture(|m, s| {
+            let r = issue(m, s)?;
+            m.meter.confirm(s, &r, Instant::now())?;
+            let stamp = s.inventory.changes.clone();
+            assert!(
+                m.meter
+                    .result(s, &answer(&r, json!(60)), Instant::now(), &m.gate, || {
+                        stamp.announce();
+                        true
+                    })
+            );
+            assert!(m.state()["meter"]["value"].is_null());
+            Ok(())
+        })
     }
     #[test]
     fn one_explicit_read_no_capture_and_no_replay() -> Result<()> {

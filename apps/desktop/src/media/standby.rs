@@ -21,7 +21,8 @@ impl Segment {
 impl Media {
     pub fn standby_check(&self, session: &Session, seconds: u64) -> Result<()> {
         Wait::new(seconds, Instant::now())?;
-        if session.preferences.microphone != "remote"
+        if !session.inventory.verified()
+            || session.preferences.microphone != "remote"
             || self.destination_active()
             || self.needs_foreground()
             || !session.monitored
@@ -47,7 +48,8 @@ impl Media {
         self.capture = Some(job.clone());
         self.phase = "connecting".into();
         self.label = "正在核对遥控器".into();
-        if self.slots[pos].token.stopped()
+        if !session.inventory.verified()
+            || self.slots[pos].token.stopped()
             || session
                 .call(json!({"type":"voice_start","source":"remote","job":job,"wait":seconds}))
                 .is_err()
@@ -99,6 +101,7 @@ impl Media {
             || bytes.is_empty()
             || bytes.len() > 65 * 32000
             || !bytes.len().is_multiple_of(2)
+            || s.seal_input(session).is_err()
         {
             self.cancel_standby(session, job);
             return Err("本次等待已取消或未收到完整语音");
@@ -131,6 +134,39 @@ mod tests {
     }
     fn packet(job: &str) -> Value {
         json!({"type":"pcm","job":job,"data":STANDARD.encode([2u8;480])})
+    }
+
+    #[test]
+    fn unplug_at_pcm_seal_discards_only_an_unfinished_remote_take() -> Result<()> {
+        for changed in [true, false] {
+            fixture(|m, s| {
+                let id = arm(m, s)?;
+                for phase in ["ready", "starting", "listening"] {
+                    report(m, s, &id, phase)?;
+                }
+                s.replace_draft("编辑中的其他文字".into(), false)?;
+                if changed {
+                    s.inventory.changes.announce();
+                }
+                let result =
+                    m.native_event(s, &packet(&id), |_| panic!("no recognition on standby"));
+                assert_eq!(result.is_err(), changed);
+                if !changed {
+                    s.inventory.changes.announce();
+                }
+                m.gate.remote_change();
+                s.inventory.pending();
+                m.remote_change(s);
+                assert_eq!(
+                    m.standby_state(&id),
+                    if changed { Stage::Ended } else { Stage::Review }
+                );
+                assert_eq!(s.scratch, "编辑中的其他文字");
+                assert!(m.workers.is_empty());
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     #[test]

@@ -153,7 +153,7 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     }
     binding=chosenRemote(&bindingEntry);
     if(!binding){[self discard:@"请仅连接一只可核对的遥控器"];return;}
-    if(holdSeconds>45||batteryOnly){
+    { // Monitor instance lifetime for every remote take, including short ones.
         holdUntil=NSProcessInfo.processInfo.systemUptime+holdSeconds;
         sourcePort=IONotificationPortCreate(kIOMainPortDefault);
         if(!sourcePort){[self discard:@"暂时无法观察遥控器断连"];return;}

@@ -408,3 +408,7 @@ dialog:has(#chooseLayout){max-width:min(94vw,37rem)}
 #editorShare .small{margin:.15rem 0}
 .destination-row>.actions{justify-content:flex-end}
 @media(max-width:44rem){.destination-row.spread{flex-wrap:wrap}.destination-row>.actions{justify-content:flex-start}}
+
+#inventoryPanel{border-top:1px solid var(--line);padding-top:1rem;margin-top:1rem;gap:.6rem}
+#inventoryPanel small{min-width:0;overflow-wrap:anywhere}
+#inventoryPanel .spread{flex-wrap:wrap;gap:.45rem}

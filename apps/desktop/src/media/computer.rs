@@ -367,6 +367,22 @@ mod tests {
     }
 
     #[test]
+    fn a_hid_change_cannot_stop_a_computer_take() -> Result<()> {
+        fixture(|m, s| {
+            let r = prepared(m, s)?;
+            m.command(s, &r)?;
+            assert!(notify(m, s, &r, "listening")?);
+            s.inventory.changes.announce();
+            m.gate.remote_change();
+            s.inventory.pending();
+            assert!(!m.remote_change(s));
+            assert_eq!(m.state()["computer"]["step"], "live");
+            assert_eq!(m.state()["job"], r["job"]);
+            assert!(m.slots[0].unsealed_remote.is_none() && !m.slots[0].token.stopped());
+            Ok(())
+        })
+    }
+    #[test]
     fn explicit_endpoint_and_expiring_list_no_implicit_first_or_fallback() -> Result<()> {
         fixture(|m, s| {
             for x in [

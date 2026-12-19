@@ -328,7 +328,7 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
     if(kind==L"measureHost")return ms_compact::measureHost();
     if(kind==L"compactBuild"||kind==L"compactPaint"||kind==L"compactState"||kind==L"compactEnd")
         return ms_compact::run(request,callback);
-    if(kind==L"watchPower")return ms_compact::watchPower(request.GetNamedBoolean(L"on",false),callback);
+    if(kind==L"watchPower")return ms_compact::watchPower(request.GetNamedBoolean(L"on",false),request.GetNamedBoolean(L"inventory",false),callback);
     if(kind==L"chooseApp"||kind==L"openLocalApp"||kind==L"openSite")return launchers::run(request);
     if(kind==L"playerList"||kind==L"playerCommand"||kind==L"playerStop")return ms_players::handle(request,callback);
     if(kind==L"pointer")return ms_point::action(request,callback);

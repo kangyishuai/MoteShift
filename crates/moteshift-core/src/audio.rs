@@ -4,6 +4,61 @@
 use crate::input::Lease;
 use std::collections::{BTreeSet, VecDeque};
 
+/// One local handoff of a completed remote take. The adapter binds the
+/// generation before arming its native input. Hardware identity and active
+/// permission must be verified separately. A rejection consumes the handoff.
+pub struct RemoteTake(Option<u64>);
+
+impl RemoteTake {
+    /// Capture the most recently handled device generation. The maximum
+    /// value marks an exhausted counter and cannot authorize another take.
+    pub fn new(generation: u64) -> Self {
+        Self((generation != u64::MAX).then_some(generation))
+    }
+
+    /// Accept once, using a fresh atomic observation immediately before
+    /// transfer admission or retention. No generation change may intervene.
+    pub fn accept(&mut self, observed: u64) -> bool {
+        self.0.take() == Some(observed)
+    }
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::RemoteTake;
+
+    #[test]
+    fn all_six_step_orders_of_changes_and_current_or_old_replies() {
+        // The producer advances its generation monotonically. Even a caller
+        // presenting a cached observation after a refusal cannot retry.
+        for start in [0_u64, 5, u64::MAX - 1, u64::MAX] {
+            for mut sequence in 0..3_u32.pow(6) {
+                let mut take = RemoteTake::new(start);
+                let mut consumed = false;
+                let mut current = start;
+                for _ in 0..6 {
+                    let step = sequence % 3;
+                    sequence /= 3;
+                    if step == 0 {
+                        current = current.saturating_add(1);
+                        continue;
+                    }
+                    let stamp = if step == 1 {
+                        current
+                    } else {
+                        start.saturating_add(1)
+                    };
+                    let expected = !consumed && start != u64::MAX && current == start && step == 1;
+                    assert_eq!(take.accept(stamp), expected);
+                    consumed = true;
+                }
+            }
+        }
+        let mut take = RemoteTake::new(5);
+        assert!(!take.accept(6) && !take.accept(5));
+    }
+}
+
 /// One segment of a single connection. IDs must increase within the epoch.
 #[derive(Clone, Copy, Eq, PartialEq, Debug, Ord, PartialOrd)]
 #[cfg_attr(test, derive(Hash))]

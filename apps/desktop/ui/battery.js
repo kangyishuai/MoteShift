@@ -76,6 +76,7 @@ async function viewBattery(){
     const sameView=()=>page==='remote'&&view===activeView&&contextVersion===context&&revision===state.revision&&
         !state.private&&!state.locked&&!document.hidden&&document.hasFocus();
     if(batterySheet||dom.dialog.open||!sameView())return;
+    endInventory();
     const turn=++batteryTurn,c={sameView,until:performance.now()+30000};
     batterySheet=c;hideBattery();limitBattery(c);
     let response;
@@ -94,7 +95,7 @@ async function viewBattery(){
             try{
                 const answer=await api('battery_read',{revision,token:c.token,confirmed:true});
                 if(c!==batterySheet||!sameView())return;
-                device=answer.device;
+                acceptInventory(answer.device);paintInventory();
                 if($('#remoteBadge'))$('#remoteBadge').innerHTML=hardwareBadge();
                 $('.handset')?.classList.toggle('connected',!!device.matched);
                 c.accepted=true;

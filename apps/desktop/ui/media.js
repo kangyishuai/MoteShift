@@ -67,6 +67,7 @@ function sourceSummary(kind){
 }
 async function transferPrompt(kind,job){
     const rev=state.revision,context=contextVersion,view=activeView;
+    const remoteVersion=inventoryVersion;
     const retry=kind==='voice_retry',retake=kind==='voice_retake';
     const assigned=voiceStatus.destination;
     if(!assigned)throw Error('请等待去向核对完成');
@@ -86,7 +87,7 @@ async function transferPrompt(kind,job){
         '先选择这次使用的电脑麦克风。确认后等待按键，不会立即录音。轻按 OK 开始，再轻按一次完成并送去识别。';
     let sources='',menu=null;
     const generation=++micSequence,frame=focusCycle;
-    const stale=()=>voiceStatus.destination?.tag!==assigned.tag||state.revision!==rev||contextVersion!==context||activeView!==view||state.private||state.locked||page!=='voice'||!document.hasFocus()||document.hidden;
+    const stale=()=>(!computer&&!retry&&remoteVersion!==inventoryVersion)||voiceStatus.destination?.tag!==assigned.tag||state.revision!==rev||contextVersion!==context||activeView!==view||state.private||state.locked||page!=='voice'||!document.hasFocus()||document.hidden;
     if(computer){
         if(micSheet||computerPanel||voiceStatus.phase!=='idle'||dom.dialog.open)throw Error('请先结束当前操作');
         const start=performance.now();
@@ -113,7 +114,7 @@ async function transferPrompt(kind,job){
     let chosenService=current;
     const target=slot?.moved?'原去向 · '+slot.intended:assigned.bound?assigned.bound.app+' · '+assigned.bound.title:'仅留在轻遥';
     confirmDialog(action,'<p class="small">最终去向 · '+h(target)+'。识别后仍留在本机草稿。</p>'+(retake?'<p class="alert">这段新录音将替换选中片段，原有文字可以恢复。</p>':'')+'<p>'+hint+'</p>'+picker+
-        '<div id="destination" class="stack">'+destination(current)+'</div>'+sources+
+        (!retry&&!computer?'<span id="remoteAudioPlan" hidden></span>':'')+'<div id="destination" class="stack">'+destination(current)+'</div>'+sources+
         '<p class="small">本次仅授权所选服务。收费由服务方决定。已交付的内容无法承诺召回。</p>',action,async()=>{
             if(stale()||($('#retryService')&&$('#retryService').value!==chosenService.id))throw Error('设置已变化，请重新确认');
             const mic=menu?.items.find(x=>'m'+x.id===$('#inputDevice')?.value);

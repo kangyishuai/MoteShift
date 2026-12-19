@@ -13,6 +13,8 @@ mod desktop;
 mod idle;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod inbox;
+#[cfg(any(target_os = "macos", windows, test))]
+mod inventory;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod keys;
 #[cfg(any(target_os = "macos", target_os = "windows"))]

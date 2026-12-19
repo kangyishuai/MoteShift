@@ -27,6 +27,7 @@ use moteshift::{
     storage::{Result, local_ref},
     text,
 };
+use moteshift_core::audio::RemoteTake;
 use moteshift_core::draft::{Book, Mode, Target, Ticket};
 use serde_json::{Value, json};
 pub use standby::Stage;
@@ -85,6 +86,7 @@ struct Review {
     expires: Instant,
 }
 struct Segment {
+    unsealed_remote: Option<RemoteTake>,
     // Computed on the immutable suggestion or its manual revision. Avoid
     // re-scanning prior suggestions on every level-meter repaint.
     changes: Vec<text::Change>,
@@ -111,6 +113,23 @@ struct Segment {
     failure: Option<&'static str>,
     hints: Vec<String>,
     adopted: bool,
+}
+
+impl Segment {
+    // The final atomic generation read orders acceptance with notification
+    // callbacks. No OS access or potentially blocking work in this step.
+    fn seal_input(&mut self, session: &Session) -> Result<()> {
+        if self.token.stopped()
+            || self
+                .unsealed_remote
+                .as_mut()
+                .is_some_and(|take| !take.accept(session.inventory.generation()))
+        {
+            return Err("设备或授权已变化，本次收音已作废");
+        }
+        self.unsealed_remote = None;
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -292,6 +311,34 @@ impl Media {
             }
         }
     }
+    /// Only the remote input in progress depends on the live HID match.
+    /// Keep the PC microphone, sealed drafts and unrelated tasks intact.
+    pub fn remote_change(&mut self, session: &Session) -> bool {
+        let reason = "设备列表已变化。遥控器收音已中断，请重新核对";
+        let changed = self.forget_battery(session);
+        self.live.retire();
+        if self.streaming() {
+            self.cancel_stream(session, reason);
+            return true;
+        }
+        if self.computer.is_none()
+            && let Some(job) = self.capture.take()
+        {
+            self.level = 0;
+            self.cancel_take(&job);
+            self.label = if session
+                .call(json!({"type":"voice_cancel","job":job}))
+                .is_ok()
+            {
+                reason
+            } else {
+                "未确认停止遥控器收音，已拒绝本段。请从托盘急停并核对状态"
+            }
+            .into();
+            return true;
+        }
+        changed
+    }
     pub fn capturing(&self) -> bool {
         self.capture.is_some()
     }
@@ -440,6 +487,8 @@ impl Media {
         };
         let ticket = self.book.begin(dest, mode).ok_or("请先处理已有草稿")?;
         self.slots.push(Segment {
+            unsealed_remote: (service.kind == "asr" && session.preferences.microphone == "remote")
+                .then(|| RemoteTake::new(session.inventory.stamp())),
             changes: Vec::new(),
             origin: self.destination.origin(),
             wait: None,
@@ -503,6 +552,9 @@ impl Media {
         let job = slot.job.clone();
         let attempt = slot.attempt;
         let worker_key = (job.clone(), attempt);
+        if matches!(&payload, Source::Audio { .. }) {
+            slot.seal_input(session)?;
+        }
         std::thread::Builder::new()
             .name("media".into())
             .spawn(move || {
@@ -686,7 +738,6 @@ impl Media {
                     .iter_mut()
                     .find(|s| s.job == job)
                     .ok_or("片段已失效")?;
-                s.prior = None;
                 s.timing.duration = Some(bytes.len() as u64 / 32);
                 let bytes = Arc::new(bytes);
                 s.sample = Some(bytes.clone());
@@ -696,6 +747,13 @@ impl Media {
                     self.spawn(session, job, Source::Audio { bytes, hotwords }, callback)
                 {
                     if let Some(s) = self.slots.iter_mut().find(|s| s.job == job) {
+                        // Early errors (including a credential dialog) may leave
+                        // a local retry only after the *same* acceptance check.
+                        if let Err(changed) = s.seal_input(session) {
+                            self.cancel_take(job);
+                            return Err(changed);
+                        }
+                        s.prior = None;
                         self.book.fail(s.ticket);
                         s.failure = Some(e);
                         s.retaking = false;
@@ -704,6 +762,9 @@ impl Media {
                         }
                     }
                     return Err(e);
+                }
+                if let Some(s) = self.slots.iter_mut().find(|s| s.job == job) {
+                    s.prior = None;
                 }
                 self.label = "上一段正在识别，可继续录音".into();
             }
@@ -1023,6 +1084,11 @@ impl Media {
                 }
                 self.phase = "connecting".into();
                 self.label = "准备收音".into();
+                if !session.inventory.current(r) {
+                    self.capture = None;
+                    self.cancel_take(&id);
+                    return Err("设备已改变，请重新确认");
+                }
                 if let Err(e) =
                     session.call(json!({"type":"voice_start","source":"remote","job":id}))
                 {
@@ -1238,6 +1304,39 @@ mod tests {
         result
     }
 
+    #[test]
+    fn stale_pcm_during_validation_cannot_become_a_retry_or_replace_the_draft() -> Result<()> {
+        for retake in [false, true] {
+            fixture(|m, s| {
+                s.replace_draft("原草稿".into(), false)?;
+                let mut id = m.append(s, selected(s, "asr")?, vec![], String::new())?;
+                if retake {
+                    assert!(m.book.complete(m.slots[0].ticket, "原识别"));
+                    id = m.retake(s, &id, vec![])?;
+                }
+                m.capture = Some(id.clone());
+                let packet = json!({"job":id,"type":"pcm","data":STANDARD.encode([1u8;480])});
+                let signal = s.inventory.changes.clone();
+                std::thread::spawn(move || signal.announce())
+                    .join()
+                    .map_err(|_| "signal")?;
+                // The dispatcher has not yet reached its usual cleanup pass.
+                assert!(
+                    m.native_event(s, &packet, |_| panic!("stale sample"))
+                        .is_err()
+                );
+                assert!(!m.capturing() && m.workers.is_empty());
+                assert!(m.slots.iter().all(|slot| slot.sample.is_none()));
+                assert_eq!(s.scratch, "原草稿");
+                if retake {
+                    assert_eq!(m.book.preview(m.slots[0].ticket), Some("原识别"));
+                }
+                assert!(!m.native_event(s, &packet, |_| panic!("late sample"))?);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
     #[test]
     fn credential_repair_preserves_retry_and_unrelated_work() -> Result<()> {
         fixture(|m, s| {

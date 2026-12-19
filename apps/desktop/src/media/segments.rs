@@ -72,6 +72,8 @@ impl Media {
         s.job = id.clone();
         s.token.stop();
         s.token = permit;
+        s.unsealed_remote = (session.preferences.microphone == "remote")
+            .then(|| RemoteTake::new(session.inventory.stamp()));
         let wait = s.wait.take();
         s.prior = s
             .sample
@@ -106,6 +108,7 @@ impl Media {
         s.token.stop();
         s.retaking = false;
         s.sample = None;
+        s.unsealed_remote = None;
         s.job = format!("{}-restored", job);
         s.attempt = s.attempt.saturating_add(1);
         s.timing = Timing::default();

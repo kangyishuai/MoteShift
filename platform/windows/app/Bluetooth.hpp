@@ -185,7 +185,6 @@ struct HidWatch {
         return ERROR_SUCCESS;
     }
     bool begin(const std::shared_ptr<Recording>& op){
-        if(!op->feedOnly&&!op->batteryOnly&&op->holdSeconds==45)return true;
         CM_NOTIFY_FILTER filter{};
         filter.cbSize=sizeof(filter);
         filter.FilterType=CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;

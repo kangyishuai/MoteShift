@@ -121,6 +121,9 @@ async function checkLocalView(){
     check((await api('shortcut_state')).value==='off','idle-hotkey');
     await denied('shortcut_save',{value:'M',confirmed:true});
     await denied('practice_start',{confirmed:true});
+    for(const type of ['inventory_follow','inventory_refresh'])await denied(type,{confirmed:true,revision:state.revision});
+    check(deviceKind({changed:true,matched:true,count:1})==='changed'&&numberStamp('x')==null,'device-stale');
+    check(!acceptInventory({turn:'0',generation:'0',matched:true,count:1})&&!device.matched,'device-old-response');
     for(const type of ['battery_prepare','battery_read'])await denied(type,{revision:state.revision,confirmed:true,token:'test'});
     check(batteryLabel({value:0,age:0,low:true}).value===0,'battery-zero');
     check(batteryLabel({value:100,age:119999}).value===100,'battery-full');

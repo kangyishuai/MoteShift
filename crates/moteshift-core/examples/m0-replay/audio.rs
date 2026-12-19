@@ -182,6 +182,26 @@ fn live(events: &[&str]) -> Result<Counts> {
 }
 
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
+    if setup == "remote_handoff" {
+        let mut current = 1;
+        let mut take = moteshift_core::audio::RemoteTake::new(current);
+        let mut counts = Counts::from([("accepted", 0), ("refused", 0)]);
+        for event in events {
+            match *event {
+                "inventory_change" => current += 1,
+                "seal_pcm" => {
+                    let key = if take.accept(current) {
+                        "accepted"
+                    } else {
+                        "refused"
+                    };
+                    increment(&mut counts, key);
+                }
+                _ => return Err("unknown handoff event"),
+            }
+        }
+        return Ok(counts);
+    }
     if setup == "realtime" {
         return live(events);
     }

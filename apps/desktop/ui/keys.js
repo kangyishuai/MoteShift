@@ -52,7 +52,7 @@ function observePractice(e,down){
 function practiceEvent(data){
     if(data.uncertain)notify('未确认释放遥控器，请退出轻遥',true);
     if(!checkRun||!$('#practice')||!data)return;
-    if(checkRun.hid?.epoch!==data.epoch)return;
+    if(checkRun.generation!==inventoryVersion||checkRun.hid?.epoch!==data.epoch)return;
     checkRun.hid=data;
     if(data.key)checkRun.last=data.key;
     refreshPractice();
@@ -86,9 +86,9 @@ function keyActions(){return {
         run.waiting=true;refreshPractice();
         const stop=run.hid?.active;
         try{
-            if(!stop)run.id=++checkSerial;
+            if(!stop){run.id=++checkSerial;run.generation=inventoryVersion;}
             const result=await api(stop?'practice_stop':'practice_start',{confirmed:true,run:run.id});
-            if(checkRun!==run||!$('#practice'))return;
+            if(checkRun!==run||!$('#practice')||(!stop&&run.generation!==inventoryVersion))return;
             if(result?.uncertain)notify('未确认释放遥控器，请退出轻遥',true);
             if(result?.type==='practice')run.hid=result;
             else if(stop&&run.hid)run.hid={...run.hid,active:false,label:result?.uncertain?'未确认释放，请退出轻遥':'观察已停止'};

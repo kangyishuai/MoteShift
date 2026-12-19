@@ -48,6 +48,11 @@ impl Navigation {
         self.blocked = false;
     }
 
+    fn interrupt_press(&mut self) {
+        if self.held.take().is_some() {
+            self.blocked = true;
+        }
+    }
     fn edge(&mut self, key: KeyCode, down: bool, now: Instant) -> Outcome {
         if self.modified || self.since.is_none_or(|at| now < at) {
             self.held = None;
@@ -241,6 +246,12 @@ impl Panel {
     }
     pub fn id(&self) -> WindowId {
         self.window.id()
+    }
+    pub fn interrupt_press(&mut self) {
+        self.nav.interrupt_press();
+        if let Some(wait) = self.standby.as_mut() {
+            wait.pressed = None;
+        }
     }
     pub fn warn(&mut self) {
         self.warning = Some("主窗口未能打开。可再试，或从托盘退出并重启。");
@@ -497,6 +508,20 @@ mod tests {
         w.stage = Some(Stage::Ended);
         assert_eq!(w.release(), Outcome::Stay);
         assert_eq!(w.choose(1), Outcome::Close);
+    }
+    #[test]
+    fn replacement_during_a_press_does_not_complete_an_old_selection() {
+        let now = Instant::now();
+        let mut nav = Navigation::default();
+        nav.focus(true, now);
+        assert_eq!(nav.edge(KeyCode::Enter, true, now), Outcome::Stay);
+        nav.interrupt_press();
+        assert_eq!(nav.edge(KeyCode::Enter, false, now), Outcome::Stay);
+        nav.edge(KeyCode::Enter, true, now);
+        assert_eq!(
+            nav.edge(KeyCode::Enter, false, now),
+            Outcome::Open("windows")
+        );
     }
     #[test]
     fn foreground_only_release_once_and_disarm_on_focus_loss() {

@@ -49,6 +49,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/battery.js"),
     "\n",
+    include_str!("../ui/inventory.js"),
+    "\n",
     include_str!("../ui/command.js"),
     "\n",
     include_str!("../ui/segments.js"),
@@ -112,6 +114,7 @@ enum Message {
         u64,
     ),
     Native(String, Instant),
+    Inventory,
     Media(Reply),
     Generated(crate::media::Generated),
     Realtime(crate::media::StreamEvent),
@@ -620,6 +623,7 @@ pub fn launch() -> Result<()> {
     let mut initial = Session::new(Store::open(&dir)?, testing)?;
     initial.lightweight = worker;
     initial.light_pref = light_pref;
+    let device_signal = initial.inventory.changes.clone();
     let mut owned_session = Some(initial);
     let mut retire = false;
     // A synthetic worker exercises the production close path with pending IPC.
@@ -664,9 +668,27 @@ pub fn launch() -> Result<()> {
     moteshift_platform::listen(move |event| {
         let received = Instant::now();
         if event.len() < 100
+            && event.contains("inventoryChange")
+            && let Ok(note) = serde_json::from_str::<Value>(&event)
+            && note["type"] == "inventoryChange"
+        {
+            if note["lost"] == true {
+                device_signal.lost();
+            }
+            let wake = device_signal.announce();
+            stop_services.remote_change();
+            guard_input.revoke();
+            stop_actions.cancel();
+            if wake {
+                let _ = native.send_event(Message::Inventory);
+            }
+            return;
+        }
+        if event.len() < 100
             && event.contains("powerPause")
             && serde_json::from_str::<Value>(&event).is_ok_and(|r| r["type"] == "powerPause")
         {
+            device_signal.announce();
             stop_assistant.stop();
             stop_status.revoke();
             power_route.revoke();
@@ -764,6 +786,7 @@ pub fn launch() -> Result<()> {
             && view.as_ref().is_some_and(|v|v.window.id()==*window_id){
             // Revoke before any cleanup which might have to wait on the OS.
             service_gate.revoke();
+            session.inventory.end();
             inbox.abort.stop();
             if media.speech_active(){
                 let _=media.stop_reading(session);
@@ -778,6 +801,20 @@ pub fn launch() -> Result<()> {
                 return;
             }
             if view.as_ref().is_some_and(|v|v.window.id()==*window_id){service_gate.revoke();inbox.abort.stop();let _=media.stop_reading(session);}
+        }
+        // Drain before handling any queued release, prompt or PCM result.
+        // A same-model replacement is a new generation even if the count is one.
+        if let Some(change)=session.inventory.pending(){
+            session.cancel_unlock();
+            if let Some(p)=panel.as_mut(){p.interrupt_press();}
+            if let Some(report)=keys.stop(session,"设备已变化，请重新核对按键"){tell(&view,report);}
+            if let Some(report)=actions.stop(false){tell(&view,report);}
+            if let Some(report)=pointer.stop(session,"设备已变化，请重新选择控制目标"){tell(&view,report);}
+            if let Some(report)=players.stop(session,"设备已变化，请在播放器核对上次操作"){tell(&view,report);}
+            if let Some(report)=cable.stop(session,"设备已变化，请重新准备声音转接"){tell(&view,report);}
+            let changed=media.remote_change(session);
+            tell(&view,change);
+            if changed&&!session.private_context(){tell(&view,media.state());}
         }
         inbox.expire(session);
         if testing && Instant::now() >= deadline {
@@ -930,7 +967,7 @@ pub fn launch() -> Result<()> {
         match event {
             Event::NewEvents(StartCause::Init) => {
                 if !testing {
-                    session.monitored=crate::session::native(json!({"type":"watchPower","on":true})).is_ok_and(|v|v["ok"]==true);
+                    session.watch_lifecycle();
                     menu = tray(proxy.clone(),interrupts.clone()).ok();
                     if !session.monitored&&let Some(icon)=&menu{
                         let _=icon.set_tooltip(Some("轻遥 · 会话保护未就绪，请手动锁定"));
@@ -1126,6 +1163,7 @@ pub fn launch() -> Result<()> {
                     return;
                 }
                 if matches!(id.as_str(), "emergency" | "lock") {
+                    session.inventory.end();
                     keys.forget_context();tell(&view,keys.profile());
                     if id == "lock" {
                         if let Some(v)=&view{v.window.set_visible(false);}
@@ -1227,9 +1265,9 @@ pub fn launch() -> Result<()> {
                     speech_stop=media.stop_reading(session);
                     if !session.private_context(){tell(&view,media.state());}
                 }
-                if matches!(cmd,"lock"|"emergency"|"private"|"save"|"import_apply"|"rollback"){inbox.end();}
-                if cmd=="snapshot"&&!testing&&!session.monitored{
-                    session.monitored=crate::session::native(json!({"type":"watchPower","on":true})).is_ok_and(|r|r["ok"]==true);
+                if matches!(cmd,"lock"|"emergency"|"private"|"save"|"import_apply"|"rollback"){inbox.end();session.inventory.end();}
+                if cmd=="snapshot"&&!testing&&(!session.monitored||!session.inventory.watching){
+                    session.watch_lifecycle();
                     if session.monitored&&let Some(icon)=menu.as_ref(){let _=icon.set_tooltip(Some("轻遥 · 本机"));}
                 }
                 // Passive refreshes and delayed acknowledgements cannot stop other work.
@@ -1251,6 +1289,11 @@ pub fn launch() -> Result<()> {
                 if cmd=="live_pulse"{
                     if closing!=Some(epoch)&&!cancelled&&service_epoch==service_gate.epoch()
                         &&media.stream_ack(session,&request)&&!session.private_context(){tell(&view,media.state());}
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
+                if cmd=="inventory_drop"{
+                    session.inventory.drop_token(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
                     return;
                 }
@@ -1306,6 +1349,17 @@ pub fn launch() -> Result<()> {
                     tell(&view,reply);
                     return;
                 }
+                if matches!(cmd,"inventory_follow"|"inventory_refresh"){
+                    let result=if cancelled||closing==Some(epoch)||service_epoch!=service_gate.epoch()||
+                        before||keys.deadline().is_some()||media.needs_foreground()||inbox.busy()||
+                        cable.deadline().is_some()||players.deadline().is_some()||pointer.deadline().is_some()||actions.deadline().is_some(){
+                        Err("正在进行其他操作，请稍后手动核对连接")
+                    }else{
+                        session.handle(&request)
+                    };
+                    tell(&view,match result{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
+                    return;
+                }
                 if !cmd.starts_with("routine_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state"|"voice_state"|"practice_summary")
                     && let Some(report)=actions.stop(true){tell(&view,report);}
                 if !cmd.starts_with("player_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state") &&
@@ -1321,6 +1375,11 @@ pub fn launch() -> Result<()> {
                 let result = (|| {
                     if closing==Some(epoch)&&!matches!(cmd,"draft"|"private"|"private_clear"|"lock"|"emergency"|"voice_cancel"|"voice_discard"|"service_stop"|"cable_stop"|"routine_stop"|"pointer_stop"|"player_stop"|"speech_stop"|"practice_stop"|"task_abort"|"peer_stop"){
                         return Err("正在关闭，本次操作未开始");
+                    }
+                    let remote_control=matches!(cmd,"practice_start"|"standby_open"|"live_prepare"|"live_confirm"|"cable_start")
+                        ||(matches!(cmd,"voice_start"|"voice_retake")&&session.preferences.microphone=="remote");
+                    if remote_control&&!session.inventory.current(&request){
+                        return Err("请先在「遥控器」重新核对连接，再开始本次操作");
                     }
                     if matches!(cmd,"speak"|"live_prepare"|"live_confirm"|"voice_start"|"voice_begin"|"voice_retake"|"ime_begin"|"standby_open"|"compact_open"|"cable_start"|"cable_link"){
                         speech_stop?;
