@@ -22,6 +22,14 @@ Windows 使用 `py -3 -X utf8` 代替 `python3`。脚本在 `outputs/builds/` �
 - 收到系统休眠、恢复或会话离开通知后，中断当前操作并锁定轻遥。回到电脑后须主动解锁，重选未完成的操作。没收到通知时不能承诺自动锁定。在「设置 → 通用」查看监听情况，未就绪可点「重新检查」。[Mac 休眠通知](https://developer.apple.com/documentation/appkit/nsworkspace/willsleepnotification)、[会话变动通知](https://developer.apple.com/documentation/appkit/nsworkspace/sessiondidresignactivenotification)、[Windows 电源事件](https://learn.microsoft.com/en-us/windows/win32/power/wm-powerbroadcast)和[会话通知注册](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification)由操作系统提供。实际睡眠、快速切用户与外接屏场景另验。
 - 复查关窗占用见[本机测量记录](../verification/idle.md)。基础面板不启用蓝牙或麦克风。语音草稿页另有[等下一句](dictation.md)入口。
 
+## 普通常驻和轻量常驻
+
+「设置 → 通用 → 关窗后」可以切换下次启动方式。默认普通常驻。保存设置后从菜单或设置页彻底退出并重新打开。这里只改变轻遥内部的进程安排，不会把应用加入登录项，也不会通过配置备份改另一台电脑的启动方式。
+
+- 普通模式的工作区和托盘一起运行。轻量模式在工作区没有未保存内容和活动操作时允许它退出，重新打开会花额外时间。还有草稿、音频片段、快捷键、待处理动作或处于锁定和隐私状态时，应用会保留原工作区。
+- 启动参数 `--light` 可试用一次，`--light-tray` 从菜单开始。恢复时先退出轻遥，再以 `--single` 启动，去设置页保存普通模式。不要手动启动内部工作区进程。工作区意外退出或启动期间收到锁定后，不会自动重试。
+- 从菜单或系统事件锁定时，已有主窗口会收起。需要时重新打开轻遥，确认处于锁定页后，按提示解锁或从本机托盘解除口袋锁。
+
 ## 单机操作
 
 [只读验键、临时层与可选快捷键](controls.md)说明按键来源、前台范围和停用办法。
@@ -38,6 +46,6 @@ Windows 使用 `py -3 -X utf8` 代替 `python3`。脚本在 `outputs/builds/` �
 
 ## 独立检查
 
-`cargo run --locked -p moteshift-desktop -- --native-test` 只核对原生 JSON 往返。`--self-test` 在临时隔离目录使用合成状态打开隐藏系统网页视图，实际检查全部内置页面、编辑版本、口令预览、任务登记、锁定、隐私及禁止调用设备后才退出成功。两者不读真实窗口、不打开蓝牙或麦克风。设备实验见 [M0 指南](../verification/m0-runbook.md)。
+`cargo run --locked -p moteshift-desktop -- --native-test` 只核对原生 JSON 往返。`--self-test` 在临时隔离目录使用合成状态打开隐藏系统网页视图，实际检查全部内置页面、编辑版本、口令预览、任务登记、锁定、隐私及禁止调用设备后才退出成功。`--resident-test` 用两个隔离进程核对工作区就绪、关窗、最后的编辑及锁定通知。以上自检均不读真实窗口、不打开蓝牙或麦克风。设备实验见 [M0 指南](../verification/m0-runbook.md)。
 
 出现目标错位、误发送、输入未释放或未经同意的声音传输，立即使用托盘停止并退出，复核系统状态，保留脱敏证据。不要继续在真实业务窗口试验。

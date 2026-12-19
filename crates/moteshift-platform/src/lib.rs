@@ -7,6 +7,7 @@ mod abi {
     static OWNER: OnceLock<std::thread::ThreadId> = OnceLock::new();
     static CALLBACK: OnceLock<Box<dyn Fn(String) + Send + Sync>> = OnceLock::new();
     unsafe extern "C" {
+        fn ms_window_owner() -> i32;
         fn ms_dispatch(
             request: *const u8,
             len: usize,
@@ -28,6 +29,14 @@ mod abi {
             let _ =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| emit(event.to_owned())));
         }
+    }
+
+    /// Accept a window worker only on inherited channels from the same image.
+    /// No identifiers or process paths leave the native implementation.
+    pub fn window_owner() -> bool {
+        // SAFETY: ms_window_owner has no arguments and returns a scalar. It
+        // inspects only the caller and its launch channel. It retains nothing.
+        unsafe { ms_window_owner() == 1 }
     }
 
     /// Install the process's bounded event forwarder once, before opening a device.
@@ -63,7 +72,7 @@ mod abi {
     }
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub use abi::{call, listen};
+pub use abi::{call, listen, window_owner};
 
 /// Portable test environments cannot invoke native actions.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

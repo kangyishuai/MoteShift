@@ -225,6 +225,10 @@ impl Media {
     pub fn capturing(&self) -> bool {
         self.capture.is_some()
     }
+    pub fn has_local_work(&self) -> bool {
+        self.needs_foreground() || !self.slots.is_empty() || self.group.is_some()
+    }
+
     pub fn needs_foreground(&self) -> bool {
         self.capture.is_some()
             || self.preview.is_some()
