@@ -123,6 +123,9 @@ impl Keys {
     pub fn matches(&self, run: u64) -> bool {
         self.observer.as_ref().is_some_and(|o| o.run == run)
     }
+    pub fn in_use(&self) -> bool {
+        self.enabled.is_some() || self.release_uncertain || self.observer.is_some()
+    }
     pub fn deadline(&self) -> Option<Instant> {
         self.observer
             .as_ref()

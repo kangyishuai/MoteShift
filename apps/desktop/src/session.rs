@@ -80,6 +80,8 @@ pub struct Session {
     import: Option<(u64, Preferences)>,
     pub testing: bool,
     pub monitored: bool,
+    pub lightweight: bool,
+    pub light_pref: Option<bool>,
 }
 
 impl Session {
@@ -99,6 +101,8 @@ impl Session {
             import: None,
             testing,
             monitored: false,
+            lightweight: false,
+            light_pref: Some(false),
         })
     }
 
@@ -163,18 +167,41 @@ impl Session {
             .into_iter()
             .map(|(op, state)| json!({"id":op.serial.to_string(),"queued":state==Evidence::Queued}))
             .collect::<Vec<_>>();
-        Ok(
-            json!({"revision":self.revision,"preferences":self.preferences,
+        // A locked renderer needs appearance only. Do not give it dictionaries,
+        // custom prompts, addresses, private application names or receipts.
+        let masked = Preferences {
+            scale: self.preferences.scale,
+            theme: self.preferences.theme.clone(),
+            reduce_motion: self.preferences.reduce_motion,
+            ..Preferences::default()
+        };
+        let prefs = if self.locked {
+            &masked
+        } else {
+            &self.preferences
+        };
+        let pending = if self.locked { Vec::new() } else { pending };
+        Ok(json!({"revision":self.revision,"preferences":prefs,
             "blocked":pending,"edit":self.edit.to_string(),"undo":self.undo.is_some()&&!self.private_context(),"draft":if self.locked {""}else{&self.scratch},
             "locked":self.locked,"private":self.no_retention(),"enforced":self.listed(),"platform":std::env::consts::OS,
-            "version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"capture":!self.testing,"readAloud":!self.testing}),
-        )
+            "version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"light":self.lightweight,"nextLight":self.light_pref,"capture":!self.testing,"readAloud":!self.testing}))
     }
 
     pub fn private_context(&self) -> bool {
         self.locked || self.no_retention()
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn unsaved_content(&self) -> bool {
+        !self.scratch.is_empty() || self.undo.is_some()
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn clean_workspace(&self) -> bool {
+        !self.private_context()
+            && self.scratch.is_empty()
+            && self.undo.is_none()
+            && self.import.is_none()
+    }
     pub fn no_retention(&self) -> bool {
         self.sensitive || self.listed()
     }
@@ -433,7 +460,7 @@ impl Session {
             }
             "diagnostics" => {
                 let status = self.call(json!({"type":"device"}))?;
-                let info = json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"capture":!self.testing,"readAloud":!self.testing,
+                let info = json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"light":self.lightweight,"nextLight":self.light_pref,"capture":!self.testing,"readAloud":!self.testing,
                     "os":std::env::consts::OS,"architecture":std::env::consts::ARCH,
                     "read":status["read"].as_bool(),"matched":status["matched"].as_bool(),
                     "pending":self.store.journal()?.blocked_count()});
@@ -493,9 +520,14 @@ mod tests {
             std::env::temp_dir().join(format!("mote-gate-{}", moteshift::storage::local_ref()?));
         let mut s = Session::new(Store::open(&path)?, true)?;
         s.replace_draft("local only".into(), false)?;
+        s.preferences.custom_prompt = "private marker".into();
+        s.revision = s.store.save(s.revision, &s.preferences)?;
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        assert!(!s.clean_workspace());
         s.handle(&json!({"type":"lock"}))?;
         assert!(s.commit_unlock(Err("synthetic storage error")).is_err());
         assert!(s.locked && s.snapshot()?["draft"] == "");
+        assert!(!s.snapshot()?.to_string().contains("private marker"));
         assert!(s.handle(&json!({"type":"history"})).is_err());
         assert_eq!(s.tray_unlock()?["draft"], "local only");
         assert!(!s.locked);

@@ -295,6 +295,29 @@ JsonObject dispatch(JsonObject const& request,Emitter callback) {
 }
 }
 
+extern "C" int32_t ms_window_owner() noexcept {
+    HANDLE in=GetStdHandle(STD_INPUT_HANDLE),out=GetStdHandle(STD_OUTPUT_HANDLE);
+    if(GetFileType(in)!=FILE_TYPE_PIPE||GetFileType(out)!=FILE_TYPE_PIPE)return 0;
+    // Both endpoints of each anonymous pipe are created by the coordinator
+    // before the child inherits stdin/stdout. Check both channels independently.
+    const auto creator=[](HANDLE pipe)->ULONG{
+        ULONG server=0,client=0;
+        if(GetNamedPipeServerProcessId(pipe,&server)&&server&&server!=GetCurrentProcessId())return server;
+        if(GetNamedPipeClientProcessId(pipe,&client)&&client&&client!=GetCurrentProcessId())return client;
+        return 0;
+    };
+    const ULONG owner=creator(in);
+    if(!owner||owner!=creator(out))return 0;
+    HANDLE proc=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,owner);
+    if(!proc)return 0;
+    wchar_t a[32768]{},b[32768]{};
+    DWORD m=32768,n=32768;
+    const bool match=QueryFullProcessImageNameW(proc,0,a,&m)&&QueryFullProcessImageNameW(GetCurrentProcess(),0,b,&n)&&
+        m==n&&CompareStringOrdinal(a,static_cast<int>(m),b,static_cast<int>(n),FALSE)==CSTR_EQUAL;
+    CloseHandle(proc);
+    return match?1:0;
+}
+
 extern "C" size_t ms_dispatch(const uint8_t* input,size_t length,uint8_t* output,size_t capacity,Emitter callback) noexcept {
     try {
         if(!input||!length||length>4194304||!output)return 0;

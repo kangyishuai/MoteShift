@@ -1,6 +1,7 @@
 use crate::{
     compact::{Outcome, Panel},
     media::{Media, Reply},
+    resident,
     session::Session,
 };
 use moteshift::storage::{Result, Store};
@@ -56,6 +57,8 @@ const SCRIPT: &str = concat!(
 
 enum Message {
     Menu(String),
+    Supervisor(bool),
+    FinishClose(u64),
     Compact(u64, u64, u64),
     Key(crate::keys::KeyEvent),
     Browser(u64, String, Arc<std::sync::atomic::AtomicUsize>, u64, u64),
@@ -70,6 +73,7 @@ struct View {
     window: Window,
     generation: u64,
     closed: Arc<std::sync::atomic::AtomicU64>,
+    pending: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 fn data_path(testing: bool) -> Result<PathBuf> {
@@ -128,6 +132,7 @@ fn open_view(
     let closed = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let stop_run = closed.clone();
     let pending = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let queue = pending.clone();
     #[cfg(target_os = "macos")]
     let builder = WebViewBuilder::new()
         .with_html(content)
@@ -287,6 +292,7 @@ fn open_view(
         window,
         generation,
         closed,
+        pending: queue,
     })
 }
 
@@ -296,6 +302,16 @@ fn tray(
     audio_guard: crate::cable::Feed,
     service_gate: crate::media::Gate,
 ) -> Result<TrayIcon> {
+    install_menu(move |id| {
+        barrier.cancel();
+        audio_guard.revoke();
+        if matches!(id.as_str(), "emergency" | "lock" | "quit") {
+            service_gate.revoke();
+        }
+        let _ = proxy.send_event(Message::Menu(id));
+    })
+}
+pub(super) fn install_menu(listener: impl Fn(String) + Send + Sync + 'static) -> Result<TrayIcon> {
     let menu = Menu::new();
     for (id, title) in [
         ("home", "打开轻遥"),
@@ -317,14 +333,7 @@ fn tray(
         menu.append(&MenuItem::with_id(id, title, true, None))
             .map_err(|_| "菜单创建失败")?;
     }
-    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-        barrier.cancel();
-        audio_guard.revoke();
-        if matches!(event.id.0.as_str(), "emergency" | "lock" | "quit") {
-            service_gate.revoke();
-        }
-        let _ = proxy.send_event(Message::Menu(event.id.0));
-    })));
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| listener(event.id.0))));
     let mut pixels = Vec::new();
     for y in 0..44 {
         for x in 0..44 {
@@ -369,24 +378,50 @@ pub fn launch() -> Result<()> {
     } else {
         None
     };
-    let testing = mode.as_deref() == Some("--self-test") || trial.is_some();
-    let dir = data_path(testing)?;
-    let db = Store::open(&dir)?;
-    let lock_path = dir.join("session.lock");
-    if lock_path.is_symlink() {
-        return Err("工作区锁文件无效");
+    if matches!(
+        mode.as_deref(),
+        Some("--resident-test" | "--split-cycle-test")
+    ) {
+        return resident::run(None, mode.as_deref());
     }
-    let single = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(|_| "不能打开工作区锁")?;
-    single
-        .try_lock()
-        .map_err(|_| "轻遥已经运行，请从菜单栏或托盘打开")?;
-    let mut guard = Some(single);
-    let mut owned_session = Some(Session::new(db, testing)?);
+    let worker_test = mode.as_deref() == Some("--window-test");
+    let testing = mode.as_deref() == Some("--self-test") || trial.is_some() || worker_test;
+    let worker = mode.as_deref() == Some("--window") || worker_test;
+    if worker && !moteshift_platform::window_owner() {
+        return Err("工作区只能从本机的轻遥菜单启动");
+    }
+    let mut admitted = !worker;
+    let mut managed = worker;
+    let mut closing = None;
+    let dir = data_path(testing)?;
+    let mut primary = if worker || testing {
+        None
+    } else {
+        Some(resident::guard(&dir, "resident.lock")?)
+    };
+    let light_pref = if testing {
+        Some(false)
+    } else {
+        resident::enabled(&dir).ok()
+    };
+    if !testing
+        && !worker
+        && (matches!(mode.as_deref(), Some("--light" | "--light-tray"))
+            || (mode.as_deref() != Some("--single") && light_pref == Some(true)))
+    {
+        // A previous worker can still hold local drafts after its owner exited.
+        drop(resident::guard(&dir, "session.lock")?);
+        return resident::run(primary, mode.as_deref());
+    }
+    let mut guard = Some(resident::guard(&dir, "session.lock")?);
+    let mut initial = Session::new(Store::open(&dir)?, testing)?;
+    initial.lightweight = worker;
+    initial.light_pref = light_pref;
+    let mut owned_session = Some(initial);
+    let mut retire = false;
+    // A synthetic worker exercises the production close path with pending IPC.
+    let inspect_close = worker_test && std::env::args().nth(2).as_deref() == Some("--verify-close");
+    let mut verified_closes = 0u8;
     let event_loop = EventLoopBuilder::<Message>::with_user_event().build();
     #[cfg(target_os = "macos")]
     let mut event_loop = event_loop;
@@ -428,10 +463,17 @@ pub fn launch() -> Result<()> {
     if testing && crate::session::native(json!({"type":"ping"}))?["ok"] != true {
         return Err("系统通信自测失败");
     }
-    let mut menu = None;
+    let mut menu: Option<TrayIcon> = None;
     let mut view: Option<View> = None;
     let mut generation = 0;
-    let mut opening = String::from("home");
+    let mut opening = if worker && !testing {
+        std::env::args()
+            .nth(2)
+            .filter(|s| resident::page(s))
+            .unwrap_or_else(|| "home".into())
+    } else {
+        "home".into()
+    };
     let mut players = crate::players::Players::default();
     let mut pointer = crate::pointer::Pointer::default();
     let mut keys = crate::keys::Keys::default();
@@ -480,10 +522,10 @@ pub fn launch() -> Result<()> {
             }
             owned_session.take();
             guard.take();
-            if testing {
-                let _ = std::fs::remove_dir_all(&dir);
-                std::process::exit(outcome);
-            }
+            primary.take();
+            if testing {let _=std::fs::remove_dir_all(&dir);}
+            if retire&&(!inspect_close||verified_closes==2){std::process::exit(resident::IDLE);}
+            if testing {std::process::exit(outcome);}
             return;
         }
         let Some(session) = owned_session.as_mut() else {
@@ -505,7 +547,7 @@ pub fn launch() -> Result<()> {
         if let Some(until) = media.deadline() {
             if Instant::now() >= until {
                 media.expire(session);
-                tell(&view, media.state());
+                if !session.private_context(){tell(&view, media.state());}
             }
             if !testing && let Some(next) = media.deadline() {
                 *flow = ControlFlow::WaitUntil(next);
@@ -535,6 +577,45 @@ pub fn launch() -> Result<()> {
                 Ok(Step::Wait)=>if let Some(tick)=t.next(){*flow=ControlFlow::WaitUntil(tick);},
             }
         }
+        let event=match event{
+            Event::UserEvent(Message::Supervisor(true)) if worker&&!admitted=>{
+                if session.locked||service_gate.epoch()!=0{*flow=ControlFlow::ExitWithCode(1);return;}
+                admitted=true;
+                if opening=="compact"{
+                    opening="home".into();
+                    if menu.is_some()&&session.monitored&&!session.private_context()&&
+                        let Ok(p)=Panel::open(target,session.preferences.scale,true){
+                        panel=Some(p);return;
+                    }
+                }
+                display(&mut view,&mut generation);
+                if view.is_none(){*flow=ControlFlow::ExitWithCode(1);}
+                return;
+            }
+            Event::UserEvent(Message::Supervisor(false)) if worker=>{
+                if !admitted||testing{*flow=ControlFlow::ExitWithCode(1);return;}
+                // If the coordinator exits unexpectedly keep drafts in the
+                // existing worker, which already owns the tray and session lock.
+                managed=false;
+                session.lightweight=false;
+                primary=resident::guard(&dir,"resident.lock").ok();
+                if primary.is_none()&&let Some(icon)=menu.as_ref(){
+                    let _=icon.set_tooltip(Some("轻遥 · 请先保存草稿，再退出并重启"));
+                }
+                Event::UserEvent(Message::Menu("lock".into()))
+            }
+            Event::WindowEvent{window_id,event:WindowEvent::CloseRequested,..}
+                if view.as_ref().is_some_and(|v|v.window.id()==window_id)=>{
+                closing=Some(generation);
+                Event::UserEvent(Message::FinishClose(generation))
+            }
+            Event::UserEvent(Message::Menu(id)) if !admitted=>{
+                if matches!(id.as_str(),"lock"|"quit"|"emergency"){*flow=ControlFlow::ExitWithCode(1);}
+                return;
+            }
+            _ if !admitted&&!matches!(event,Event::NewEvents(StartCause::Init))=>return,
+            other=>other,
+        };
         // Translate only a fully released, current foreground choice. Keep
         // the old WebView generation out of every path through this window.
         let compact_event=match (&event,panel.as_mut()){
@@ -543,6 +624,11 @@ pub fn launch() -> Result<()> {
                 serde_json::from_str::<Value>(raw).map_or(Outcome::Stay,|r|p.click(&r)),
             _=>Outcome::Stay,
         };
+        // Decide before any close handler clears volatile state. A stopped
+        // transfer, retained result or active shortcut may still need this host.
+        let releasable=managed&&session.clean_workspace()&&!media.has_local_work()&&!inbox.busy()&&
+            !keys.in_use()&&peer.deadline().is_none()&&pointer.deadline().is_none()&&
+            players.deadline().is_none()&&actions.deadline().is_none()&&cable.deadline().is_none();
         let wait_offer=match &event{
             Event::UserEvent(Message::Compact(_,guard,seconds)) if *seconds!=0=>Some((*seconds,*guard)),
             _=>None
@@ -555,7 +641,11 @@ pub fn launch() -> Result<()> {
                 }
                 Event::MainEventsCleared
             }
-            Outcome::Close=>{if let Some(mut p)=panel.take(){p.cancel(&mut media,session);}Event::MainEventsCleared}
+            Outcome::Close=>{
+                if let Some(mut p)=panel.take(){p.cancel(&mut media,session);}
+                if releasable&&view.is_none()&&!testing{retire=true;*flow=ControlFlow::Exit;return;}
+                Event::MainEventsCleared
+            }
             Outcome::Open(page) if !session.private_context()=>Event::UserEvent(Message::Menu(page.into())),
             _=>event,
         };
@@ -590,6 +680,7 @@ pub fn launch() -> Result<()> {
                         let _=icon.set_tooltip(Some("轻遥 · 会话保护未就绪，请手动锁定"));
                     }
                     if session.monitored&&menu.is_some()&&mode.as_deref()==Some("--tray"){return;}
+                    if worker&&(menu.is_none()||!session.monitored){*flow=ControlFlow::ExitWithCode(1);return;}
                 } else {
                     if let Some(t)=trial.as_ref() && t.sample("baseline").is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
                     for scale in [90,100,200]{
@@ -600,6 +691,17 @@ pub fn launch() -> Result<()> {
                         }
                     }
                     eprintln!("Native compact panel: 3 sizes, 5 destinations, no focus or hardware");
+                }
+                if worker{
+                    let sender=proxy.clone();
+                    let stop=service_gate.clone();
+                    let revoke=audio_guard.clone();
+                    let cancel=barrier.clone();
+                    if resident::ready(move|accepted|{
+                        if !accepted{stop.revoke();revoke.revoke();cancel.cancel();}
+                        let _=sender.send_event(Message::Supervisor(accepted));
+                    }).is_err(){*flow=ControlFlow::ExitWithCode(1);}
+                    return;
                 }
                 display(&mut view, &mut generation);
                 if view.is_none() {
@@ -627,7 +729,7 @@ pub fn launch() -> Result<()> {
                 media.close_group();
                 if media.needs_foreground() {
                     media.stop(session, session.no_retention());
-                    tell(&view, media.state());
+                    if !session.private_context(){tell(&view, media.state());}
                 }
                 if session.no_retention() {
                     session.clear_draft();
@@ -637,11 +739,19 @@ pub fn launch() -> Result<()> {
                     );
                 }
             }
-            Event::WindowEvent {
-                window_id,
-                event: WindowEvent::CloseRequested,
-                ..
-            } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
+            Event::WindowEvent{window_id,event:WindowEvent::Destroyed,..} if view.as_ref().is_some_and(|v|v.window.id()==window_id)=>{
+                service_gate.revoke();inbox.invalidate();peer.stop(true);actions.stop(true);
+                pointer.stop(session,"窗口已销毁");players.stop(session,"窗口已销毁");cable.stop(session,"窗口已销毁");
+                keys.stop(session,"窗口已销毁");keys.forget_context();
+                media.stop(session,session.no_retention());session.end_view();
+                closing=None;view.take();
+                if menu.is_none()&&!testing{
+                    display(&mut view,&mut generation);
+                    if view.is_none(){*flow=ControlFlow::ExitWithCode(1);}
+                }
+            }
+            Event::UserEvent(Message::FinishClose(epoch))
+                if closing==Some(epoch)&&view.as_ref().is_some_and(|v|v.generation==epoch)=>{
                 service_gate.revoke();
                 media.stop(session, session.no_retention());
                 keys.stop(session,"窗口关闭，已停止观察");
@@ -651,12 +761,33 @@ pub fn launch() -> Result<()> {
                 cable.stop(session,"窗口关闭");
                 pointer.stop(session,"窗口关闭");
                 players.stop(session,"窗口关闭");
-                session.end_view();
                 inbox.invalidate();
-                view.take();
-                if menu.is_none() {
-                    *flow = ControlFlow::Exit;
+                if let Some(v)=view.as_ref()&&v.pending.load(std::sync::atomic::Ordering::Acquire)>0{
+                    closing=Some(v.generation);
+                    return;
                 }
+                closing=None;
+                // A missing tray is never a reason to drop unsaved data.
+                if !releasable&&!testing&&menu.is_none()&&(session.unsaved_content()||media.has_local_work()){
+                    tell(&view,json!({"type":"error","message":"托盘不可用。请先处理草稿，或主动退出轻遥。"}));
+                    return;
+                }
+                session.end_view();
+                view.take();
+                if releasable{retire=true;*flow=ControlFlow::Exit;return;}
+                if inspect_close&&verified_closes<2{
+                    let intact=if verified_closes==0{
+                        session.scratch=="last synthetic edit"&&!session.locked
+                    }else{session.locked};
+                    if !intact{*flow=ControlFlow::ExitWithCode(1);return;}
+                    if session.locked&&session.tray_unlock().is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
+                    session.clear_draft();
+                    verified_closes+=1;
+                    display(&mut view,&mut generation);
+                    if view.is_none(){*flow=ControlFlow::ExitWithCode(1);}
+                    return;
+                }
+                if menu.is_none() { *flow = ControlFlow::Exit; }
             }
             #[cfg(target_os = "macos")]
             Event::Reopen { .. } if !testing => {
@@ -669,6 +800,10 @@ pub fn launch() -> Result<()> {
                     p.cancel(&mut media,session);
                 }
                 if id=="compact" {
+                    if closing.is_some()||view.as_ref().is_some_and(|v|v.pending.load(std::sync::atomic::Ordering::Acquire)>0){
+                        tell(&view,json!({"type":"error","message":"还有输入未完成，请稍后再试"}));
+                        return;
+                    }
                     if session.private_context()||menu.is_none()||media.needs_foreground()||inbox.busy()||peer.deadline().is_some()||
                         keys.deadline().is_some()||players.deadline().is_some()||pointer.deadline().is_some()||cable.deadline().is_some()||actions.deadline().is_some(){
                         panel.take();
@@ -724,10 +859,13 @@ pub fn launch() -> Result<()> {
                 if matches!(id.as_str(), "emergency" | "lock") {
                     keys.forget_context();tell(&view,keys.profile());
                     if id == "lock" {
-                        tell(&view, json!({"type":"mask"}));
+                        if let Some(v)=&view{v.window.set_visible(false);}
+                        closing=None;
+                        view.take();
                     }
                     media.stop(session, session.no_retention());
                     let _ = session.handle(&json!({"type":id}));
+                    if id=="lock"&&menu.is_none()&&!testing{display(&mut view,&mut generation);}
                     tell(&view, json!({"type":"refresh","message":"已停止当前操作"}));
                 } else {
                     opening = id;
@@ -746,7 +884,9 @@ pub fn launch() -> Result<()> {
             Event::UserEvent(Message::Browser(epoch, msg, pending,entered,service_epoch))
                 if view.as_ref().is_some_and(|v| v.generation == epoch) =>
             {
-                pending.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                if pending.fetch_sub(1,std::sync::atomic::Ordering::AcqRel)==1&&closing==Some(epoch){
+                    let _=proxy.send_event(Message::FinishClose(epoch));
+                }
                 let Ok(request) = serde_json::from_str::<Value>(&msg) else {
                     return;
                 };
@@ -768,10 +908,22 @@ pub fn launch() -> Result<()> {
                             if let Some(tick)=t.next(){*flow=ControlFlow::WaitUntil(tick);}
                             return;
                         }
-                        println!(
-                            "MoteShift desktop self-test: pages, IPC, editor, commands, tasks, privacy, lock"
-                        );
-                        outcome = 0;
+                        if worker_test{
+                            closing=Some(epoch);
+                            if proxy.send_event(Message::FinishClose(epoch)).is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
+                            if inspect_close&&verified_closes<2{
+                                let last=if verified_closes==0{
+                                    json!({"seq":0,"type":"draft","text":"last synthetic edit","before":"","edit":session.edit.to_string()})
+                                }else{
+                                    json!({"seq":0,"type":"lock"})
+                                };
+                                pending.fetch_add(1,std::sync::atomic::Ordering::AcqRel);
+                                if proxy.send_event(Message::Browser(epoch,last.to_string(),pending.clone(),barrier.current(),service_gate.epoch())).is_err(){*flow=ControlFlow::ExitWithCode(1);}
+                            }
+                            return;
+                        }
+                        println!("MoteShift desktop self-test: pages, IPC, editor, commands, tasks, privacy, lock");
+                        outcome=0;
                         *flow = ControlFlow::Exit;
                     }
                     return;
@@ -794,6 +946,27 @@ pub fn launch() -> Result<()> {
                 if !cmd.starts_with("cable_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state") &&
                     let Some(report)=cable.stop(session,"当前操作已变化，停止转接"){tell(&view,report);}
                 let result = (|| {
+                    if closing==Some(epoch)&&!matches!(cmd,"draft"|"private"|"private_clear"|"lock"|"emergency"|"voice_cancel"|"voice_discard"|"service_stop"|"cable_stop"|"routine_stop"|"pointer_stop"|"player_stop"|"speech_stop"|"practice_stop"|"task_abort"|"peer_stop"){
+                        return Err("正在关闭，本次操作未开始");
+                    }
+                    if cmd=="desktop_quit"{
+                        if testing||session.locked||request["confirmed"]!=true||session.revision!=request["revision"]||
+                           session.call(json!({"type":"foreground"}))?["active"]!=true{
+                            return Err("请在主窗口核对退出操作");
+                        }
+                        proxy.send_event(Message::Menu("quit".into())).map_err(|_|"无法退出")?;
+                        return Ok(Value::Null);
+                    }
+                    if cmd=="resident_save"{
+                        if session.private_context()||request["confirmed"]!=true||request["revision"]!=session.revision||
+                            (!testing&&session.call(json!({"type":"foreground"}))?["active"]!=true){
+                            return Err("请在已解锁的主窗口确认");
+                        }
+                        let on=request["enabled"].as_bool().ok_or("请选择启动方式")?;
+                        resident::set(&dir,on)?;
+                        session.light_pref=Some(resident::enabled(&dir)?);
+                        return session.snapshot();
+                    }
                     if matches!(cmd,"compact_open"|"standby_open"){
                         let seconds=if cmd=="standby_open"{
                             let n=request["seconds"].as_u64().ok_or("请选择等待时长")?;
@@ -849,6 +1022,16 @@ pub fn launch() -> Result<()> {
                     }
                     session.handle(&request)
                 })();
+                if cmd=="lock"&&session.locked&&!testing {
+                    if let Some(v)=&view{v.window.set_visible(false);}
+                    closing=None;view.take();
+                    if menu.is_none(){display(&mut view,&mut generation);}
+                    return;
+                }
+                if result.is_err()&&cmd=="draft"&&closing==Some(epoch){
+                    closing=None;
+                    tell(&view,json!({"type":"error","message":"请核对最后一处草稿修改后再关闭。"}));
+                }
                 if let Ok(result) = &result
                     && request["type"] == "peer_adopt"
                     && result.is_object()
@@ -879,7 +1062,7 @@ pub fn launch() -> Result<()> {
             }
             Event::UserEvent(Message::Media(reply)) => {
                 media.complete(session, reply);
-                if !session.locked && !session.no_retention() {
+                if !session.private_context() {
                     tell(&view, media.state());
                     if let Some(next) = media.deadline() {
                         *flow = ControlFlow::WaitUntil(next);
@@ -897,9 +1080,9 @@ pub fn launch() -> Result<()> {
                         tell(&view,report);
                     }
                     match media.native_event(session, &msg, complete) {
-                        Ok(true) => tell(&view, media.state()),
+                        Ok(true) if !session.private_context() => tell(&view, media.state()),
                         Err(message) => {
-                            tell(&view, media.state());
+                            if !session.private_context(){tell(&view, media.state());}
                             tell(&view, json!({"type":"error","message":message}));
                         }
                         _ => {}

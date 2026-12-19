@@ -270,6 +270,17 @@ function voice(){
         '<span class="grow"></span>'+btn('commandOnce','作为口令','bolt','quiet',state.private?'disabled':'')+btn('undoDraft','撤回采用','back','quiet','id="undoDraft"'+(state.undo?'':' hidden disabled'))+btn('clear','清空','','quiet')+btn('copy','复制文字','copy','primary',state.private?'disabled':'')+'</div>'+
         '<div class="small" id="draftHint">'+h(p.history_minutes?'只有手动保存才写入历史。':'未启用历史记录。退出轻遥后将清空本次草稿。')+'</div></section></div>';
 }
+function residentSetting(){
+    const next=state.nextLight;
+    const label=state.light?'轻量常驻':'普通常驻';
+    const note=typeof next!=='boolean'?'启动标记无法识别。保持普通常驻，不覆盖原文件。':
+        next!==state.light?'完全退出轻遥后再打开，将使用'+(next?'轻量':'普通')+'常驻。':
+        '轻量模式在工作区空闲时释放窗口进程。再次打开时会多等一会儿。';
+    return '<section class="panel"><div class="spread"><h2>关窗后</h2>'+badge(label)+'</div>'+
+      '<p class="small">'+h(note)+'</p>'+
+      (typeof next==='boolean'?'<div class="actions end">'+btn('residence',next?'下次用普通模式':'下次用轻量模式','','chip',state.private?'disabled':'')+'</div>':'')+
+      '<div class="row"><span class="body"><b>结束本次使用</b><small>退出前请处理没有保存的草稿。</small></span>'+btn('quitDesktop','退出轻遥','','chip')+'</div></section>';
+}
 function settings(){
     const p=state.preferences;
     const sections={general:'通用',service:'服务',terms:'词表',privacy:'隐私',data:'数据'};
@@ -283,7 +294,7 @@ function settings(){
           field('收音设备',select('mic',{remote:'遥控器麦克风',computer:'电脑麦克风'},p.microphone))+
           '<label class="toggle"><span>减少动态效果</span><input id="motion" type="checkbox" '+(p.reduce_motion?'checked':'')+'></label></div>'+
           '<div class="actions end">'+btn('generalSave','保存偏好','check','primary')+'</div></section>'+
-          keySettings()+'<section class="panel"><div class="spread"><h2>权限与设备</h2>'+btn('reload','重新检查','refresh','textbtn')+'</div>'+
+          residentSetting()+keySettings()+'<section class="panel"><div class="spread"><h2>权限与设备</h2>'+btn('reload','重新检查','refresh','textbtn')+'</div>'+
           '<p class="small">'+(state.monitored?'已接入系统休眠和会话切换通知。收到通知将停止操作并锁定轻遥。':'未确认系统休眠通知。离开前请手动锁定轻遥。')+'</p>'+
           [['bluetooth','蓝牙服务'],['read','读取遥控器'],['accessibility','按窗口定位'],['microphone','电脑麦克风']].map(([key,t])=>
            '<div class="row"><span class="body"><b>'+t+'</b><small>'+h(state.platform==='windows'&&key==='read'?'前台原始输入，需单独核对':state.platform==='windows'&&key==='accessibility'?'普通权限，部分窗口受限':device[key]===true?'可用':device[key]===false?'未获许可或暂不可用':'尚未核对')+'</small></span>'+
@@ -333,6 +344,19 @@ function promptDialog(index){
 const keyMap={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Enter:'ok',Escape:'back',Home:'home',ContextMenu:'menu',F5:'voice',AudioVolumeUp:'volumeUp',AudioVolumeDown:'volumeDown',Backquote:'tv'};
 const actions={
     go:b=>go(b.dataset.page),reload:async()=>{await refresh();notify('已重新检查');},
+    quitDesktop:()=>{
+        const revision=state.revision;
+        confirmDialog('退出轻遥','<p>未保存的草稿和录音会丢失。本次互联将结束，已发送的请求无法收回。</p>','停止并退出',()=>api('desktop_quit',{confirmed:true,revision}),true);
+    },
+    residence:()=>{
+        const revision=state.revision,enabled=!state.nextLight;
+        confirmDialog(enabled?'下次开启轻量常驻':'下次恢复普通常驻',
+          '<p>'+(enabled?'空白工作区关闭后只保留菜单栏或托盘。未处理的草稿、录音片段、快捷键或操作仍会让工作区留在内存。':'工作区和托盘由同一个进程管理。关窗后仍可从托盘返回。')+'</p>'+
+          '<p class="small">只修改这台电脑上的启动方式。完全退出并重新打开后才生效，不更改开机登录项。</p>','保存启动方式',async()=>{
+            state=await api('resident_save',{revision,confirmed:true,enabled});
+            render();notify('已保存，下次启动生效');
+        });
+    },
     compact:()=>{
         const revision=state.revision;
         confirmDialog('打开前台轻面板','<p>收起主窗口，保留本机草稿。用方向键选择功能，松开 OK 后打开。</p><p class="small">离开面板后，原按键可能作用于别的窗口。关闭面板后可从菜单栏或托盘重新打开。</p>','打开轻面板',()=>api('compact_open',{confirmed:true,revision}));

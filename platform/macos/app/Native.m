@@ -226,6 +226,18 @@ static NSDictionary *dispatchMessage(NSDictionary *r) {
     return fail(@"当前平台未提供这项功能");
 }
 
+#include <sys/stat.h>
+int32_t ms_window_owner(void) {
+    struct stat input={0},output={0},caller={0},host={0};
+    if(fstat(STDIN_FILENO,&input)||fstat(STDOUT_FILENO,&output)||
+       !S_ISFIFO(input.st_mode)||!S_ISFIFO(output.st_mode))return 0;
+    char file[PROC_PIDPATHINFO_MAXSIZE]={0},parentFile[PROC_PIDPATHINFO_MAXSIZE]={0};
+    const pid_t parent=getppid();
+    if(parent<=1||proc_pidpath(getpid(),file,sizeof(file))<=0||
+       proc_pidpath(parent,parentFile,sizeof(parentFile))<=0||parent!=getppid())return 0;
+    return !stat(file,&caller)&&!stat(parentFile,&host)&&caller.st_dev==host.st_dev&&caller.st_ino==host.st_ino;
+}
+
 size_t ms_dispatch(const uint8_t *input,size_t length,uint8_t *output,size_t capacity,Emitter emit) {
     @autoreleasepool {
         if(!input || !length || length>4194304 || !output || !NSThread.isMainThread)return 0;

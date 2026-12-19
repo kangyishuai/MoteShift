@@ -12,6 +12,10 @@ async function checkLocalView(){
         check($('h1')?.textContent===pages[key],'render-'+key);
         check($$('button[data-action]').every(b=>typeof actions[b.dataset.action]==='function'),'button-'+key);
     }
+    check(state.nextLight===false,'default-resident');
+    await denied('resident_save',{revision:state.revision,enabled:true});
+    check((await api('resident_save',{confirmed:true,revision:state.revision,enabled:true})).nextLight===true,'next-resident');
+    check((await api('resident_save',{confirmed:true,revision:state.revision,enabled:false})).nextLight===false,'restore-resident');
     const service=state.preferences.services[0];
     page='settings';tab='service';render();
     check(!!$('#probeStatus'),'service-list');
@@ -70,6 +74,7 @@ async function checkLocalView(){
     await denied('peer_prepare',{revision:state.revision});
     await denied('inputs');
     await denied('standby_open',{seconds:900,confirmed:true,revision:state.revision});
+    await denied('desktop_quit',{confirmed:true,revision:state.revision});
     await denied('compact_open',{confirmed:true,revision:state.revision});
     await api('task_remove',key);
     const locked=await api('lock');
@@ -81,6 +86,7 @@ async function checkLocalView(){
     const masked=await api('private',{enabled:true});
     check(masked.private&&!masked.draft,'private');
     await denied('history');
+    await denied('resident_save',{confirmed:true,revision:state.revision,enabled:true});
     await denied('task_list');
     state=await api('private',{enabled:false});
     clearTasks();page='home';render();
