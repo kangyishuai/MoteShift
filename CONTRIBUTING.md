@@ -27,10 +27,16 @@ Windows 将 `python3` 换为 `py -3 -X utf8`。工具脚本只依赖标准库。
 | `test` | 仓库工具的单元测试，正向与拒绝样例 |
 | `rust` | 格式检查、Clippy、工作区测试与文档构建，使用锁文件 |
 | `check` | verify、test 和 rust，未提交的新文件需先选择性加入 Git |
+| `history-check` | 检查 HEAD 的全部可达提交，含中间版本的文件、路径与提交说明。需要完整克隆 |
 | `source-check` | 检验已提交 HEAD 的临时源代码包，结束后自动清理 |
 | `release-check --manifest <路径>` | 只检查发布清单、证据引用与制品摘要。准备版本必须失败 |
 
-仓库钩子可选。先审阅 [.githooks/pre-commit](.githooks/pre-commit) 与 [.githooks/pre-push](.githooks/pre-push)。没有现成钩子时可运行 `git config --local core.hooksPath .githooks`。撤销用 `git config --local --unset core.hooksPath`。如已有本地配置，先保留它，按需串接，别覆盖。钩子只是本地反馈，实际推送的提交由远端 CI 独立重查。
+## 首次推到公开仓库之前
+
+1. 先审阅 [.githooks/pre-commit](.githooks/pre-commit) 与 [.githooks/pre-push](.githooks/pre-push)。没有现成钩子时可运行 `git config --local core.hooksPath .githooks`。撤销用 `git config --local --unset core.hooksPath`。已有钩子应保留并按需串接。换电脑或重新克隆后需重新配置。
+2. 从[官方发行](https://github.com/gitleaks/gitleaks/releases)取得经校验的 Gitleaks，放在 PATH 或受信任的本地 `local/tools/checks/gitleaks`。运行 `python3 tools/dev.py history-check`。确认既检查了项目隐私规则，也看到了 Gitleaks 的扫描结果。未安装时脚本明确提示只做了前者。可独立运行 `gitleaks git --redact --no-banner --ignore-gitleaks-allow --log-opts=HEAD .`。
+3. 确认当前分支、提交身份、远端地址和实际目标。钩子按 Git 传入的每个引用检查待推送历史，包括非当前分支和之后被删除的文件。新建引用或本机缺少远端基线时检查完整可达历史。之后的 `check` 仅验证当前工作区。没有钩子时逐个检出待公开分支并重复检查，避免一次推未审查的引用。
+4. CI 对分支推送、面向 main 的 PR 和手动运行分别重查。推送后内容已可公开访问，不能等 CI 发现泄露。扫描工具无法证明文件适合公开，仍需逐项审查来源、隐私和授权。出问题立即按[安全报告说明](SECURITY.md)处理。
 
 ## 一次变更怎么走
 

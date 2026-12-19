@@ -47,6 +47,65 @@
       }
     },
     {
+      "id": "panel-loss-before",
+      "rule": "panel",
+      "scenario": "T28",
+      "context": "尚未按下 OK，已失去隔离。只能撤下选项，不能承诺原键不再响应",
+      "events": [
+        "open_panel",
+        "isolation_lost",
+        "request_confirm"
+      ],
+      "expect": {
+        "panel": 0,
+        "confirm_hint": 0,
+        "custom_key": 0
+      }
+    },
+    {
+      "id": "panel-loss-after",
+      "rule": "panel",
+      "scenario": "T28",
+      "context": "候选隔离通路已命中一次，故意令主拦截失效，再出现连发。泄漏则淘汰该通路",
+      "events": [
+        "open_panel",
+        "physical_ok",
+        "panel_hit",
+        "isolation_lost",
+        "repeat",
+        "release"
+      ],
+      "expect": {
+        "panel": 1,
+        "local_enter": 0,
+        "remote_enter": 0,
+        "submit": 0,
+        "confirm_hint": 0
+      }
+    },
+    {
+      "id": "panel-loss-release",
+      "rule": "panel",
+      "scenario": "T28",
+      "context": "候选通路按住期间已处理一次。松开前隔离失效，原窗口仍有假草稿",
+      "events": [
+        "open_panel",
+        "physical_ok",
+        "panel_hit",
+        "repeat",
+        "isolation_lost",
+        "release",
+        "trailing_key"
+      ],
+      "expect": {
+        "panel": 1,
+        "local_enter": 0,
+        "remote_enter": 0,
+        "submit": 0,
+        "confirm_hint": 0
+      }
+    },
+    {
       "id": "direct-only",
       "rule": "panel",
       "scenario": "T28",
@@ -81,7 +140,7 @@
       "id": "voice-cancel",
       "rule": "audio",
       "scenario": "T11",
-      "context": "同一段有 160 毫秒未交付缓存，两端收到终止事件",
+      "context": "轻遥可控通路。同一段有 160 毫秒未交付缓存，两端收到终止事件",
       "events": [
         "cancel",
         "late_frame",
@@ -99,7 +158,7 @@
       "id": "voice-panic",
       "rule": "audio",
       "scenario": "T11",
-      "context": "同一段有 160 毫秒未交付缓存，两端收到终止事件",
+      "context": "轻遥可控通路。同一段有 160 毫秒未交付缓存，两端收到终止事件",
       "events": [
         "panic",
         "late_frame",
@@ -117,7 +176,7 @@
       "id": "voice-revoke",
       "rule": "audio",
       "scenario": "T34",
-      "context": "同一段有 160 毫秒未交付缓存，两端收到终止事件",
+      "context": "轻遥可控通路。同一段有 160 毫秒未交付缓存，两端收到终止事件",
       "events": [
         "revoke",
         "late_frame",
@@ -135,7 +194,7 @@
       "id": "voice-private",
       "rule": "audio",
       "scenario": "T34",
-      "context": "同一段有 160 毫秒未交付缓存，两端收到终止事件",
+      "context": "轻遥可控通路。同一段有 160 毫秒未交付缓存，两端收到终止事件",
       "events": [
         "private",
         "late_frame",
@@ -153,7 +212,7 @@
       "id": "cancel-during-drain",
       "rule": "audio",
       "scenario": "T34",
-      "context": "正常结束后尾音尚未排空",
+      "context": "轻遥可控通路。正常结束后尾音尚未排空",
       "events": [
         "release",
         "cancel",
@@ -164,6 +223,80 @@
         "late_delivery": 0,
         "mixed_frame": 0,
         "auto_send": 0
+      }
+    },
+    {
+      "id": "cancel-lease-expired",
+      "rule": "audio",
+      "scenario": "T34",
+      "context": "轻遥可控通路。接收端未收到取消通知，音频租期结束后又收到旧帧和旧结果",
+      "events": [
+        "cancel",
+        "cancel_notice_lost",
+        "lease_expired",
+        "late_frame",
+        "late_final",
+        "start_next"
+      ],
+      "expect": {
+        "new_upload": 0,
+        "late_delivery": 0,
+        "mixed_frame": 0,
+        "auto_send": 0
+      }
+    },
+    {
+      "id": "external-draft-cancel",
+      "rule": "audio",
+      "scenario": "T11",
+      "context": "已验证仅写草稿的假宿主，收到前半句后用户取消",
+      "events": [
+        "start_external",
+        "deliver_prefix",
+        "cancel",
+        "release_owned_key"
+      ],
+      "expect": {
+        "new_upload": 0,
+        "late_delivery": 0,
+        "host_submit": 0
+      }
+    },
+    {
+      "id": "external-direct-cancel",
+      "rule": "audio",
+      "scenario": "T11",
+      "context": "用户已单独允许直发的假宿主，释放热键会提交已收到的前半句",
+      "events": [
+        "confirm_direct",
+        "start_external",
+        "deliver_prefix",
+        "revoke",
+        "release_owned_key",
+        "host_sent"
+      ],
+      "expect": {
+        "new_upload": 0,
+        "late_delivery": 0,
+        "host_submit": 1,
+        "reported_sent": 1,
+        "claimed_recall": 0
+      }
+    },
+    {
+      "id": "external-unverified",
+      "rule": "audio",
+      "scenario": "T11",
+      "context": "外部宿主是否在释放时提交未知，用户未启用直发",
+      "events": [
+        "choose_host",
+        "request_dictation"
+      ],
+      "expect": {
+        "host_handoff": 1,
+        "hotkey_trigger": 0,
+        "new_upload": 0,
+        "claimed_recall": 0
       }
     },
     {
@@ -285,6 +418,26 @@
       }
     },
     {
+      "id": "batch-revoke",
+      "rule": "batch",
+      "scenario": "T27",
+      "context": "旧段的处理与保留权一同撤销，迟到结果不能交给整理服务或在切回后重现",
+      "events": [
+        "record_1",
+        "revoke_processing_and_storage",
+        "final_1",
+        "try_cleanup_service",
+        "return_to_target"
+      ],
+      "expect": {
+        "new_transfer": 0,
+        "revived_batch": 0,
+        "old_draft": 0,
+        "old_history": 0,
+        "wrong_recipient": 0
+      }
+    },
+    {
       "id": "write-race",
       "rule": "batch",
       "scenario": "T09",
@@ -335,6 +488,108 @@
         "append": 0,
         "blocked_sessions": 1,
         "other_allowed": 1
+      }
+    },
+    {
+      "id": "prompt-review-unknown",
+      "rule": "agent",
+      "scenario": "T24",
+      "context": "原会话中 A 可能入队，用户在宿主未找到记录，重启后尝试发送 B",
+      "events": [
+        "submit_a",
+        "error_maybe_queued",
+        "review_inconclusive",
+        "restart",
+        "try_submit_b"
+      ],
+      "expect": {
+        "blocked_sessions": 1,
+        "new_submit": 0,
+        "retries": 0,
+        "wake": 0,
+        "append": 0
+      }
+    },
+    {
+      "id": "prompt-receive-crash",
+      "rule": "agent",
+      "scenario": "T24",
+      "context": "宿主确已收件，写回结果前客户端崩溃。换代后查询会唤醒该会话",
+      "events": [
+        "persist_pending",
+        "submit_a",
+        "host_received",
+        "crash_before_receipt",
+        "restart",
+        "reconnect_new_epoch",
+        "try_waking_query",
+        "try_submit_b",
+        "submit_other"
+      ],
+      "expect": {
+        "blocked_sessions": 1,
+        "new_submit": 0,
+        "retries": 0,
+        "wake": 0,
+        "append": 0,
+        "waking_query": 0,
+        "other_allowed": 1
+      }
+    },
+    {
+      "id": "prompt-partial-proof",
+      "rule": "agent",
+      "scenario": "T24",
+      "context": "同会话有两项待核对，只确认其中一项已结束",
+      "events": [
+        "two_unresolved",
+        "terminal_a",
+        "try_submit_b"
+      ],
+      "expect": {
+        "blocked_sessions": 1,
+        "new_submit": 0,
+        "retries": 0,
+        "wake": 0,
+        "append": 0
+      }
+    },
+    {
+      "id": "prompt-terminal",
+      "rule": "agent",
+      "scenario": "T24",
+      "context": "最后一项原动作已结束，旧草稿不补发，用户重新确认一条新内容",
+      "events": [
+        "one_unresolved",
+        "terminal_a",
+        "reconnect",
+        "confirm_new_b"
+      ],
+      "expect": {
+        "blocked_sessions": 0,
+        "new_submit": 1,
+        "retries": 0,
+        "wake": 0,
+        "append": 0
+      }
+    },
+    {
+      "id": "prompt-not-received",
+      "rule": "agent",
+      "scenario": "T24",
+      "context": "原宿主证明唯一的未决动作未收到，仍需手动确认才发新内容",
+      "events": [
+        "one_unresolved",
+        "proof_not_received",
+        "reconnect",
+        "confirm_new_b"
+      ],
+      "expect": {
+        "blocked_sessions": 0,
+        "new_submit": 1,
+        "retries": 0,
+        "wake": 0,
+        "append": 0
       }
     },
     {

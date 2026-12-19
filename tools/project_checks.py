@@ -10,27 +10,24 @@ import subprocess
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
+if __package__:
+    from .contract_rules import check_cases
+else:
+    from contract_rules import check_cases
+
 ROOT = Path(__file__).resolve().parents[1]
 SCOPE_DIGEST = "ec8eb2df2b23735287b4452cda2c5c28a13adfef92bbdddde3e50bd5bd768b9f"
 FEATURES = "docs/product/requirements.md"
 SCENARIOS = "docs/verification/scenarios.md"
 PROJECTS = "docs/research/projects.md"
 CASES = "tests/contracts.json"
-RISK_CASES = {
-    "panel": {"panel-isolated", "panel-passthrough", "panel-context-change", "direct-only"},
-    "audio": {"voice-finish", "voice-cancel", "voice-panic", "voice-revoke", "voice-private",
-              "cancel-during-drain", "toggle-session", "redirect-denied"},
-    "batch": {"batch-early", "batch-late", "batch-switch-machine", "batch-switch-window",
-              "batch-switch-privacy", "batch-switch-conversation", "write-race"},
-    "agent": {"prompt-queued-error", "prompt-lost-ack", "cancel-stale-turn",
-              "cancel-session-only", "open-pending"},
-}
 DENIED_DIRS = {"local", "private", "outputs", "artifacts", ".env", "target", ".ssh",
-               "node_modules", ".venv", "__pycache__", ".git", ".aws"}
+               "node_modules", ".venv", "__pycache__", ".git", ".aws", "tmp", "build", "dist", "out"}
 DENIED_SUFFIXES = {
     ".key", ".pem", ".p12", ".pfx", ".cer", ".mobileprovision", ".sqlite", ".sqlite3",
     ".db", ".mp3", ".wav", ".pcm", ".m4a", ".flac", ".dmp", ".trace", ".har", ".pcap",
     ".log", ".pdf", ".zip", ".xlsx", ".dmg", ".msi", ".exe", ".pkg", ".msix",
+    ".credentials", ".provisionprofile", ".sig", ".pcapng", ".crash",
 }
 SENSITIVE = re.compile(
     r"(?:[/]Users[/]|[/]home[/]|[A-Za-z]:[\\/]Users[\\/])[^/\s\\]+[/\\]"
@@ -49,11 +46,32 @@ def git(*args: str) -> bytes:
 def blocked_path(name: str) -> bool:
     path = PurePosixPath(name.lower())
     return bool(
-        set(path.parts) & DENIED_DIRS
+        path.is_absolute() or ".." in path.parts or "\\" in name
+        or any(ord(ch) < 32 for ch in name)
+        or SENSITIVE.search(name)
+        or set(path.parts) & DENIED_DIRS
         or path.suffix in DENIED_SUFFIXES
         or (path.name.startswith(".env") and path.name != ".env.example")
         or path.name in {".netrc", ".npmrc", ".pypirc", "credentials", "id_rsa", "id_ed25519"}
     )
+
+
+def inspect_blob(name: str, data: bytes, errors: list[str]) -> str:
+    if b"\0" in data or len(data) > 1024 * 1024:
+        errors.append(f"{name}: binary or over 1 MiB, review packaging first")
+        return ""
+    try:
+        body = data.decode("utf-8")
+    except UnicodeDecodeError:
+        errors.append(f"{name}: expected UTF-8")
+        return ""
+    if not body.endswith("\n") or b"\r" in data or "\ufffd" in body:
+        errors.append(f"{name}: check UTF-8, LF and final newline")
+    found = SENSITIVE.search(body)
+    if found:
+        line = body.count("\n", 0, found.start()) + 1
+        errors.append(f"{name}:{line}: possible private data (value withheld)")
+    return body
 
 
 def load_files(staged: bool = False) -> tuple[dict[str, str], list[str]]:
@@ -68,27 +86,13 @@ def load_files(staged: bool = False) -> tuple[dict[str, str], list[str]]:
         mode, oid, stage = meta.decode().split()
         path = ROOT / name
         if blocked_path(name) or mode not in {"100644", "100755"} or stage != "0":
-            errors.append(f"{name}: local/private, symlink, submodule or unmerged file")
+            errors.append("local/private, symlink, submodule or unmerged file (path withheld)")
             continue
         if not staged and (not path.is_file() or path.is_symlink()):
             errors.append(f"{name}: missing or unsafe working copy")
             continue
         data = git("cat-file", "blob", oid) if staged else path.read_bytes()
-        if b"\0" in data or len(data) > 1024 * 1024:
-            errors.append(f"{name}: binary or over 1 MiB, review packaging first")
-            continue
-        try:
-            body = data.decode("utf-8")
-        except UnicodeDecodeError:
-            errors.append(f"{name}: expected UTF-8")
-            continue
-        if not body.endswith("\n") or b"\r" in data or "\ufffd" in body:
-            errors.append(f"{name}: check UTF-8, LF and final newline")
-        found = SENSITIVE.search(body)
-        if found:
-            line = body.count("\n", 0, found.start()) + 1
-            errors.append(f"{name}:{line}: possible private data (value withheld)")
-        files[name] = body
+        files[name] = inspect_blob(name, data, errors)
     return files, errors
 
 
@@ -135,38 +139,6 @@ def check_trace(files: dict[str, str]) -> list[str]:
             if not re.match(r"\*\*(原生|受限|外部|未知|暂缓)\*\*\s+\S", platform):
                 errors.append(f"{feature}: platform status or condition missing")
     errors.extend(check_cases(json.loads(files[CASES]), set(tests)))
-    return errors
-
-
-def check_cases(data: dict, scenarios: set[str]) -> list[str]:
-    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("cases"), list):
-        return ["malformed case file"]
-    errors = []
-    seen = {k: set() for k in RISK_CASES}
-    ids = set()
-    for c in data["cases"]:
-        if not isinstance(c, dict) or set(c) != {"id", "rule", "scenario", "context", "events", "expect"}:
-            errors.append("missing or unexpected case fields")
-            continue
-        name, rule = c["id"], c["rule"]
-        if not re.fullmatch(r"[a-z][a-z0-9-]+", name) or name in ids or rule not in seen:
-            errors.append(f"{name}: duplicate or unknown case")
-            continue
-        ids.add(name)
-        seen[rule].add(name)
-        if c["scenario"] not in scenarios or not isinstance(c["context"], str) or not c["context"].strip():
-            errors.append(f"{name}: scenario or context missing")
-        if not c["events"] or not isinstance(c["events"], list) or not all(
-            isinstance(x, str) and x.strip() for x in c["events"]
-        ):
-            errors.append(f"{name}: need ordered inputs")
-        if not c["expect"] or not isinstance(c["expect"], dict) or not all(
-            type(x) is int and x >= 0 for x in c["expect"].values()
-        ):
-            errors.append(f"{name}: expected non-negative observed counts")
-    for rule, required in RISK_CASES.items():
-        if required - seen[rule]:
-            errors.append(f"{rule}: missing cases {sorted(required - seen[rule])}")
     return errors
 
 
