@@ -1,10 +1,11 @@
 //! Explicit, bounded HTTP transfers. No automatic redirect, proxy, fallback or retry.
 mod observation;
-mod response;
+mod speech;
 use crate::config::{Boundary, Fields, Service};
 use crate::storage::{Result, local_ref};
 use observation::ConnectionTime;
 use serde_json::{Value, json};
+pub use speech::{Speech, check_speech};
 use std::io::{self, Read};
 use std::sync::{
     Arc,
@@ -111,6 +112,25 @@ fn model_duration(header: &str, total: u64) -> Option<u64> {
     Some(ms as u64)
 }
 
+// A socket already waiting for bytes may remain blocked until the service
+// timeout. A revoked attempt never drains the remaining response.
+fn read_limited(mut stream: impl Read, cancel: &Cancel, limit: u64) -> Result<Vec<u8>> {
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    let mut block = zeroize::Zeroizing::new([0u8; 16384]);
+    loop {
+        cancel.check()?;
+        let n = stream.read(&mut *block).map_err(|_| "响应过大或不完整")?;
+        cancel.check()?;
+        if n == 0 {
+            return Ok(std::mem::take(&mut *bytes));
+        }
+        if (bytes.len() as u64).saturating_add(n as u64) > limit {
+            return Err("响应过大或不完整");
+        }
+        bytes.extend_from_slice(&block[..n]);
+    }
+}
+
 impl Transfer<'_> {
     fn request(
         &self,
@@ -165,12 +185,28 @@ impl Transfer<'_> {
             429 => return Err("服务繁忙或超出额度，已停止重试"),
             _ => return Err("服务未成功处理，请检查接口和模型"),
         }
-        let body = response
-            .body_mut()
-            .with_config()
-            .limit(limit)
-            .read_to_vec()
-            .map_err(|_| "响应过大或不完整")?;
+        if self.service.kind == "tts" {
+            let mut types = response.headers().get_all("content-type").iter();
+            let mime = types
+                .next()
+                .and_then(|s| s.to_str().ok())
+                .and_then(|s| s.split(';').next())
+                .map(|s| s.trim().to_ascii_lowercase());
+            if response.status().as_u16() != 200
+                || types.next().is_some()
+                || !matches!(
+                    mime.as_deref(),
+                    Some("audio/wav" | "audio/wave" | "audio/x-wav" | "audio/vnd.wave")
+                )
+            {
+                return Err("朗读服务未返回完整的 WAV 音频类型");
+            }
+        }
+        let body = read_limited(
+            response.body_mut().with_config().limit(limit).reader(),
+            self.cancel,
+            limit,
+        )?;
         self.cancel.check()?;
         let total_ms = started.elapsed().as_millis() as u64;
         let mut headers = response.headers().get_all("server-timing").iter();
@@ -298,7 +334,7 @@ fn read_response(service: &Service, bytes: &[u8], silent: bool) -> Result<String
         .clone()
         .unwrap_or_else(|| Fields::standard(&service.kind));
     fields.check(&service.kind)?;
-    let value = response::parse(bytes)?;
+    let value = crate::response::value(bytes).ok_or("服务返回的 JSON 格式有误或字段重复")?;
     let mut out = &value;
     for field in fields.result.split('/').skip(1) {
         check_meta(out, service.kind == "asr")?;
@@ -385,6 +421,35 @@ pub fn wav(pcm: &[u8]) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn revoked_response_is_not_read_to_the_end() {
+        use super::*;
+        struct Blocks(Cancel, usize);
+        impl Read for Blocks {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                self.1 += 1;
+                if self.1 == 2 {
+                    self.0.stop();
+                }
+                if self.1 > 2 {
+                    panic!("must not drain after revocation");
+                }
+                buffer[0] = 1;
+                Ok(1)
+            }
+        }
+        let cancel = Cancel::default();
+        let mut input = Blocks(cancel.clone(), 0);
+        assert!(read_limited(&mut input, &cancel, 100).is_err());
+        assert_eq!(input.1, 2);
+        assert_eq!(
+            read_limited(&b"safe"[..], &Cancel::default(), 4)
+                .ok()
+                .as_deref(),
+            Some(&b"safe"[..])
+        );
+        assert!(read_limited(&b"large"[..], &Cancel::default(), 4).is_err());
+    }
     #[test]
     fn reported_model_duration_is_optional_bounded_and_unambiguous() {
         assert_eq!(

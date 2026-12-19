@@ -56,9 +56,11 @@ impl<'de> Visitor<'de> for Object {
     }
 }
 
+pub(crate) fn value(bytes: &[u8]) -> Option<Value> {
+    serde_json::from_slice::<Unique>(bytes).ok().map(|v| v.0)
+}
 pub(crate) fn parse(bytes: &[u8]) -> Option<Value> {
-    let Unique(value) = serde_json::from_slice(bytes).ok()?;
-    value.is_object().then_some(value)
+    value(bytes).filter(Value::is_object)
 }
 
 #[cfg(test)]

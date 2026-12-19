@@ -468,19 +468,25 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
 }
 @end
 
+static BOOL stopReading(void){
+    if(!speaker)return YES;
+    BOOL busy=speaker.isSpeaking||speaker.isPaused;
+    BOOL accepted=[speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+    return (!busy||accepted)&&!speaker.isSpeaking&&!speaker.isPaused;
+}
+
 static NSDictionary *voiceAction(NSDictionary *r) {
     NSString *cmd=r[@"type"];
     if([cmd isEqual:@"foreground"])return @{@"active":msFlag(NSApp.active && NSApp.keyWindow && NSApp.keyWindow==NSApp.mainWindow)};
     if([cmd isEqual:@"inputs"])return inputInventory();
     if([cmd isEqual:@"invalidate"])inputChoices=nil;
     if([cmd isEqual:@"speech_stop"]){
-        [speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];return ok();
+        return stopReading()?ok():fail(@"未确认停读");
     }
     if([cmd isEqual:@"voice_cancel"]){
         if(r[@"job"] && ![currentRecording owns:r[@"job"]])return ok();
         [currentRecording discard:@"本地已取消，已交付内容无法召回"];
-        [speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
-        return ok();
+        return stopReading()?ok():fail(@"未确认停读");
     }
     if([cmd isEqual:@"voice_finish"]){
         if([currentRecording owns:r[@"job"]])[currentRecording finishComputer];return ok();
@@ -490,14 +496,14 @@ static NSDictionary *voiceAction(NSDictionary *r) {
         NSString *text=r[@"text"];
         if(![text isKindOfClass:NSString.class]||text.length==0||text.length>4096)return fail(@"请先选择一段短文本");
         if(!speaker)speaker=[AVSpeechSynthesizer new];
-        [speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+        if(!stopReading())return fail(@"请确认系统已停读");
         AVSpeechUtterance *speech=[AVSpeechUtterance speechUtteranceWithString:text];
         speech.voice=[AVSpeechSynthesisVoice voiceWithLanguage:@"zh-CN"];
         [speaker speakUtterance:speech];return ok();
     }
     if([cmd isEqual:@"voice_start"]){
         if(currentRecording||!NSApp.active||!NSApp.keyWindow)return fail(@"请先回到轻遥并结束上一段");
-        [speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+        if(!stopReading())return fail(@"请确认系统已停读");
         currentRecording=[MSRecorder new];
         [currentRecording begin:r[@"source"] job:r[@"job"] input:r[@"input"] feed:[r[@"feed"] boolValue] wait:[r[@"wait"] intValue]];
         return ok();

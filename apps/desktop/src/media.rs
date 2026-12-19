@@ -3,7 +3,10 @@ mod destination;
 mod diagnostics;
 mod gate;
 mod ime;
+mod narration;
 mod providers;
+mod speaker;
+pub use narration::Generated;
 mod updates;
 pub use gate::Gate;
 use gate::Permit;
@@ -103,6 +106,7 @@ struct Segment {
 #[derive(Default)]
 pub struct Media {
     reports: diagnostics::Reports,
+    narration: narration::Narration,
     input: Option<ime::Input>,
     versions: updates::Versions,
     destination: destination::Destination,
@@ -119,6 +123,7 @@ pub struct Media {
     workers: BTreeMap<(String, u32), Arc<Permit>>,
     pub gate: Gate,
     pub entered: u64,
+    pub speech_entered: u64,
 }
 
 fn scoped(service: &Service) -> String {
@@ -171,7 +176,7 @@ impl Media {
             .battery
             .filter(|(_, time)| time.elapsed() < Duration::from_secs(120))
             .map(|(v, t)| (v, t.elapsed().as_secs()));
-        json!({"type":"voice","destination":self.destination.summary(),"probe":self.probe.as_ref().map(providers::Probe::status),"group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
+        json!({"type":"voice","speech":self.narration.state(),"destination":self.destination.summary(),"probe":self.probe.as_ref().map(providers::Probe::status),"group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
             "label":self.label,"level":self.level,"rows":rows,"battery":battery.map(|t|t.0),"batteryAge":battery.map(|t|t.1)})
     }
     pub fn deadline(&self) -> Option<Instant> {
@@ -196,6 +201,7 @@ impl Media {
             .chain(self.destination.deadline())
             .chain(self.reports.deadline())
             .chain(self.versions.deadline())
+            .chain(self.narration.deadline())
             .chain(self.battery.map(|(_, t)| t + Duration::from_secs(120)))
             .min()
     }
@@ -210,6 +216,7 @@ impl Media {
         self.expire_destination(session);
         self.reports.expire(session, &self.gate);
         self.versions.expire(session);
+        self.narration.expire(session, self.destination_number());
         if self
             .preview
             .as_ref()
@@ -261,6 +268,7 @@ impl Media {
     pub fn needs_foreground(&self) -> bool {
         self.capture.is_some()
             || self.has_input()
+            || self.speech_active()
             || self.preview.is_some()
             || !self.workers.is_empty()
             || self.slots.iter().any(|s| s.sample.is_some())
@@ -298,6 +306,7 @@ impl Media {
         self.input = None;
         self.reports = diagnostics::Reports::default();
         self.versions.stop();
+        let _ = self.narration.stop(session, true);
         self.leave_destination(session);
         self.stop_probe(None);
         self.preview = None;
@@ -1039,10 +1048,24 @@ impl Media {
             }
             "speak" => {
                 let span = Scope::local(session, &r["span"])?;
-                session.call(json!({"type":"speak","text":span.fragment(session)?}))?;
+                if self.capturing() {
+                    return Err("请先结束收音");
+                }
+                if !self.gate.speech_allowed(self.speech_entered) {
+                    return Err("朗读已取消");
+                }
+                self.narration.system_started();
+                let outcome = session.call(json!({"type":"speak","text":span.fragment(session)?}));
+                if !self.gate.speech_allowed(self.speech_entered) {
+                    self.stop_reading(session)?;
+                    return Err("朗读已取消");
+                }
+                if !outcome.is_ok_and(|v| v["ok"] == true) {
+                    return Err("系统未确认朗读，请先点停读");
+                }
             }
             "speech_stop" => {
-                session.call(json!({"type":"speech_stop"}))?;
+                self.stop_reading(session)?;
             }
             "vault_save" | "vault_remove" => {
                 let service = session

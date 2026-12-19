@@ -1,7 +1,7 @@
 // Each request in this view uses saved identity + revision, never a raw form URL.
 // Samples stay offline. Settings copies get a completely new credential slot.
 const serviceKinds={asr:'语音识别',llm:'文字整理',tts:'朗读',agent:'助手'};
-const serviceRoles={asr:serviceKinds.asr,llm:serviceKinds.llm};
+const serviceRoles={asr:serviceKinds.asr,llm:serviceKinds.llm,tts:serviceKinds.tts};
 const typeDefaults=kind=>({file:'file',hints:'hotwords',language:'',request_json:true,result:kind==='asr'?'/text':'/choices/0/message/content'});
 function serviceSummary(s){
     const place=s.boundary==='local'?hostName()+'回环地址':modeNames[s.boundary];
@@ -25,7 +25,7 @@ function serviceList(p){
             const usable=Object.hasOwn(serviceRoles,s.kind),active=p.selected[s.kind]===s.id;
             const key='data-key="'+h(s.id)+'"';
             return '<div class="row service-row">'+tile(s.kind==='asr'?'voice':'bolt')+'<span class="body"><b>'+h(s.name)+'</b><small>'+h((isModelHost(s)?'OpenCode V2':serviceKinds[s.kind])+' · '+modeNames[s.boundary]+' · '+s.url)+'</small></span>'+
-                '<div class="actions">'+(usable?(active?badge('已选','good'):btn('chooseService','选用','','chip',key))+btn('probeStart','测试','','chip',key):(isModelHost(s)?badge('按任务选择'):badge('仅保存地址')))+
+                '<div class="actions">'+(usable?(active?badge('已选','good'):btn('chooseService','选用','','chip',key))+(s.kind==='tts'?'':btn('probeStart','测试','','chip',key)):(isModelHost(s)?badge('按任务选择'):badge('仅保存地址')))+
                 btn('credentials','凭据','','chip',key)+btn('serviceEdit','管理','','chip',key)+'</div></div>';
         }).join('')+
         '<p class="small spacer">本机请用 127.0.0.1 或 [::1]，其他地址需用 HTTPS。语音草稿中的处理范围同时生效。测试只发固定样本，可能计费。</p></section>';
@@ -33,11 +33,13 @@ function serviceList(p){
 function serviceImpact(s){
     if(state.preferences.selected[s.kind]!==s.id)return '当前没有流程选用这项服务。';
     if(s.kind==='asr')return '全部听写流程都在用这项识别服务。移除后需先选用其他服务才能听写。';
+    if(s.kind==='tts')return '影响服务朗读，系统朗读仍可单独使用。';
     if(s.kind==='llm')return '影响文字整理流程 W03、W04、W06 至 W12。移除后仍可手动编辑或本地纠错。';
     return '移除会清除这项本机选择。';
 }
 function serviceMapping(s){
-    if(!Object.hasOwn(serviceRoles,s.kind))return '<p class="small">已存地址仅供查看。朗读请使用系统语音，助手请在助手页绑定。</p>';
+    if(s.kind==='tts')return '<p class="small">填写兼容语音合成的完整地址和模型编号。请求指定的音色和 WAV，需返回带完整长度的 16 位 PCM。先手动选用，再到语音草稿核对，默认不播放。</p>';
+    if(!Object.hasOwn(serviceRoles,s.kind))return '<p class="small">已存地址仅供查看，助手请在助手页绑定。</p>';
     const m=s.mapping||typeDefaults(s.kind),audio=s.kind==='asr';
     return '<details id="svcMapping" '+(s.mapping?'open':'')+'><summary>请求和返回字段</summary><div class="stack spacer">'+(audio?
         '<div class="cols">'+field('音频字段',input('svcFile',m.file,'file'))+field('语言（可留空）',input('svcLanguage',m.language,'zh'))+'</div>'+
@@ -52,7 +54,7 @@ function serviceMapping(s){
 function serviceForm(id){
     const kind=$('#svcKind').value;
     const item={id,name:$('#svcName').value.trim(),kind,boundary:$('#svcBoundary').value,url:$('#svcURL').value.trim(),model:$('#svcModel').value.trim(),timeout_secs:Number($('#svcTime').value)};
-    if(Object.hasOwn(serviceRoles,kind)){
+    if(['asr','llm'].includes(kind)){
         const original=typeDefaults(kind),m={...original,result:$('#svcResult').value.trim()};
         if(kind==='asr')Object.assign(m,{file:$('#svcFile').value.trim(),hints:$('#svcHints').value,language:$('#svcLanguage').value.trim(),request_json:$('#svcJSON').checked});
         if(JSON.stringify(original)!==JSON.stringify(m))item.mapping=m;
@@ -76,7 +78,7 @@ function serviceDialog(id,copy=false){
         field('名称',input('svcName',s.name,'例如 工作室识别'))+
         '<div class="cols">'+field('用途',select('svcKind',Object.hasOwn(serviceRoles,s.kind)?serviceRoles:serviceKinds,s.kind,source?'disabled':''))+field('处理位置',select('svcBoundary',modeNames,s.boundary))+'</div>'+
         field('完整接口地址',input('svcURL',s.url,'https://…/v1/audio/transcriptions','type="url"'))+
-        '<div class="cols"><div id="svcModelBox">'+field(s.kind==='llm'?'模型标识':'模型标识（按需）',input('svcModel',s.model))+'</div>'+
+        '<div class="cols"><div id="svcModelBox">'+field(s.kind==='llm'||s.kind==='tts'?'模型标识':'模型标识（按需）',input('svcModel',s.model))+'</div>'+
         field('超时（秒）',input('svcTime',s.timeout_secs,'','type="number" min="1" max="120"'))+'</div>'+
         '<div id="svcFields">'+serviceMapping(s)+'</div>'+
         '<p class="small">代理服务按实际处理位置选择。地址中不要放口令。更换地址前请按需移除旧凭据。</p>'+
@@ -84,14 +86,14 @@ function serviceDialog(id,copy=false){
         '保存服务',async()=>{
             if(rev!==state.revision)throw Error('设置已变化，请重新打开');
             const item=serviceForm(s.id);
-            if(item.kind==='llm'&&!item.model)throw Error('请填写模型标识');
+            if(['llm','tts'].includes(item.kind)&&!item.model)throw Error('请填写模型标识');
             const services=old?p.services.map(t=>t.id===id?item:t):[...p.services,item];
             await update({services});
         });
     $('#svcKind').addEventListener('change',e=>{
         const kind=e.target.value;
-        $('#svcModelBox span').textContent=kind==='llm'?'模型标识':'模型标识（按需）';
-        $('#svcURL').placeholder=kind==='llm'?'https://…/v1/chat/completions':'https://…/v1/audio/transcriptions';
+        $('#svcModelBox span').textContent=kind==='llm'||kind==='tts'?'模型标识':'模型标识（按需）';
+        $('#svcURL').placeholder=kind==='tts'?'https://…/v1/audio/speech':kind==='llm'?'https://…/v1/chat/completions':'https://…/v1/audio/transcriptions';
         $('#svcFields').innerHTML=serviceMapping({kind});
     });
     dom.dialog.querySelector('.stack').addEventListener('input',()=>{

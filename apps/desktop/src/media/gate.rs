@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, Weak};
 #[derive(Default)]
 struct State {
     epoch: u64,
+    speech: u64,
     jobs: Vec<Weak<Permit>>,
 }
 
@@ -30,6 +31,21 @@ impl Gate {
         self.0.lock().map_or(u64::MAX, |g| g.epoch)
     }
 
+    pub fn speech_epoch(&self) -> u64 {
+        self.0.lock().map_or(u64::MAX, |g| g.speech)
+    }
+    pub(super) fn speech_allowed(&self, stamp: u64) -> bool {
+        stamp != u64::MAX && self.speech_epoch() == stamp
+    }
+    pub fn revoke_speech(&self) {
+        let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        state.speech = state.speech.saturating_add(1);
+        for p in state.jobs.iter().filter_map(Weak::upgrade) {
+            if p.job.starts_with("tts-") {
+                p.stop();
+            }
+        }
+    }
     pub(super) fn arm(&self, epoch: u64, job: &str, service: &str) -> Arc<Permit> {
         let permit = Arc::new(Permit {
             job: job.into(),
@@ -54,6 +70,7 @@ impl Gate {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if all {
             state.epoch = state.epoch.saturating_add(1);
+            state.speech = state.speech.saturating_add(1);
         }
         for current in state.jobs.iter().filter_map(Weak::upgrade) {
             if all || matching(&current) {
@@ -87,6 +104,17 @@ impl Gate {
             Some("lock" | "private" | "emergency" | "rollback" | "import_apply" | "save") => {
                 self.revoke()
             }
+            Some("tts_unlist") => {
+                self.invalidate(false, |p| p.service == "@speakers" && r["list"] == p.job)
+            }
+            Some("tts_drop") => {
+                self.invalidate(false, |p| p.job.starts_with("tts-") && r["job"] == p.job)
+            }
+            Some(
+                "speech_stop" | "voice_start" | "voice_retake" | "speak" | "peer_stop"
+                | "ime_begin" | "cable_start" | "standby_open" | "draft" | "undo_draft"
+                | "voice_adopt" | "voice_group_adopt" | "correct_apply" | "peer_adopt",
+            ) => self.revoke_speech(),
             Some("ime_drop") => {
                 self.invalidate(false, |p| p.service == "@ime" && r["token"] == p.job)
             }
@@ -99,9 +127,12 @@ impl Gate {
             Some("destination_cancel") => self.invalidate(false, |p| {
                 p.service == "@return-window" && r["token"] == p.job
             }),
-            Some("voice_leave" | "destination_clear") => self.invalidate(false, |p| {
-                matches!(p.service.as_str(), "@return-window" | "@ime")
-            }),
+            Some("voice_leave" | "destination_clear") => {
+                self.revoke_speech();
+                self.invalidate(false, |p| {
+                    matches!(p.service.as_str(), "@return-window" | "@ime")
+                });
+            }
             Some("voice_cancel" | "voice_discard" | "service_stop") => {
                 self.invalidate(false, |p| r["job"] == p.job)
             }

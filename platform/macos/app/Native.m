@@ -238,7 +238,8 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     if([cmd isEqual:@"watchPower"])return powerOperation([r[@"on"] boolValue]);
     if([cmd isEqual:@"chooseApp"]||[cmd isEqual:@"openLocalApp"]||[cmd isEqual:@"openSite"])return launchAction(r);
     if([cmd isEqual:@"playerList"]||[cmd isEqual:@"playerCommand"]||[cmd isEqual:@"playerStop"])return playerAction(r);
-    if([cmd isEqual:@"cableProfile"])return virtualEndpoint(r[@"uid"]);
+    if([cmd isEqual:@"cableProfile"])return outputProfile(r[@"uid"],NO);
+    if([cmd isEqual:@"speakerProfile"])return outputProfile(r[@"uid"],YES);
     if([cmd isEqual:@"pointer"])return pointerAction(r);
     if([cmd isEqual:@"practiceStart"])return practiceStart(r[@"epoch"]);
     if([cmd isEqual:@"practiceStop"]){return practiceEnd(nil)?ok():fail(@"未确认释放，请退出轻遥");}

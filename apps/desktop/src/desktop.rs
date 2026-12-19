@@ -51,6 +51,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/ime.js"),
     "\n",
+    include_str!("../ui/narration.js"),
+    "\n",
     include_str!("../ui/media.js"),
     "\n",
     include_str!("../ui/peer.js"),
@@ -93,9 +95,11 @@ enum Message {
         u64,
         u64,
         u64,
+        u64,
     ),
     Native(String, Instant),
     Media(Reply),
+    Generated(crate::media::Generated),
     Checked(crate::media::Checked),
     Inbox(crate::inbox::Completion),
     Peer(Box<crate::peer::Envelope>),
@@ -312,6 +316,7 @@ fn open_view(
                 peer_stop.incoming(&r);
             }
             let service_epoch = service_gate.epoch();
+            let speech_epoch = service_gate.speech_epoch();
             let entered = barrier.current();
             let n = pending.load(Relaxed);
             let urgent = n >= 64
@@ -324,6 +329,8 @@ fn open_view(
                                 | "private"
                                 | "emergency"
                                 | "voice_cancel"
+                                | "tts_unlist"
+                                | "tts_drop"
                                 | "ime_drop"
                                 | "diagnostic_drop"
                                 | "update_drop"
@@ -354,6 +361,7 @@ fn open_view(
                         pending.clone(),
                         entered,
                         service_epoch,
+                        speech_epoch,
                         peer_stop.epoch(),
                     ))
                     .is_err()
@@ -700,6 +708,7 @@ pub fn launch() -> Result<()> {
             ControlFlow::Wait
         };
         if matches!(event, Event::LoopDestroyed) {
+            service_gate.revoke();
             actions.stop(true);
             inbox.end();
             peer.stop(true);
@@ -729,7 +738,12 @@ pub fn launch() -> Result<()> {
         if let Event::WindowEvent{window_id,event:WindowEvent::Focused(false)|WindowEvent::CloseRequested,..}=&event
             && view.as_ref().is_some_and(|v|v.window.id()==*window_id){
             // Revoke before any cleanup which might have to wait on the OS.
+            service_gate.revoke();
             inbox.abort.stop();
+            if media.speech_active(){
+                let _=media.stop_reading(session);
+                if !session.private_context(){tell(&view,media.state());}
+            }
         }
         if let Event::WindowEvent{window_id,event:WindowEvent::Destroyed,..}=&event{
             let reused=view.as_ref().is_some_and(|v|v.window.id()==*window_id&&v.window.live())||
@@ -738,7 +752,7 @@ pub fn launch() -> Result<()> {
                 if testing{eprintln!("Hidden view: retired ID reused, current view preserved");}
                 return;
             }
-            if view.as_ref().is_some_and(|v|v.window.id()==*window_id){inbox.abort.stop();}
+            if view.as_ref().is_some_and(|v|v.window.id()==*window_id){service_gate.revoke();inbox.abort.stop();let _=media.stop_reading(session);}
         }
         inbox.expire(session);
         if testing && Instant::now() >= deadline {
@@ -754,6 +768,7 @@ pub fn launch() -> Result<()> {
         let complete = move |result| {
             let _ = task_proxy.send_event(Message::Media(result));
         };
+        if media.keep_playing(session)&&!session.private_context(){tell(&view,media.state());}
         if let Some(until) = media.deadline() {
             if Instant::now() >= until {
                 media.expire(session);
@@ -927,7 +942,6 @@ pub fn launch() -> Result<()> {
                 event: WindowEvent::Focused(false),
                 ..
             } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
-                service_gate.revoke();
                 if let Some(report)=cable.stop(session,"窗口已失焦，已停止转接"){tell(&view,report);}
                 if let Some(report)=pointer.stop(session,"已失焦，停止指针控制"){tell(&view,report);}
                 if let Some(report)=players.stop(session,"失焦已断开，请在原播放器核对"){tell(&view,report);}
@@ -1052,6 +1066,11 @@ pub fn launch() -> Result<()> {
                     }
                     return;
                 }
+                service_gate.revoke_speech();
+                if media.speech_active(){
+                    let _=media.stop_reading(session);
+                    if !session.private_context(){tell(&view,media.state());}
+                }
                 if matches!(id.as_str(),"lock"|"quit"|"emergency"){panel.take();}
                 if let Some(report)=cable.stop(session,"已停止声音转接"){tell(&view,report);}
                 if let Some(report)=pointer.stop(session,"菜单操作，已停止指针控制"){tell(&view,report);}
@@ -1100,7 +1119,7 @@ pub fn launch() -> Result<()> {
                     if existing {tell(&view,json!({"type":"page","page":opening}));}
                 }
             }
-            Event::UserEvent(Message::Browser(epoch, msg, pending,entered,service_epoch,peer_epoch))
+            Event::UserEvent(Message::Browser(epoch, msg, pending,entered,service_epoch,speech_epoch,peer_epoch))
                 if view.as_ref().is_some_and(|v| v.generation == epoch) =>
             {
                 if pending.fetch_sub(1,std::sync::atomic::Ordering::AcqRel)==1&&closing==Some(epoch){
@@ -1137,7 +1156,7 @@ pub fn launch() -> Result<()> {
                                     json!({"seq":0,"type":"lock"})
                                 };
                                 pending.fetch_add(1,std::sync::atomic::Ordering::AcqRel);
-                                if proxy.send_event(Message::Browser(epoch,last.to_string(),pending.clone(),barrier.current(),service_gate.epoch(),peer.cancel.epoch())).is_err(){*flow=ControlFlow::ExitWithCode(1);}
+                                if proxy.send_event(Message::Browser(epoch,last.to_string(),pending.clone(),barrier.current(),service_gate.epoch(),service_gate.speech_epoch(),peer.cancel.epoch())).is_err(){*flow=ControlFlow::ExitWithCode(1);}
                             }
                             return;
                         }
@@ -1164,12 +1183,34 @@ pub fn launch() -> Result<()> {
                 }
                 peer.entered=peer_epoch;
                 let cancelled=entered!=barrier.current();
+                if cmd=="speak" && (cancelled||service_epoch!=service_gate.epoch()||speech_epoch!=service_gate.speech_epoch()){
+                    tell(&view,json!({"seq":seq,"error":"旧的朗读请求已取消"}));
+                    return;
+                }
+                let mut speech_stop=Ok(());
+                if media.speech_active() && matches!(cmd,"voice_start"|"voice_retake"|"speak"|"peer_stop"|"ime_begin"|"cable_start"|"cable_link"
+                    |"draft"|"undo_draft"|"voice_adopt"|"voice_group_adopt"|"correct_apply"|"peer_adopt"|"voice_leave"|"compact_open"
+                    |"standby_open"|"vault_remove"|"vault_save"|"destination_list"|"voice_group"|"peer_select"|"peer_receive"|"peer_preview"
+                    |"peer_invite"|"rewrite"|"service_probe"|"task_confirm"){
+                    speech_stop=media.stop_reading(session);
+                    if !session.private_context(){tell(&view,media.state());}
+                }
                 if matches!(cmd,"lock"|"emergency"|"private"|"save"|"import_apply"|"rollback"){inbox.end();}
                 if cmd=="snapshot"&&!testing&&!session.monitored{
                     session.monitored=crate::session::native(json!({"type":"watchPower","on":true})).is_ok_and(|r|r["ok"]==true);
                     if session.monitored&&let Some(icon)=menu.as_ref(){let _=icon.set_tooltip(Some("轻遥 · 本机"));}
                 }
                 // Passive refreshes and delayed acknowledgements cannot stop other work.
+                if cmd=="tts_unlist"{
+                    media.clear_outputs(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
+                if cmd=="tts_drop"{
+                    media.clear_speech_preview(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
                 if cmd=="ime_drop"{
                     media.dismiss_input(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
@@ -1207,6 +1248,13 @@ pub fn launch() -> Result<()> {
                 let result = (|| {
                     if closing==Some(epoch)&&!matches!(cmd,"draft"|"private"|"private_clear"|"lock"|"emergency"|"voice_cancel"|"voice_discard"|"service_stop"|"cable_stop"|"routine_stop"|"pointer_stop"|"player_stop"|"speech_stop"|"practice_stop"|"task_abort"|"peer_stop"){
                         return Err("正在关闭，本次操作未开始");
+                    }
+                    if matches!(cmd,"speak"|"voice_start"|"voice_retake"|"ime_begin"|"standby_open"|"compact_open"|"cable_start"|"cable_link"){
+                        speech_stop?;
+                    }
+                    if matches!(cmd,"speak"|"tts_prepare"|"tts_generate"|"tts_outputs"|"tts_play") &&
+                        (cancelled||service_epoch!=service_gate.epoch()||speech_epoch!=service_gate.speech_epoch()){
+                        return Err("朗读已取消，请重新选择");
                     }
                     if matches!(cmd,"task_watch_help"|"task_watch_start") && (cancelled||service_epoch!=service_gate.epoch()){
                         return Err("本次状态接收已取消");
@@ -1261,6 +1309,16 @@ pub fn launch() -> Result<()> {
                         return Ok(Value::Null);
                     }
                     media.entered=service_epoch;
+                    media.speech_entered=speech_epoch;
+                    if cmd.starts_with("tts_"){
+                        if before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch(){
+                            return Err("请先结束连接、验键或助手任务");
+                        }
+                        let notify=proxy.clone();
+                        return media.speech_request(session,&request,move|answer|{
+                            let _=notify.send_event(Message::Generated(answer));
+                        });
+                    }
                     if matches!(cmd,"update_choose"|"update_prepare"|"update_confirm"){
                         if before||inbox.busy()||keys.deadline().is_some()||cancelled||service_epoch!=service_gate.epoch(){
                             return Err("请先结束当前操作，再尝试核对版本");
@@ -1317,7 +1375,7 @@ pub fn launch() -> Result<()> {
                     return;
                 }
                 let cancelled_picker=cmd=="destination_cancel"&&had_destination&&!media.destination_active();
-                let failed_update=result.is_err()&&(cmd.starts_with("destination_")||
+                let failed_update=result.is_err()&&(cmd.starts_with("destination_")||cmd.starts_with("tts_")||cmd=="speech_stop"||
                     matches!(cmd,"save"|"voice_start"|"voice_retake"|"voice_retry"|"rewrite"|"rewrite_preview"));
                 if !session.private_context()&&(cancelled_picker||failed_update){
                     tell(&view,media.state());
@@ -1353,6 +1411,9 @@ pub fn launch() -> Result<()> {
                 if !session.locked && !session.no_retention() {
                     tell(&view, json!({"type":"tasksRefresh","message":message}));
                 }
+            }
+            Event::UserEvent(Message::Generated(reply))=>{
+                if media.generated(session,reply)&&!session.private_context(){tell(&view,media.state());}
             }
             Event::UserEvent(Message::Checked(reply))=>{
                 if let Some(data)=media.checked(session,reply){
@@ -1405,7 +1466,7 @@ pub fn launch() -> Result<()> {
         }
         if !testing
             && !matches!(flow, ControlFlow::ExitWithCode(_))
-            && let Some(until) = peer.deadline().into_iter().chain(inbox.deadline()).chain(media.deadline()).chain(keys.deadline()).chain(actions.deadline()).chain(players.deadline()).chain(pointer.deadline()).chain(cable.deadline()).min()
+            && let Some(until) = peer.deadline().into_iter().chain(inbox.deadline()).chain(media.deadline()).chain(media.playback_tick()).chain(keys.deadline()).chain(actions.deadline()).chain(players.deadline()).chain(pointer.deadline()).chain(cable.deadline()).min()
         {
             *flow = ControlFlow::WaitUntil(until);
         }
