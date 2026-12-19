@@ -24,6 +24,8 @@ const CSS: &str = include_str!("../ui/style.css");
 const SCRIPT: &str = concat!(
     include_str!("../ui/icons.js"),
     "\n",
+    include_str!("../ui/players.js"),
+    "\n",
     include_str!("../ui/routines.js"),
     "\n",
     include_str!("../ui/layers.js"),
@@ -225,6 +227,7 @@ fn open_view(
                                 | "voice_cancel"
                                 | "voice_discard"
                                 | "speech_stop"
+                                | "player_stop"
                                 | "routine_stop"
                                 | "practice_stop"
                                 | "peer_stop"
@@ -270,6 +273,7 @@ fn tray(proxy: EventLoopProxy<Message>, barrier: crate::actions::Signal) -> Resu
         ("voice", "语音草稿"),
         ("agents", "助手待办"),
         ("routines", "快捷操作"),
+        ("players", "媒体控制"),
         ("remote", "练习按键"),
         ("lock", "锁定轻遥"),
         ("emergency", "停止当前操作"),
@@ -360,6 +364,7 @@ pub fn launch() -> Result<()> {
     let mut view: Option<View> = None;
     let mut generation = 0;
     let mut opening = String::from("home");
+    let mut players = crate::players::Players::default();
     let mut actions = crate::actions::Actions::default();
     let barrier = actions.control.clone();
     let mut keys = crate::keys::Keys::default();
@@ -389,6 +394,7 @@ pub fn launch() -> Result<()> {
             view.take();
             menu.take();
             if let Some(s) = owned_session.as_ref() {
+                players.stop(s,"退出");
                 keys.stop(s,"退出");
                 let _=keys.disable();
                 media.stop(s, true);
@@ -470,6 +476,7 @@ pub fn launch() -> Result<()> {
                 event: WindowEvent::Focused(false),
                 ..
             } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
+                if let Some(report)=players.stop(session,"失焦已断开，请在原播放器核对"){tell(&view,report);}
                 if let Some(report)=actions.stop(false){tell(&view,report);}
                 inbox.invalidate();
                 keys.forget_context();tell(&view,keys.profile());
@@ -501,6 +508,7 @@ pub fn launch() -> Result<()> {
                 peer.stop(true);
                 keys.forget_context();
                 actions.stop(true);
+                players.stop(session,"窗口关闭");
                 session.end_view();
                 inbox.invalidate();
                 view.take();
@@ -511,6 +519,7 @@ pub fn launch() -> Result<()> {
             #[cfg(target_os = "macos")]
             Event::Reopen { .. } if !testing => display(&mut view, &mut generation),
             Event::UserEvent(Message::Menu(id)) => {
+                if let Some(report)=players.stop(session,"已停止控制"){tell(&view,report);}
                 if let Some(report)=actions.stop(true){tell(&view,report);}
                 if let Some(report)=keys.stop(session,"菜单操作，已停止观察"){tell(&view,report);}
                 inbox.invalidate();
@@ -569,7 +578,10 @@ pub fn launch() -> Result<()> {
                 let cmd=request["type"].as_str().unwrap_or("");
                 if !cmd.starts_with("routine_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state"|"voice_state"|"practice_summary")
                     && let Some(report)=actions.stop(true){tell(&view,report);}
+                if !cmd.starts_with("player_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state") &&
+                    let Some(report)=players.stop(session,"已停止控制，请重新选择播放器"){tell(&view,report);}
                 let result = (|| {
+                    if let Some(value)=players.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy())?{return Ok(value);}
                     if matches!(cmd,"routine_start"|"routine_preview") && entered!=barrier.current(){return Err("操作已被取消");}
                     if let Some(value)=actions.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy())?{
                         if cmd=="routine_start"{media.close_group();}
@@ -640,6 +652,7 @@ pub fn launch() -> Result<()> {
             }
             Event::UserEvent(Message::Native(raw)) => {
                 if let Ok(msg) = serde_json::from_str::<Value>(&raw) {
+                    if let Some(report)=players.native(session,&msg){tell(&view,report);}
                     if let Some(report)=actions.native(session,&msg){tell(&view,report);}
                     if msg["type"]=="error"&&!session.private_context(){tell(&view,json!({"type":"error","message":"系统未能完成所选动作，请核对状态"}));}
                     if let Some(report)=keys.native(session,&msg){
@@ -658,6 +671,7 @@ pub fn launch() -> Result<()> {
             Event::MainEventsCleared=>{if let Some(report)=actions.tick(session){tell(&view,report);}}
             _ => {}
         }
+        if let Some(report)=players.expire(session){tell(&view,report);}
         if keys.deadline().is_some_and(|t|t<=Instant::now()) &&
            let Some(report)=keys.stop(session,"一分钟已到，观察已停止"){tell(&view,report);}
         if peer.expire() {
@@ -665,7 +679,7 @@ pub fn launch() -> Result<()> {
         }
         if !testing
             && !matches!(flow, ControlFlow::ExitWithCode(_))
-            && let Some(until) = peer.deadline().into_iter().chain(media.deadline()).chain(keys.deadline()).chain(actions.deadline()).min()
+            && let Some(until) = peer.deadline().into_iter().chain(media.deadline()).chain(keys.deadline()).chain(actions.deadline()).chain(players.deadline()).min()
         {
             *flow = ControlFlow::WaitUntil(until);
         }

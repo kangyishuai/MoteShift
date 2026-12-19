@@ -24,6 +24,15 @@
 
 [global-hotkey](https://docs.rs/global-hotkey/latest/global_hotkey/) 0.11 系列由项目维护者按锁文件审查，可选 Apache-2.0 或 MIT。仅在 macOS、Windows 的事件线程显式注册。检查安装包中的第三方声明。若系统不兼容，停用快捷键并保留菜单和托盘入口。
 
+## 单独控制一个播放器
+
+「快捷操作 → 媒体控制」只在主动查找时列出本机支持的播放器。选择后单独核对权限和能力。在遥控器操作区用左右键请求前后移动 10 秒，上下键调节已授权应用音量，确认键按上次读取的状态请求播放或暂停。普通音量键仍走系统原路。未获许可、失焦、停止、90 秒无操作或播放会话改变时，重新选择。请求结果未知时不要补按。
+
+- Mac 通过系统 [Apple Events](https://developer.apple.com/documentation/bundleresources/information-property-list/nsappleeventsusagedescription) 定向请求已打开的“音乐”和 QuickTime Player。第一次选择可能弹出自动化权限对话框。轻遥不编译或执行外部脚本。音乐控制的是应用当前播放内容，QuickTime 仅接受能核对为已保存影片的窗口。程序在动作前复核原实例和媒体，但无法与播放器内部的自动换曲做原子同步。切歌时请暂停操作。
+- Windows 按[系统媒体控制会话](https://learn.microsoft.com/en-us/uwp/api/windows.media.control.globalsystemmediatransportcontrolssession)和当次允许的动作显示按钮。同名会话无法分辨时不提供控制。仅有应用标识时无法独立调节浏览器标签页。匹配到唯一可核验的应用音频会话后仍须另行允许，可能影响该应用其他音源。无对应会话时不调整系统总音量。
+
+验证使用模拟列表、快照、权限变化、旧令牌及到期。真实播放器版本、操作系统权限和同名并发仍待实测。停用从「停止控制」或托盘急停开始。已交给播放软件的请求不能撤回。
+
 ## 验证边界
 
 [计数测试](../../crates/moteshift-core/src/practice.rs)和[桌面测试](../../apps/desktop/src/keys.rs)使用合成事件，不注册真实热键。物理 13 键、系统组合冲突、设备快速重连和 UU 需分别验收。出现双发、释放失败或来源异常立即停止并退出，返回普通前台面板。

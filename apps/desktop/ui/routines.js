@@ -17,7 +17,7 @@ function routineSteps(steps){
 }
 function routines(){
     const head=title('快捷操作','把常做的几件事排好顺序。每次运行前都能预演。',
-        btn('routineNew','新建操作','plus','primary',state.private||runStatus?.active?'disabled':''));
+        jump('players','媒体控制')+btn('routineNew','新建操作','plus','primary',state.private||runStatus?.active?'disabled':''));
     if(state.private)return head+empty('lock','隐私模式已开启','暂时隐藏本机快捷操作。');
     const status=runStatus?'<section class="panel spread" role="status"><div><b>'+h(runStatus.active?(runStatus.dry?'正在预演':'正在运行'):'本次结果')+
         (runStatus.total?' · '+h(runStatus.position)+' / '+h(runStatus.total):'')+'</b><p class="'+(runStatus.error?'badtext':'small')+'">'+h(runStatus.message)+'</p></div>'+
@@ -70,7 +70,7 @@ function redrawSteps(){
     $('#routineSteps').innerHTML=list.map((step,i)=>{
         const tag='data-index="'+i+'"';
         let control;
-        if(step.kind==='page')control=select('stepValue'+i,Object.fromEntries(Object.entries(pages).filter(([k])=>k!=='routines')),step.value,tag+' data-role="value" aria-label="第 '+(i+1)+' 步页面"');
+        if(step.kind==='page')control=select('stepValue'+i,Object.fromEntries(Object.entries(pages).filter(([k])=>!['routines','players'].includes(k))),step.value,tag+' data-role="value" aria-label="第 '+(i+1)+' 步页面"');
         else if(step.kind==='app')control='<div class="line"><p class="small">'+h(step.value||'未选择')+'</p>'+btn('pickProgram','选择程序','folder','chip',tag)+'</div>';
         else{
             const type=step.kind==='wait'?'type="number" min="200" max="15000"':'maxlength="'+(step.kind==='draft'?4096:2048)+'"';

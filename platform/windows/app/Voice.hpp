@@ -55,8 +55,8 @@ bool isFront() {
     return active && GetWindowThreadProcessId(active,&pid)!=0 && pid==GetCurrentProcessId();
 }
 
-struct Microphone {UINT index; std::wstring path;};
-std::map<std::wstring,Microphone> inputs;
+struct MoteWaveInput {UINT index; std::wstring path;};
+std::map<std::wstring,MoteWaveInput> inputs;
 std::wstring inputPath(UINT index){
     DWORD bytes=0;
     auto handle=reinterpret_cast<HWAVEIN>(static_cast<UINT_PTR>(index));
@@ -74,7 +74,7 @@ JsonObject microphoneList(){
         const auto path=inputPath(index);
         if(path.empty())continue;
         const auto key=std::to_wstring(++serial);
-        inputs.emplace(key,Microphone{index,path});
+        inputs.emplace(key,MoteWaveInput{index,path});
         JsonObject item;put(item,L"id",key);put(item,L"name",caps.szPname);
         list.Append(item);
     }
@@ -83,7 +83,7 @@ JsonObject microphoneList(){
 
 struct Recording {
     HWND origin=GetForegroundWindow();
-    Microphone endpoint{};
+    MoteWaveInput endpoint{};
     bool active() const {return origin!=nullptr && origin==GetForegroundWindow() && isFront();}
     void erase() {
         if(!pcm.empty())SecureZeroMemory(pcm.data(),pcm.size());
