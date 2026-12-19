@@ -54,8 +54,7 @@ function comparison(before,after,changes=[]){
     const example=(v,caption,moved)=>v?'<span class="review-example"><small>'+caption+(moved?' · 短句 '+h(v.part):'')+'</small><bdi>'+markedText(v.text)+'</bdi></span>':'';
     const items=changes.map(c=>'<label class="review-change"><input type="checkbox" data-review="'+h(c.kind)+'">'+
         '<span><b>'+h(c.label)+'</b><span class="review-pair">'+example(c.before,'原文',c.after&&c.before?.part!==c.after.part)+example(c.after,'建议',c.before&&c.after?.part!==c.before.part)+'</span></span></label>').join('');
-    return '<section id="textReview"><div id="reviewPaging" class="spread" hidden><b id="reviewPage" role="status"></b>'+
-        '<div class="actions">'+btn('reviewUp','上一屏','','chip')+btn('reviewDown','下一屏','','chip')+'</div></div>'+
+    return '<section id="textReview">'+pagingControls()+
         '<div class="comparison" id="reviewVersions"><div><strong>原文</strong><p class="limit" dir="auto">'+diff.before+'</p></div>'+
         '<div><strong>建议</strong><p class="limit" dir="auto">'+diff.after+'</p></div></div>'+
         (diff.coarse?'<p class="small">改动范围较大，已标出首尾之间的整段。请核对全文。</p>':'')+
@@ -63,19 +62,27 @@ function comparison(before,after,changes=[]){
             '<p class="small">每类只列第一处相关变化。请对照上方全文，取消会保留原文。</p>'+items:
             '<p class="small">请核对完整建议。没有检测到关键变化，仍可能改变原意。</p>')+'</section>';
 }
+function pagingControls(){
+    return '<div id="reviewPaging" class="spread" hidden><b id="reviewPage" role="status"></b>'+
+        '<div class="actions">'+btn('reviewUp','上一屏','','chip')+btn('reviewDown','下一屏','','chip')+'</div></div>';
+}
+function bindPaging(){
+    $('#reviewVersions').addEventListener('scroll',()=>reviewPage(),{passive:true});
+    requestAnimationFrame(()=>reviewPage());
+}
 function reviewPage(delta=0){
     const pane=$('#reviewVersions'),paging=$('#reviewPaging');
     if(!pane||!paging||!dom.dialog.open)return;
     const height=pane.clientHeight;
     if(!height)return;
-    for(const column of pane.children)column.classList.toggle('review-short',column.offsetHeight<=height);
+    if(pane.classList.contains('comparison'))for(const column of pane.children)column.classList.toggle('review-short',column.offsetHeight<=height);
     const max=pane.scrollHeight-height;
     paging.hidden=max<=1;
     if(paging.hidden)return;
     const step=Math.max(1,Math.floor(height*.78));
     pane.scrollTop=Math.min(max,Math.max(0,pane.scrollTop+delta*step));
     const first=pane.scrollTop<=1,last=pane.scrollTop>=max-1;
-    $('#reviewPage').textContent=first?'对照开头':last?'对照末尾':'对照位置 '+Math.floor(100*pane.scrollTop/max)+'%';
+    $('#reviewPage').textContent=first?'开头':last?'已到末尾':'当前位置 '+Math.floor(100*pane.scrollTop/max)+'%';
     for(const [action,blocked] of [['reviewUp',first],['reviewDown',last]]){
         const b=paging.querySelector('[data-action='+action+']');
         b.setAttribute('aria-disabled',String(blocked));
@@ -97,8 +104,7 @@ function reviewDialog(name,extra,before,after,changes,accept,commit){
         await commit(reviewed);
     });
     const root=$('#textReview'),apply=dom.dialog.querySelector('[data-action=accept]');
-    $('#reviewVersions').addEventListener('scroll',()=>reviewPage(),{passive:true});
-    requestAnimationFrame(()=>reviewPage());
+    bindPaging();
     if(!changes.length)return;
     const update=()=>{
         const done=root.querySelectorAll('[data-review]:checked').length;

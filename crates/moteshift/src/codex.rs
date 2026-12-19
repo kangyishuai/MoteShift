@@ -27,29 +27,79 @@ const UNKNOWN: &str = "回执未知，请在原宿主核对。不会自动重试
 /// Resolved by desktop bundle location or an explicitly configured absolute CLI path.
 /// Never perform PATH lookup in an untrusted workspace.
 pub fn executable() -> Option<PathBuf> {
-    let mut choices = Vec::new();
-    if let Some(p) = std::env::var_os("MOTESHIFT_CODEX_BINARY") {
-        choices.push(PathBuf::from(p));
-    }
     #[cfg(target_os = "macos")]
-    for name in [
+    let choices = [
         "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
         "/Applications/Codex.app/Contents/Resources/codex",
         "/opt/homebrew/bin/codex",
         "/usr/local/bin/codex",
-    ] {
-        choices.push(name.into());
-    }
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
     #[cfg(windows)]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        choices.push(PathBuf::from(local).join("Programs/Codex/codex.exe"));
-    }
-    choices.into_iter().find(|p| {
+    let choices = std::env::var_os("LOCALAPPDATA")
+        .into_iter()
+        .map(|local| PathBuf::from(local).join("Programs/Codex/codex.exe"))
+        .collect();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let choices = Vec::new();
+    select_program(
+        std::env::var_os("MOTESHIFT_CODEX_BINARY").map(PathBuf::from),
+        choices,
+    )
+}
+
+fn select_program(override_path: Option<PathBuf>, choices: Vec<PathBuf>) -> Option<PathBuf> {
+    let paths = match override_path {
+        Some(only) => vec![only],
+        None => choices,
+    };
+    let name = if cfg!(windows) { "codex.exe" } else { "codex" };
+    paths.into_iter().find(|p| {
         p.is_absolute()
+            && !p.as_os_str().to_string_lossy().starts_with(r"\\")
+            && !p.as_os_str().to_string_lossy().starts_with("//")
+            && p.file_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case(std::ffi::OsStr::new(name)))
             && p.is_file()
-            && p.file_stem()
-                .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case("codex"))
     })
+}
+
+/// One transient CLI identity. No path or file handle is serialized.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Program {
+    path: PathBuf,
+    resolved: PathBuf,
+    file: Arc<same_file::Handle>,
+    bytes: u64,
+    modified: std::time::SystemTime,
+}
+impl Program {
+    fn current() -> Result<Self> {
+        Self::read(executable().ok_or("找不到指定的 Codex CLI，请检查安装路径")?)
+    }
+    fn read(path: PathBuf) -> Result<Self> {
+        let resolved = std::fs::canonicalize(&path).map_err(|_| FAILURE)?;
+        let file = std::fs::File::open(&resolved).map_err(|_| FAILURE)?;
+        let meta = file.metadata().map_err(|_| FAILURE)?;
+        if !meta.is_file() {
+            return Err(FAILURE);
+        }
+        Ok(Self {
+            path,
+            resolved,
+            file: Arc::new(same_file::Handle::from_file(file).map_err(|_| FAILURE)?),
+            bytes: meta.len(),
+            modified: meta.modified().map_err(|_| FAILURE)?,
+        })
+    }
+    fn revalidate(&self) -> Result<()> {
+        if &Self::current()? != self {
+            return Err("Codex 程序已发生变化，请重新检查会话");
+        }
+        Ok(())
+    }
 }
 
 struct Proxy {
@@ -216,8 +266,12 @@ trait Rpc {
 impl Proxy {
     fn connect(gate: &Gate) -> Result<Self> {
         gate.check()?;
-        let path = executable().ok_or("找不到受支持的 Codex CLI")?;
-        let mut command = Command::new(path);
+        Self::connect_program(gate, &Program::current()?)
+    }
+    fn connect_program(gate: &Gate, program: &Program) -> Result<Self> {
+        gate.check()?;
+        program.revalidate()?;
+        let mut command = Command::new(&program.resolved);
         command
             .args(["app-server", "proxy"])
             .current_dir(std::env::temp_dir())
@@ -230,7 +284,10 @@ impl Proxy {
             command.creation_flags(0x08000000);
         }
         let process = command.spawn().map_err(|_| FAILURE)?;
-        Self::supervise(process, gate, Duration::from_secs(15))
+        let proxy = Self::supervise(process, gate, Duration::from_secs(15))?;
+        program.revalidate()?;
+        gate.check()?;
+        Ok(proxy)
     }
     fn supervise(process: Child, gate: &Gate, budget: Duration) -> Result<Self> {
         // This owner never blocks on a pipe. Dropping it on timeout also
@@ -373,25 +430,59 @@ fn metadata(link: &mut impl Rpc, task: &Task, expected: Option<&str>) -> Result<
     Ok((scope, thread))
 }
 
-fn verify(
-    link: &mut impl Rpc,
-    task: &Task,
-    sending: bool,
-    expected: Option<&str>,
-) -> Result<String> {
-    let (scope, thread) = metadata(link, task, expected)?;
-    if sending {
-        if thread["canAcceptDirectInput"] != true || thread["status"]["type"] != "active" {
-            return Err("仅允许给正在运行的会话排队。空闲或未加载时请回原会话。");
-        }
-        if !thread["status"]["activeFlags"]
-            .as_array()
-            .is_some_and(Vec::is_empty)
-        {
-            return Err("无法排除待答或审批，请回原会话处理");
-        }
+/// One inspected local host/session and the directory it reported.
+/// The directory stays in memory for the preview, never in the journal.
+#[derive(Clone, PartialEq, Eq)]
+pub struct QueueTarget {
+    /// Full durable instance/session fingerprint. Never route on a short hint.
+    pub scope: String,
+    /// The exact native absolute path displayed for this attempt only.
+    pub directory: String,
+    /// Only a live inspection carries authority to open a second proxy.
+    pub program: Option<Program>,
+}
+
+fn directory(value: &Value) -> Result<&str> {
+    let missing = "无法核对会话工作目录，请回原助手检查";
+    let s = nonempty(value).map_err(|_| missing)?;
+    if s.trim()!=s||s.chars().any(|c|matches!(c,'\u{ad}'|'\u{61c}'|'\u{180e}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'|'\u{fffd}')){
+        return Err(missing);
     }
-    Ok(scope)
+    let path = std::path::Path::new(s);
+    if !path.is_absolute()
+        || s.starts_with("//")
+        || s.starts_with(r"\\")
+        || s.split(std::path::is_separator)
+            .any(|part| matches!(part, "." | "..") || part.trim() != part)
+    {
+        return Err(missing);
+    }
+    #[cfg(windows)]
+    if !matches!(path.components().next(),Some(std::path::Component::Prefix(v)) if matches!(v.kind(),std::path::Prefix::Disk(_)))
+    {
+        return Err(missing);
+    }
+    Ok(s)
+}
+
+fn verify(link: &mut impl Rpc, task: &Task, expected: Option<&str>) -> Result<QueueTarget> {
+    let (scope, thread) = metadata(link, task, expected)?;
+    if thread["canAcceptDirectInput"] != true || thread["status"]["type"] != "active" {
+        return Err("仅允许给正在运行的会话排队。空闲或未加载时请回原会话。");
+    }
+    if !thread["status"]["activeFlags"]
+        .as_array()
+        .is_some_and(Vec::is_empty)
+    {
+        return Err("无法排除待答或审批，请回原会话处理");
+    }
+    // This is an exact comparison of reported strings. Never resolve, read
+    // or open a host-provided path on behalf of the user.
+    Ok(QueueTarget {
+        scope,
+        directory: directory(&thread["cwd"])?.to_owned(),
+        program: None,
+    })
 }
 
 /// A read-only, point-in-time observation. No capabilities or message bodies.
@@ -458,7 +549,7 @@ fn post(
     config: u64,
     text: &str,
     gate: &Gate,
-    verified_scope: &str,
+    expected: &QueueTarget,
 ) -> Result<()> {
     if !task.can_queue() || text.trim().is_empty() || text.len() > 16384 || text.contains('\0') {
         return Err("请检查会话和草稿");
@@ -468,12 +559,12 @@ fn post(
     if config != current || settings.boundary != crate::config::Boundary::Cloud {
         return Err("请核对处理范围");
     }
-    let scope = verify(link, task, true, Some(verified_scope))?;
-    if scope != verified_scope {
-        return Err("宿主实例已改变，未发出草稿");
+    let actual = verify(link, task, Some(&expected.scope))?;
+    if actual.scope != expected.scope || actual.directory != expected.directory {
+        return Err("宿主实例或会话工作目录已改变，未发出草稿");
     }
     gate.check()?;
-    let b = db.reserve_queue(task, config, scope)?;
+    let b = db.reserve_queue(task, config, actual.scope)?;
     let ack = link.request(
         3,
         "thread/queue/add",
@@ -503,12 +594,15 @@ fn post(
 }
 
 /// Explicit user-requested identity probe. No prompt, no turns, no resume.
-pub fn inspect_local(task: &Task, gate: &Gate, pinned: Option<&str>) -> Result<String> {
+pub fn inspect_local(task: &Task, gate: &Gate, pinned: Option<&str>) -> Result<QueueTarget> {
     if !task.can_queue() {
         return Err(FAILURE);
     }
-    let scope = verify(&mut Proxy::connect(gate)?, task, true, pinned)?;
     gate.check()?;
+    let program = Program::current()?;
+    let mut scope = verify(&mut Proxy::connect_program(gate, &program)?, task, pinned)?;
+    gate.check()?;
+    scope.program = Some(program);
     Ok(scope)
 }
 
@@ -520,21 +614,22 @@ pub fn queue_local(
     config: u64,
     text: &str,
     gate: &Gate,
-    verified_scope: &str,
+    expected: &QueueTarget,
 ) -> Result<()> {
+    let program = expected.program.as_ref().ok_or(FAILURE)?;
     post(
-        &mut Proxy::connect(gate)?,
+        &mut Proxy::connect_program(gate, program)?,
         db,
         task,
         config,
         text,
         gate,
-        verified_scope,
+        expected,
     )
 }
 
 fn proof(link: &mut impl Rpc, task: &Task, b: &Binding, gate: &Gate) -> Result<()> {
-    if verify(link, task, false, Some(&b.scope))? != b.scope {
+    if metadata(link, task, Some(&b.scope))?.0 != b.scope {
         return Err(UNKNOWN);
     }
     let mut matches = 0;
@@ -626,13 +721,66 @@ fn proof(link: &mut impl Rpc, task: &Task, b: &Binding, gate: &Gate) -> Result<(
     Err(UNKNOWN)
 }
 
-/// Explicit, read-only host lookup limited to the bound thread. Ignore any
-/// browser-supplied status. Require a terminal turn and no queued copy.
-pub fn recheck_local(db: &mut Store, task: &Task, gate: &Gate) -> Result<()> {
-    let binding = db.binding(task)?;
-    proof(&mut Proxy::connect(gate)?, task, &binding, gate)?;
-    gate.claim()?;
-    db.accept(&binding, Evidence::Terminal, None)
+/// One pending operation captured when the user previews a receipt check.
+/// The host ticket, instance and any acknowledgement stay off the UI.
+pub struct Receipt {
+    binding: Binding,
+    config: u64,
+}
+impl Receipt {
+    /// Match the operation selected in the task list, without contacting the host.
+    pub fn preview(db: &Store, task: &Task, config: u64, selected: &str) -> Result<Self> {
+        let value = Self {
+            binding: db.binding(task)?,
+            config,
+        };
+        value.validate(db, task, selected)?;
+        Ok(value)
+    }
+    /// Stable local number, represented as a decimal string in the WebView.
+    pub fn number(&self) -> String {
+        self.binding.op.serial.to_string()
+    }
+
+    /// No authority carries over to the next action in the same conversation.
+    pub fn validate(&self, db: &Store, task: &Task, selected: &str) -> Result<()> {
+        let current = db.binding(task)?;
+        if selected != self.number()
+            || current.op != self.binding.op
+            || current.scope != self.binding.scope
+            || current.ticket != self.binding.ticket
+            || current.receipt != self.binding.receipt
+            || db.settings()?.0 != self.config
+            || db.task_scope(task)?.as_deref() != Some(self.binding.scope.as_str())
+        {
+            return Err("原操作或回执已变化，请重新核对");
+        }
+        Ok(())
+    }
+
+    fn recheck<T: Rpc>(
+        &self,
+        db: &mut Store,
+        task: &Task,
+        gate: &Gate,
+        open: impl FnOnce() -> Result<T>,
+    ) -> Result<()> {
+        gate.check()?;
+        let serial = self.number();
+        self.validate(db, task, &serial)?;
+        let mut link = open()?;
+        gate.check()?;
+        self.validate(db, task, &serial)?;
+        proof(&mut link, task, &self.binding, gate)?;
+        self.validate(db, task, &serial)?;
+        gate.claim()?;
+        db.accept(&self.binding, Evidence::Terminal, None)
+    }
+    /// Check exactly the previewed operation against the local proxy.
+    /// A unique terminal turn and no queued copy are both required.
+    pub fn recheck_local(&self, db: &mut Store, task: &Task, gate: &Gate) -> Result<()> {
+        self.recheck(db, task, gate, || Proxy::connect(gate))
+    }
 }
 
 #[cfg(test)]
@@ -668,6 +816,13 @@ mod tests {
         let task = store.task(&id, 1)?;
         Ok((tmp, store, task))
     }
+    fn mock_dir() -> String {
+        if cfg!(windows) {
+            r"C:\Synthetic\Example One".into()
+        } else {
+            "/synthetic/Example One".into()
+        }
+    }
     struct Mock {
         init: Value,
         thread: Value,
@@ -685,7 +840,7 @@ mod tests {
             Self {
                 init: json!({"userAgent":"codex/0.1","codexHome":std::env::temp_dir(),
                     "platformFamily":std::env::consts::FAMILY,"platformOs":std::env::consts::OS}),
-                thread: json!({"id":A,"canAcceptDirectInput":true,"status":{"type":"active","activeFlags":[]}}),
+                thread: json!({"id":A,"cwd":mock_dir(),"canAcceptDirectInput":true,"status":{"type":"active","activeFlags":[]}}),
                 gate: Gate::until(Instant::now() + Duration::from_secs(60)),
                 cancel: false,
                 received: 0,
@@ -698,7 +853,19 @@ mod tests {
         }
         fn run(&mut self, db: &mut Store, t: &Task) -> Result<()> {
             let scope = digest(&format!("codex\0{}\0{A}", std::env::temp_dir().display()));
-            post(self, db, t, 2, "sample", &self.gate.clone(), &scope)
+            post(
+                self,
+                db,
+                t,
+                2,
+                "sample",
+                &self.gate.clone(),
+                &QueueTarget {
+                    scope,
+                    directory: mock_dir(),
+                    program: None,
+                },
+            )
         }
     }
     impl Rpc for Mock {
@@ -830,6 +997,95 @@ mod tests {
         let replacement = db.bind_task(sample(A, "running"), 1000)?;
         assert_ne!(replacement, t.id);
         assert_eq!(db.task(&replacement, 1)?.target()?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_cli_never_falls_back_and_replacement_changes_identity() -> Test {
+        let (tmp, _store, _task) = setup()?;
+        let name = if cfg!(windows) { "codex.exe" } else { "codex" };
+        let fallback = tmp.0.join(name);
+        std::fs::write(&fallback, b"synthetic file only")?;
+        let bad = tmp.0.join("missing").join(name);
+        assert_eq!(
+            select_program(None, vec![fallback.clone()]),
+            Some(fallback.clone())
+        );
+        for entry in [bad, PathBuf::from(name), PathBuf::new(), tmp.0.clone()] {
+            assert!(select_program(Some(entry), vec![fallback.clone()]).is_none());
+        }
+        let program = Program::read(fallback.clone())?;
+        assert!(program == Program::read(fallback.clone())?);
+        std::fs::rename(&fallback, tmp.0.join("old"))?;
+        std::fs::write(&fallback, b"synthetic file only")?;
+        assert!(program != Program::read(fallback.clone())?);
+        drop(program);
+        Ok(())
+    }
+
+    #[test]
+    fn a_receipt_preview_never_follows_a_new_operation_in_the_same_task() -> Test {
+        let (tmp, mut app, task) = setup()?;
+        let mut writer = Store::open(&tmp.0)?;
+        let scope = digest(&format!("codex\0{}\0{A}", std::env::temp_dir().display()));
+        let first = writer.reserve_queue(&task, 2, scope.clone())?;
+        let id = first.op.serial.to_string();
+        assert!(Receipt::preview(&app, &task, 2, "0").is_err());
+        let review = Receipt::preview(&app, &task, 2, &id)?;
+        assert_eq!(review.number(), id);
+        assert!(review.validate(&app, &task, "stale").is_err());
+        writer.accept(&first, Evidence::Terminal, None)?;
+        let second = writer.reserve_queue(&task, 2, scope)?;
+        assert_ne!(first.op, second.op);
+        let gate = Gate::until(Instant::now() + Duration::from_secs(30));
+        assert!(review.validate(&app, &task, &id).is_err());
+        let no_proxy = || -> Result<Mock> { panic!("old preview must not open a new connection") };
+        assert!(review.recheck(&mut app, &task, &gate, no_proxy).is_err());
+        assert_eq!(app.binding(&task)?.op, second.op);
+        assert!(app.journal()?.blocked(task.target()?));
+        let next = Receipt::preview(&app, &task, 2, &second.op.serial.to_string())?;
+        writer.accept(
+            &second,
+            Evidence::Queued,
+            Some(&digest("synthetic-receipt")),
+        )?;
+        assert!(next.recheck(&mut app, &task, &gate, no_proxy).is_err());
+        assert_eq!(app.binding(&task)?.op, second.op);
+        Ok(())
+    }
+
+    #[test]
+    fn directory_change_or_unclear_identity_has_no_side_effects() -> Test {
+        let (_tmp, mut db, t) = setup()?;
+        let mut host = Mock::new();
+        let reviewed = verify(&mut host, &t, None)?;
+        assert_eq!(reviewed.directory, mock_dir());
+        assert_eq!(host.received, 0);
+        let dir = mock_dir();
+        for bad in [
+            Value::Null,
+            json!(true),
+            json!("relative"),
+            json!("file:///example"),
+            json!(format!("{dir}/another")),
+            json!(format!("{dir}/../secret")),
+            json!(format!("{dir}/\u{202e}name")),
+            json!(format!("{dir}\n")),
+            json!(format!("{dir}/\u{200b}shadow")),
+            json!("//server/share"),
+            json!(r"\\server\share"),
+        ] {
+            let mut next = Mock::new();
+            next.thread["cwd"] = bad;
+            let gate = next.gate.clone();
+            assert!(post(&mut next, &mut db, &t, 2, "sample", &gate, &reviewed).is_err());
+            assert_eq!(next.received, 0);
+            assert_eq!(db.journal()?.blocked_count(), 0);
+            assert!(db.task_scope(&t)?.is_none());
+        }
+        host.run(&mut db, &t)?;
+        assert_eq!(host.received, 1);
+        assert!(db.journal()?.blocked(t.target()?));
         Ok(())
     }
 

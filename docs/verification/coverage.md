@@ -77,7 +77,7 @@
 | E01 | 接入 | [本机提示词和变量填入草稿](../../crates/moteshift/src/text.rs) | 真实助手不会因插入而启动 | T20 |
 | E02 | 有限 | [辨认并请求打开支持的助手](../../apps/desktop/ui/tasks.js) | 核对未安装、重名及多个实例 | T19 |
 | E03 | 有限 | [OpenCode 临时勾选、核对 Codex 最近一轮](../decisions/0007-assistants.md) | 问题可能变化。答复、审批和中断仍回原助手处理 | T21 T22 T23 T24 |
-| E04 | 有限 | [已有本机运行会话预检、受限入队和核对](../../crates/moteshift/src/codex.rs) | 实际代理、会话和费用待单独验证 | T20 T21 T24 |
+| E04 | 有限 | [核对本机会话与工作目录后受限入队](../../crates/moteshift/src/codex.rs) | 实际代理、会话和费用待单独验证 | T20 T21 T24 |
 | E05 | 有限 | [手动登记、提示和应用级定位](../engineering/activity.md) | 不把应用打开等同于定位到 Claude 会话 | T20 |
 | E06 | 有限 | [手动登记和兼容钩子提示](../engineering/activity.md) | 未直接控制 DeepSeek Harness 或执行 ACP 操作 | T20 T24 |
 | E07 | 有限 | [五类助手限时提示与单条 Codex 状态查询](../../apps/desktop/src/inbox.rs) | 部分宿主需适配器，未验证真实事件覆盖率 | T19 T25 |

@@ -95,7 +95,22 @@ struct Permit {
     expires: Instant,
     body: String,
     config: u64,
-    scope: String,
+    target: Option<codex::QueueTarget>,
+    receipt: Option<codex::Receipt>,
+    edit: u64,
+}
+impl Permit {
+    fn matches_queue(&self, session: &Session, r: &Value) -> bool {
+        self.edit == session.edit
+            && self.body == session.scratch
+            && r["targetChecked"] == true
+            && self.target.as_ref().is_some_and(|t| {
+                r["directory"] == t.directory
+                    && t.scope
+                        .get(..12)
+                        .is_some_and(|fingerprint| r["scope"] == fingerprint)
+            })
+    }
 }
 struct Enrollment {
     id: String,
@@ -120,7 +135,7 @@ pub struct Inbox {
     permit: Option<Permit>,
     running: Option<Gate>,
     muted: bool,
-    probe: Option<(String, u64, String, Instant)>,
+    probe: Option<(String, u64, codex::QueueTarget, Instant)>,
 }
 
 pub struct Origin {
@@ -146,7 +161,7 @@ impl Origin {
 }
 pub enum Completion {
     Done(Origin, Result<&'static str>),
-    Inspected(String, u64, Instant, Result<String>),
+    Inspected(String, u64, Instant, Result<codex::QueueTarget>),
     Observed(String, u64, Instant, Result<codex::Runtime>),
     Models(Result<Box<models::Snapshot>>),
     Forms(Result<Box<forms::Sheet>>),
@@ -383,13 +398,13 @@ impl Inbox {
         }
     }
 
-    fn scope(&self, t: &Task) -> Option<&str> {
+    fn scope(&self, t: &Task) -> Option<&codex::QueueTarget> {
         self.probe
             .as_ref()
             .filter(|(id, rev, _, until)| {
                 id == &t.id && *rev == t.revision && Instant::now() < *until
             })
-            .map(|(_, _, scope, _)| scope.as_str())
+            .map(|(_, _, scope, _)| scope)
     }
 
     fn board(&self, session: &Session) -> Result<Value> {
@@ -441,7 +456,7 @@ impl Inbox {
                         .as_millis() as u64
                 );
             }
-            value["scope"] = json!(self.scope(&task).and_then(|s| s.get(..12)));
+            value["scope"] = json!(self.scope(&task).and_then(|s| s.scope.get(..12)));
             items.push(value);
         }
         Ok(
@@ -497,16 +512,32 @@ impl Inbox {
             _ => return Err("会话尚未核对或当前操作不可用"),
         };
         let nonce = format!("{:016x}{:016x}", local_ref()?, local_ref()?);
-        let scope = if action == "queue" {
-            self.scope(&task).ok_or("请先核对本机实例")?.to_string()
+        let target = if action == "queue" {
+            Some(self.scope(&task).ok_or("请先核对本机实例")?.clone())
         } else {
-            String::new()
+            None
         };
-        self.probe = None;
-        let expires = switch
+        let receipt = if action == "check" {
+            let operation = r["operation"].as_str().ok_or("请选择要核对的操作")?;
+            Some(codex::Receipt::preview(
+                &session.store,
+                &task,
+                session.revision,
+                operation,
+            )?)
+        } else {
+            None
+        };
+        let old = self.probe.take();
+        let mut expires = switch
             .as_ref()
             .map_or_else(|| Instant::now() + Duration::from_secs(60), |v| v.until);
-        let preview = json!({"token":nonce,"target":task,"body":body,"scope":scope.get(..12),
+        if target.is_some() {
+            expires = expires.min(old.ok_or("请先核对本机实例")?.3);
+        }
+        let preview = json!({"token":nonce,"target":task,"body":body,
+                "scope":target.as_ref().and_then(|v|v.scope.get(..12)),
+                "directory":target.as_ref().map(|v|&v.directory),"operation":receipt.as_ref().map(codex::Receipt::number),
                 "models":models.as_ref().map(models::Read::summary),"change":switch.as_ref().map(|c|c.summary()),
                 "remaining":expires.saturating_duration_since(Instant::now()).as_millis() as u64});
         self.turn = None;
@@ -523,7 +554,9 @@ impl Inbox {
             view: session.view,
             action: action.to_string(),
             token: nonce,
-            scope,
+            target,
+            receipt,
+            edit: session.edit,
             expires,
             body,
             config: session.revision,
@@ -558,7 +591,8 @@ impl Inbox {
         let task = session.store.task(&permit.task.id, permit.task.revision)?;
         if r["reference"] != task.entry.reference
             || task.target()? != permit.task.target()?
-            || (permit.action == "queue" && (permit.body != session.scratch || !task.can_queue()))
+            || (permit.action == "queue"
+                && (!permit.matches_queue(session, r) || !task.can_queue()))
         {
             return Err("目标或草稿已变更，请重新核对");
         }
@@ -581,6 +615,14 @@ impl Inbox {
                 return self.begin_forms(read, session, task, permit.gate, dir, send);
             }
             return self.begin_models(read, session, task, permit.gate, dir, send);
+        }
+        if permit.action == "check" {
+            let serial = r["operation"].as_str().ok_or("请核对原操作编号")?;
+            permit
+                .receipt
+                .as_ref()
+                .ok_or("原操作预览不存在")?
+                .validate(&session.store, &task, serial)?;
         }
         let pinned = session.store.task_scope(&task)?;
         if permit.action == "probe"
@@ -632,7 +674,11 @@ impl Inbox {
                 let outcome = (|| -> Result<&'static str> {
                     let mut store = Store::open(&dir)?;
                     if permit.action == "check" {
-                        codex::recheck_local(&mut store, &task, &authority)?;
+                        permit
+                            .receipt
+                            .as_ref()
+                            .ok_or("原操作预览不存在")?
+                            .recheck_local(&mut store, &task, &authority)?;
                         Ok("找到原消息的终态。可重新发起操作，不会补发。")
                     } else if permit.action == "queue" {
                         codex::queue_local(
@@ -641,7 +687,7 @@ impl Inbox {
                             permit.config,
                             &permit.body,
                             &authority,
-                            &permit.scope,
+                            permit.target.as_ref().ok_or("缺少本机工作目录核对")?,
                         )?;
                         Ok("仅已入队。请回原会话查看执行情况。")
                     } else {
@@ -856,7 +902,11 @@ mod tests {
             "task".into(),
             1,
             start,
-            Ok("scope".into()),
+            Ok(codex::QueueTarget {
+                scope: "scope".into(),
+                directory: "synthetic".into(),
+                program: None,
+            }),
         ));
         assert_eq!(
             inbox.probe.as_ref().map(|p| p.3),
@@ -869,7 +919,11 @@ mod tests {
                 "task".into(),
                 1,
                 old,
-                Ok("scope".into()),
+                Ok(codex::QueueTarget {
+                    scope: "scope".into(),
+                    directory: "synthetic".into(),
+                    program: None,
+                }),
             ));
             assert!(inbox.probe.is_none());
         }
@@ -951,6 +1005,74 @@ mod tests {
     }
 
     #[test]
+    fn only_the_original_task_directory_and_edit_can_authorize_the_queue() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("mote-check-{}", local_ref()?));
+        let mut s = Session::new(Store::open(&dir)?, true)?;
+        let mut inbox = Inbox::default();
+        s.replace_draft("只核对本句".into(), false)?;
+        let register = |reference: &str| -> Result<Task> {
+            let id = s.store.bind_task(
+                Entry {
+                    provider: "codex".into(),
+                    title: "同名".into(),
+                    instance: "local".into(),
+                    project: "项目".into(),
+                    reference: reference.into(),
+                    state: "running".into(),
+                },
+                1,
+            )?;
+            s.store.task(&id, 1)
+        };
+        let a = register("11111111-0000-4000-8000-000000000001")?;
+        let b = register("11111111-0000-4000-8000-000000000002")?;
+        let target = codex::QueueTarget {
+            scope: "123456abcdef0000".into(),
+            directory: "synthetic directory".into(),
+            program: None,
+        };
+        let expires = Instant::now() + Duration::from_secs(30);
+        inbox.probe = Some((a.id.clone(), a.revision, target.clone(), expires));
+        assert!(inbox.scope(&a).is_some() && inbox.scope(&b).is_none());
+        let board = inbox.board(&s)?;
+        assert!(!board.to_string().contains("synthetic directory"));
+        let permit = Permit {
+            task: a,
+            models: None,
+            switch: None,
+            gate: inbox.abort.issue(expires)?,
+            view: s.view,
+            action: "queue".into(),
+            token: "synthetic".into(),
+            expires,
+            body: s.scratch.clone(),
+            config: s.revision,
+            target: Some(target),
+            receipt: None,
+            edit: s.edit,
+        };
+        let r =
+            json!({"directory":"synthetic directory","scope":"123456abcdef","targetChecked":true});
+        assert!(permit.matches_queue(&s, &r));
+        for (k, v) in [
+            ("directory", json!("other")),
+            ("targetChecked", json!(false)),
+            ("scope", json!("123456abcdee")),
+            ("targetChecked", Value::Null),
+        ] {
+            let mut bad = r.clone();
+            bad[k] = v;
+            assert!(!permit.matches_queue(&s, &bad));
+        }
+        s.replace_draft("其他内容".into(), false)?;
+        s.replace_draft("只核对本句".into(), false)?;
+        assert!(!permit.matches_queue(&s, &r));
+        assert_eq!(s.store.journal()?.blocked_count(), 0);
+        drop(s);
+        std::fs::remove_dir_all(dir).map_err(|_| "fixture")
+    }
+
+    #[test]
     fn an_old_token_cannot_consume_or_change_a_new_preview() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("mote-permit-{}", local_ref()?));
         let session = Session::new(Store::open(&dir)?, true)?;
@@ -988,7 +1110,9 @@ mod tests {
             expires,
             body: String::new(),
             config: session.revision,
-            scope: String::new(),
+            target: None,
+            receipt: None,
+            edit: session.edit,
         });
         let never = |_: Completion| panic!("no requests should reach an assistant");
         inbox.discard_preview(&json!({"token":"old"}));
@@ -1168,7 +1292,11 @@ mod tests {
             String::new(),
             1,
             Instant::now(),
-            Ok(String::new()),
+            Ok(codex::QueueTarget {
+                scope: "scope".into(),
+                directory: "synthetic".into(),
+                program: None,
+            }),
         ));
         assert!(board.probe.is_none() && board.running.is_none());
         drop(session);
