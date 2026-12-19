@@ -96,7 +96,8 @@ struct Recording {
     uint32_t sequence=0;
     Emitter emit;
     std::wstring job;
-    std::atomic<bool> cancelled{false},stopping{false},finished{false};
+    std::atomic<bool> cancelled{false},finished{false};
+    std::atomic<ULONGLONG> finishAt{0};
     std::vector<uint8_t> pcm;
     Recording(Emitter callback,std::wstring token):emit(callback),job(std::move(token)){}
     void send(const JsonObject& event) const {
@@ -184,26 +185,40 @@ void computerCapture(std::shared_ptr<Recording> op){
                 throw std::runtime_error("buffer");
         }
         if(op->cancelled||!op->active()||inputPath(op->endpoint.index)!=op->endpoint.path||waveInStart(device))throw std::runtime_error("start");
-        auto start=steady_clock::now(),lastPacket=start;
+        const auto start=GetTickCount64();
+        auto lastPacket=start;
         size_t next=0;
-        while(!op->cancelled && op->active() && steady_clock::now()-start<seconds(90)){
-            bool ending=op->stopping.load();
+        while(!op->cancelled && op->active()){
+            const auto now=GetTickCount64();
+            const auto finish=op->finishAt.load();
+            const bool ending=finish!=0;
+            // Admission is measured at the explicit finish request. Time
+            // spent stopping the driver has a separate drain budget.
             if(ending){
-                if(waveInStop(device)||waveInReset(device))throw std::runtime_error("stop");
-            }else if(WaitForSingleObject(pulse,60)==WAIT_FAILED){throw std::runtime_error("wait");}
-            if(steady_clock::now()-lastPacket>seconds(3))throw std::runtime_error("lost");
+                if(finish<start||finish-start>=90000||(finish>=lastPacket&&finish-lastPacket>=3000))
+                    throw std::runtime_error("late finish");
+                if(waveInStop(device)||waveInReset(device)||GetTickCount64()-finish>=8000)
+                    throw std::runtime_error("stop");
+            }else{
+                if(now-start>=90000||now-lastPacket>=3000)throw std::runtime_error("lost");
+                if(WaitForSingleObject(pulse,40)==WAIT_FAILED)throw std::runtime_error("wait");
+                if(op->finishAt.load())continue;
+                if(GetTickCount64()-lastPacket>=3000)throw std::runtime_error("lost");
+            }
             for(size_t i=0;i<headers.size();++i){
                 auto& h=headers[next];
                 if(!(h.dwFlags&WHDR_DONE))break;
                 if(op->cancelled||!op->active()||h.dwBytesRecorded>h.dwBufferLength || h.dwBytesRecorded%2 ||
-                   op->pcm.size()+h.dwBytesRecorded>2880000)throw std::runtime_error("cancel");
-                if(h.dwBytesRecorded){
-                    lastPacket=steady_clock::now();
+                   op->pcm.size()>2880000)throw std::runtime_error("cancel");
+                const size_t accepted=std::min<size_t>(h.dwBytesRecorded,2880000-op->pcm.size());
+                if(accepted!=h.dwBytesRecorded&&!ending&&!op->finishAt.load())throw std::runtime_error("too long");
+                if(accepted){
+                    lastPacket=GetTickCount64();
                     auto bytes=reinterpret_cast<uint8_t*>(h.lpData);
-                    op->pcm.insert(op->pcm.end(),bytes,bytes+h.dwBytesRecorded);
+                    op->pcm.insert(op->pcm.end(),bytes,bytes+accepted);
                     int peak=0;
-                    for(size_t j=0;j<h.dwBytesRecorded/2;++j)peak=std::max(peak,std::abs(int(blocks[next][j])));
-                    op->state(L"listening",L"正在听 · 点击完成",std::min(100,peak/110));
+                    for(size_t j=0;j<accepted/2;++j)peak=std::max(peak,std::abs(int(blocks[next][j])));
+                    op->state(L"listening",L"正在听 · 再按一次 OK 完成",std::min(100,peak/110));
                 }
                 if(!ending && waveInAddBuffer(device,&h,sizeof(h)))throw std::runtime_error("late");
                 next=(next+1)%headers.size();
@@ -237,7 +252,8 @@ void computerCapture(std::shared_ptr<Recording> op){
     if(pulse)CloseHandle(pulse);
     SecureZeroMemory(blocks.data(),sizeof(blocks));
     try {
-        if(success && !op->cancelled && inputPath(op->endpoint.index)==op->endpoint.path)op->deliver();else op->abort(L"电脑麦克风不可用、已超时或失焦");
+        if(success && !op->cancelled && op->finishAt.load()!=0 && GetTickCount64()-op->finishAt.load()<8000 &&
+            inputPath(op->endpoint.index)==op->endpoint.path)op->deliver();else op->abort(L"电脑麦克风不可用、已超时或失焦");
     } catch(...) {op->erase();op->finished=true;}
 }
 
@@ -253,6 +269,7 @@ static bool stopReading(){
 JsonObject voiceAction(const JsonObject& request,Emitter callback) {
     auto kind=request.GetNamedString(L"type");
     if(kind==L"inputs")return microphoneList();
+    if(kind==L"inputs_clear"){inputs.clear();return done();}
     if(kind==L"foreground"){JsonObject out;out.SetNamedValue(L"active",JsonValue::CreateBooleanValue(isFront()));return out;}
     if(kind==L"speech_stop"){
         return stopReading()?done():error(L"未确认停读");
@@ -262,7 +279,10 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
         return stopReading()?done():error(L"未确认停读");
     }
     if(kind==L"voice_finish"){
-        if(capture && capture->job==request.GetNamedString(L"job",L"").c_str())capture->stopping=true;
+        if(!capture||capture->finished||capture->cancelled||capture->job!=request.GetNamedString(L"job",L"").c_str())
+            return error(L"本次电脑麦克风已结束");
+        ULONGLONG empty=0;
+        if(!capture->finishAt.compare_exchange_strong(empty,GetTickCount64()))return error(L"正在收尾");
         return done();
     }
     if(kind==L"speak") {

@@ -53,6 +53,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/narration.js"),
     "\n",
+    include_str!("../ui/computer.js"),
+    "\n",
     include_str!("../ui/media.js"),
     "\n",
     include_str!("../ui/peer.js"),
@@ -331,6 +333,7 @@ fn open_view(
                                 | "voice_cancel"
                                 | "tts_unlist"
                                 | "tts_drop"
+                                | "voice_unlist"
                                 | "ime_drop"
                                 | "diagnostic_drop"
                                 | "update_drop"
@@ -1188,7 +1191,7 @@ pub fn launch() -> Result<()> {
                     return;
                 }
                 let mut speech_stop=Ok(());
-                if media.speech_active() && matches!(cmd,"voice_start"|"voice_retake"|"speak"|"peer_stop"|"ime_begin"|"cable_start"|"cable_link"
+                if media.speech_active() && matches!(cmd,"voice_start"|"voice_begin"|"voice_retake"|"speak"|"peer_stop"|"ime_begin"|"cable_start"|"cable_link"
                     |"draft"|"undo_draft"|"voice_adopt"|"voice_group_adopt"|"correct_apply"|"peer_adopt"|"voice_leave"|"compact_open"
                     |"standby_open"|"vault_remove"|"vault_save"|"destination_list"|"voice_group"|"peer_select"|"peer_receive"|"peer_preview"
                     |"peer_invite"|"rewrite"|"service_probe"|"task_confirm"){
@@ -1208,6 +1211,11 @@ pub fn launch() -> Result<()> {
                 }
                 if cmd=="tts_drop"{
                     media.clear_speech_preview(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
+                if cmd=="voice_unlist"{
+                    media.forget_inputs(session,&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
                     return;
                 }
@@ -1249,7 +1257,7 @@ pub fn launch() -> Result<()> {
                     if closing==Some(epoch)&&!matches!(cmd,"draft"|"private"|"private_clear"|"lock"|"emergency"|"voice_cancel"|"voice_discard"|"service_stop"|"cable_stop"|"routine_stop"|"pointer_stop"|"player_stop"|"speech_stop"|"practice_stop"|"task_abort"|"peer_stop"){
                         return Err("正在关闭，本次操作未开始");
                     }
-                    if matches!(cmd,"speak"|"voice_start"|"voice_retake"|"ime_begin"|"standby_open"|"compact_open"|"cable_start"|"cable_link"){
+                    if matches!(cmd,"speak"|"voice_start"|"voice_begin"|"voice_retake"|"ime_begin"|"standby_open"|"compact_open"|"cable_start"|"cable_link"){
                         speech_stop?;
                     }
                     if matches!(cmd,"speak"|"tts_prepare"|"tts_generate"|"tts_outputs"|"tts_play") &&
@@ -1269,6 +1277,9 @@ pub fn launch() -> Result<()> {
                         }
                         proxy.send_event(Message::Menu("quit".into())).map_err(|_|"无法退出")?;
                         return Ok(Value::Null);
+                    }
+                    if matches!(cmd,"voice_begin"|"voice_finish")&&(before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch()){
+                        return Err("请回到轻遥前台重新核对收音");
                     }
                     if cmd.starts_with("ime_") && (before||inbox.busy()||keys.deadline().is_some()||cancelled||service_epoch!=service_gate.epoch()){
                         return Err("请回到轻遥前台，先结束双机连接、验键或助手任务");
@@ -1328,7 +1339,7 @@ pub fn launch() -> Result<()> {
                             let _=notify.send_event(Message::Checked(answer));
                         });
                     }
-                    if service_epoch!=service_gate.epoch() && matches!(cmd,"diagnostic_export"|"diagnostic_preview"|"voice_start"|"voice_retake"|"voice_retry"|"rewrite"|"service_probe"|"vault_save"|"vault_remove"){return Err("本次请求已取消");}
+                    if service_epoch!=service_gate.epoch() && matches!(cmd,"diagnostic_export"|"diagnostic_preview"|"voice_start"|"voice_begin"|"voice_retake"|"voice_retry"|"rewrite"|"service_probe"|"vault_save"|"vault_remove"){return Err("本次请求已取消");}
                     if cmd=="service_probe" && (before||keys.deadline().is_some()||inbox.busy()){return Err("请先关闭双机连接或等待当前操作结束");}
                     if matches!(cmd,"cable_start"|"cable_list"|"cable_plan"|"cable_network"|"cable_link") && cancelled{return Err("转接已取消");}
                     if let Some(value)=cable.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy())?{
@@ -1376,7 +1387,7 @@ pub fn launch() -> Result<()> {
                 }
                 let cancelled_picker=cmd=="destination_cancel"&&had_destination&&!media.destination_active();
                 let failed_update=result.is_err()&&(cmd.starts_with("destination_")||cmd.starts_with("tts_")||cmd=="speech_stop"||
-                    matches!(cmd,"save"|"voice_start"|"voice_retake"|"voice_retry"|"rewrite"|"rewrite_preview"));
+                    matches!(cmd,"save"|"voice_start"|"voice_begin"|"voice_retake"|"voice_retry"|"rewrite"|"rewrite_preview"));
                 if !session.private_context()&&(cancelled_picker||failed_update){
                     tell(&view,media.state());
                 }

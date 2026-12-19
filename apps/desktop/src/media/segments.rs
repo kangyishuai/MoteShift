@@ -88,6 +88,7 @@ impl Media {
         s.timing = Default::default();
         s.sample = None;
         s.undo |= previous;
+        s.replaced_text = previous;
         s.retaking = true;
         Ok(id)
     }
@@ -106,7 +107,11 @@ impl Media {
         s.attempt = s.attempt.saturating_add(1);
         s.timing = Timing::default();
         let prior = s.prior.take();
-        if let Some(ticket) = self.book.undo_take(s.ticket) {
+        // A failed take can still have an older explicit text undo.
+        // Cancelling a new recording must restore the immediate predecessor.
+        if std::mem::take(&mut s.replaced_text)
+            && let Some(ticket) = self.book.undo_take(s.ticket)
+        {
             s.ticket = ticket;
             s.failure = None;
             s.undo = false;

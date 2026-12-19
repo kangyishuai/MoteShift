@@ -72,7 +72,7 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     NSMutableData *pcm;
     unsigned pendingServices,pendingReads,streamID,frameSize,frameCount;
     Signal decoder;
-    CFTimeInterval started,stopAt;
+    CFTimeInterval started,stopAt,lastSample,lastReport;
     CBCentralManager *central;
     CBPeripheral *remote;
     CBCharacteristic *tx,*ctl,*audio;
@@ -82,12 +82,12 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     AVCaptureAudioDataOutput *output;
     dispatch_queue_t audioQueue;
     BOOL stopping,draining;
-    atomic_bool revoked;
+    atomic_bool revoked,expectedStop;
     unsigned queuedBytes;
 }
 
 - (BOOL)live {
-    return currentRecording==self && stage!=Closed && NSApp.active && origin && NSApp.keyWindow==origin;
+    return !atomic_load(&revoked) && currentRecording==self && stage!=Closed && NSApp.active && origin && NSApp.keyWindow==origin;
 }
 - (BOOL)authorized {
     return central.state==CBManagerStatePoweredOn && CBManager.authorization==CBManagerAuthorizationAllowedAlways;
@@ -104,7 +104,8 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     __weak MSRecorder *weak=self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)seconds*NSEC_PER_SEC),dispatch_get_main_queue(),^{
         MSRecorder *owner=weak;
-        if(owner && owner->stage==when) [owner discard:@"收音超时，未发送本段"];
+        if(owner && owner->stage==when && !(when==Streaming && owner->computer && owner->stopping))
+            [owner discard:@"收音超时，未发送本段"];
     });
 }
 - (BOOL)owns:(NSString*)token { return [job isEqual:token]; }
@@ -125,6 +126,7 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     [self state:@"connecting" label:@"正在准备收音" level:0];
     [self expire:Linking seconds:45];
     if(computer){
+        if(!input||!input.connected){[self discard:@"麦克风已变化，请重新选择"];return;}
         if(![NSBundle.mainBundle objectForInfoDictionaryKey:@"NSMicrophoneUsageDescription"]){
             [self discard:@"请在完整应用包中打开电脑麦克风"];return;
         }
@@ -185,6 +187,10 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     [output setSampleBufferDelegate:self queue:audioQueue];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(disconnect:)
         name:AVCaptureDeviceWasDisconnectedNotification object:input];
+    for(NSNotificationName name in @[AVCaptureSessionWasInterruptedNotification,
+            AVCaptureSessionRuntimeErrorNotification,AVCaptureSessionDidStopRunningNotification]){
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(disconnect:) name:name object:capture];
+    }
     AVCaptureSession *s=capture;
     stage=Waiting;
     [self expire:Waiting seconds:10];
@@ -195,11 +201,14 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
 }
 
 - (void)disconnect:(NSNotification*)note {
-    (void)note;
-    dispatch_async(dispatch_get_main_queue(),^{[self discard:@"麦克风已断开，不切换其他设备"];});
+    if([note.name isEqual:AVCaptureSessionDidStopRunningNotification]&&atomic_load(&expectedStop))return;
+    atomic_store(&revoked,true);
+    dispatch_async(dispatch_get_main_queue(),^{[self discard:@"麦克风已中断，不切换其他设备"];});
 }
 - (void)captureOutput:(AVCaptureOutput*)node didOutputSampleBuffer:(CMSampleBufferRef)sample fromConnection:(AVCaptureConnection*)connection {
     (void)node;(void)connection;
+    if(atomic_load(&revoked))return;
+    CFTimeInterval arrival=NSProcessInfo.processInfo.systemUptime;
     const AudioStreamBasicDescription *desc=CMAudioFormatDescriptionGetStreamBasicDescription(CMSampleBufferGetFormatDescription(sample));
     CMBlockBufferRef block=CMSampleBufferGetDataBuffer(sample);
     size_t n=block?CMBlockBufferGetDataLength(block):0;
@@ -222,8 +231,13 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
            [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]!=AVAuthorizationStatusAuthorized){
             [self discard:@"录音授权或设备发生变化"]; return;
         }
+        if((self->lastSample>0 && (arrival<self->lastSample || arrival-self->lastSample>=3))||
+            NSProcessInfo.processInfo.systemUptime-arrival>=3){
+            [self discard:@"电脑麦克风音频中断，本段未提交"];return;
+        }
+        self->lastSample=arrival;
         if(self->stage==Waiting){
-            self->started=NSProcessInfo.processInfo.systemUptime;
+            self->started=arrival;
             self->stage=Streaming;
             [self expire:Streaming seconds:90];
         }
@@ -232,17 +246,26 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
 }
 
 - (void)append:(const int16_t *)samples count:(size_t)count {
-    if(![self live] || stage!=Streaming || NSProcessInfo.processInfo.systemUptime-started>=90 ||
-       pcm.length+2*count>2880000){[self discard:@"录音超时或上下文已改变"];return;}
+    CFTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+    BOOL tail=computer&&stopping;
+    if(![self live] || stage!=Streaming || (tail?(stopAt-started>=90 || now-stopAt>=8):now-started>=90)){
+        [self discard:@"录音超时或上下文已改变"];return;
+    }
+    if(pcm.length+2*count>2880000){
+        if(!tail||pcm.length>2880000){[self discard:@"录音长度不符合预期"];return;}
+        count=(2880000-pcm.length)/2;
+        if(!count)return;
+    }
     if(feedOnly){
         if(count!=240||![self bound]){[self discard:@"转接设备或声音格式发生变化"];return;}
         NSData *part=[NSData dataWithBytes:samples length:count*2];
         emitEvent(@{@"type":@"audioPart",@"job":job,@"sequence":@(frameCount),@"data":[part base64EncodedStringWithOptions:0]});
     }else [pcm appendBytes:samples length:count*2];
-    if(frameCount++%5==0) {
+    if(frameCount++%5==0 || (computer && now-lastReport>=0.5)) {
+        lastReport=now;
         int peak=0;
         for(size_t i=0;i<count;i++)peak=MAX(peak,abs((int)samples[i]));
-        [self state:@"listening" label:computer?@"正在听 · 点击完成":@"正在听 · 松开语音键结束"
+        [self state:@"listening" label:computer?@"正在听 · 再按一次 OK 完成":@"正在听 · 松开语音键结束"
              level:MIN(100.0,(double)peak/110.0)];
     }
 }
@@ -250,7 +273,17 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
 - (void)finishComputer {
     if(!computer || stopping || stage==Closed)return;
     if(stage!=Streaming){[self discard:@"没有有效声音"];return;}
+    stopAt=NSProcessInfo.processInfo.systemUptime;
+    if(![self live]||stopAt-started>=90||lastSample<=0||stopAt-lastSample>=3||!capture.isRunning){
+        [self discard:@"电脑麦克风已超时或中断，本段未提交"];return;
+    }
     stopping=YES;
+    atomic_store(&expectedStop,true);
+    __weak MSRecorder *weak=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        MSRecorder *owner=weak;
+        if(owner && owner->stage==Streaming && owner->stopping)[owner discard:@"收尾超时，本段未提交"];
+    });
     AVCaptureSession *s=capture;
     dispatch_async(audioQueue,^{
         [s stopRunning];
@@ -426,7 +459,9 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     [self append:decoded count:240];
 }
 - (void)deliver {
-    if(![self live] || stage!=Streaming || (!feedOnly&&!pcm.length) || NSProcessInfo.processInfo.systemUptime-started>=90){
+    CFTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+    if(![self live] || stage!=Streaming || (!feedOnly&&!pcm.length) ||
+        (computer?(!stopping||stopAt-started>=90||now-stopAt>=8):now-started>=90)){
         [self discard:@"没有收到有效声音"];return;
     }
     NSDictionary *reply=feedOnly?@{@"type":@"feedFinish",@"job":job,@"sequence":@(frameCount)}:@{@"type":@"pcm",@"job":job,@"data":[pcm base64EncodedStringWithOptions:0]};
@@ -450,6 +485,7 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     }
     [NSNotificationCenter.defaultCenter removeObserver:self];
     if(capture&&audioQueue){
+        atomic_store(&expectedStop,true);
         [output setSampleBufferDelegate:nil queue:NULL];
         AVCaptureSession *s=capture;
         dispatch_async(audioQueue,^{[s stopRunning];});
@@ -479,6 +515,7 @@ static NSDictionary *voiceAction(NSDictionary *r) {
     NSString *cmd=r[@"type"];
     if([cmd isEqual:@"foreground"])return @{@"active":msFlag(NSApp.active && NSApp.keyWindow && NSApp.keyWindow==NSApp.mainWindow)};
     if([cmd isEqual:@"inputs"])return inputInventory();
+    if([cmd isEqual:@"inputs_clear"]){inputChoices=nil;return ok();}
     if([cmd isEqual:@"invalidate"])inputChoices=nil;
     if([cmd isEqual:@"speech_stop"]){
         return stopReading()?ok():fail(@"未确认停读");

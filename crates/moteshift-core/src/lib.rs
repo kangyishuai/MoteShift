@@ -10,4 +10,5 @@ pub mod draft;
 pub mod input;
 pub mod practice;
 pub mod standby;
+pub mod tap;
 pub mod timing;

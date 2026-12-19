@@ -937,6 +937,68 @@
         "session_cancel": 0,
         "host_handoff": 1
       }
+    },
+    {
+      "id": "tap-before-sample",
+      "rule": "audio",
+      "scenario": "T08",
+      "context": "单独准备电脑麦后，第一帧之前就完成，收到意外音频",
+      "setup": "computer_tap",
+      "events": [
+        "begin",
+        "begin",
+        "finish",
+        "payload"
+      ],
+      "expect": {
+        "starts": 1,
+        "drains": 0,
+        "accepted": 0,
+        "discarded": 1
+      }
+    },
+    {
+      "id": "tap-finish-cut",
+      "rule": "audio",
+      "scenario": "T07",
+      "context": "收尾期间撤销，随后录音数据和完成按键再次到达",
+      "setup": "computer_tap",
+      "events": [
+        "begin",
+        "first_frame",
+        "finish",
+        "cancel",
+        "payload",
+        "finish"
+      ],
+      "expect": {
+        "starts": 1,
+        "drains": 1,
+        "accepted": 0,
+        "discarded": 1
+      }
+    },
+    {
+      "id": "tap-finish-tail",
+      "rule": "audio",
+      "scenario": "T08",
+      "context": "结束按键赶在时限前，音频在原时限后到达两次",
+      "setup": "computer_tap",
+      "events": [
+        "begin",
+        "first_frame",
+        "samples_until_89950ms",
+        "finish",
+        "elapsed_100ms",
+        "payload",
+        "payload"
+      ],
+      "expect": {
+        "starts": 1,
+        "drains": 1,
+        "accepted": 1,
+        "discarded": 0
+      }
     }
   ]
 }
