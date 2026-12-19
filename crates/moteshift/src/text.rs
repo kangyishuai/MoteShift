@@ -1,5 +1,7 @@
 //! Plain-text processing. A string can become a draft, never an executable command.
+mod review;
 use crate::config::Term;
+pub use review::{Change, Sample, changes, risks};
 use std::collections::BTreeMap;
 
 fn ascii_word(c: char) -> bool {
@@ -69,43 +71,6 @@ pub fn replace(text: &str, terms: &[Term]) -> Result<String, &'static str> {
         }
     }
     Ok(output)
-}
-
-/// Flag changes to protected values. A clean result never authorizes an automatic send.
-pub fn risks(original: &str, edited: &str) -> Vec<&'static str> {
-    fn extract(value: &str, kind: u8) -> Vec<&str> {
-        value
-            .split(|c: char| c.is_whitespace() || "，。；！？、()（）,;".contains(c))
-            .filter(|t| match kind {
-                0 => t.chars().any(|c| c.is_numeric()),
-                1 => t.contains('/') || t.contains('\\') || t.contains("--") || t.contains('`'),
-                _ => false,
-            })
-            .collect()
-    }
-    let mut warnings = Vec::new();
-    if extract(original, 0) != extract(edited, 0) {
-        warnings.push("数字或版本");
-    }
-    if extract(original, 1) != extract(edited, 1) {
-        warnings.push("路径、参数或代码");
-    }
-    if [
-        "不", "没", "别", "莫", "禁", "否", "无", "not", "never", "don't", "cannot",
-    ]
-    .iter()
-    .any(|neg| {
-        original.to_lowercase().matches(neg).count() != edited.to_lowercase().matches(neg).count()
-    }) {
-        warnings.push("否定词");
-    }
-    if ["git", "jit"]
-        .iter()
-        .any(|k| edited.to_lowercase().contains(k) || original.to_lowercase().contains(k))
-    {
-        warnings.push("Git / JIT 请核对");
-    }
-    warnings
 }
 
 /// Narrow one-shot navigation grammar, called only by the command preview.
@@ -212,6 +177,17 @@ mod tests {
     fn sensitive_changes_are_highlighted() {
         assert_eq!(risks("不要改 Git --limit 0.5", "要改 JIT 5").len(), 4);
     }
+    #[test]
+    fn same_negative_count_and_changes_inside_code_still_need_review() {
+        assert!(risks("不要删除，允许发布", "允许删除，不要发布").contains(&"否定词"));
+        assert!(
+            risks("`if ready then work()`", "`if blocked then work()`")
+                .contains(&"路径、参数或代码")
+        );
+        assert!(risks("保持 --mode safe", "保持 --mode fast").contains(&"路径、参数或代码"));
+        assert!(!risks("digit", "digital").contains(&"Git / JIT 请核对"));
+    }
+
     #[test]
     fn placeholders_are_never_reinterpreted() {
         let values = BTreeMap::from([("text".into(), "{{project}}".into())]);

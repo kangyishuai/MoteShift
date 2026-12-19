@@ -101,6 +101,7 @@ function row(action,ico,title,caption,extra='',style=''){
 const empty=(name,title,description,actions='')=>'<div class="empty">'+tile(name)+'<h3>'+h(title)+'</h3><p>'+h(description)+'</p>'+actions+'</div>';
 const title=(name,sub,controls='')=>'<header><div><h1>'+h(name)+'</h1><p class="lead">'+h(sub)+'</p></div><div class="actions">'+controls+'</div></header>';
 function confirmDialog(name,body,accept,run,destructive=false,owner=null){
+    if(correctionPermit)dropCorrection();
     if((livePrompt||liveOwner)&&owner!=='stream')leaveLive();
     if(inputSession&&inputSession!==owner)endInput();
     if((computerPanel||micSheet)&&owner!=='mic')closeComputer();
@@ -112,14 +113,14 @@ function confirmDialog(name,body,accept,run,destructive=false,owner=null){
     if(!dom.dialog.open)dom.dialog.showModal();
     newDialogFocus();
 }
-function dismiss(){if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
-dom.dialog.addEventListener('cancel',()=>{if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
+function dismiss(){if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
+dom.dialog.addEventListener('cancel',()=>{if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
     if(livePrompt)closeLivePrompt();
     focusCycle++;cancelGestures();
     if(computerPanel||micSheet)closeComputer();
-    dropSpeech();endInput();discardQuestions();dropRewrite();dropReport();stopVersionCheck();patchConfirmation=false;
+    dropCorrection();dropSpeech();endInput();discardQuestions();dropRewrite();dropReport();stopVersionCheck();patchConfirmation=false;
     if(linkConfirmation){const grant=linkConfirmation;linkConfirmation=null;api('cable_dismiss',{grant}).catch(()=>{});}
     routineEdit=null;
     if(routinePreview){routinePreview=null;api('routine_stop').catch(()=>{});}
@@ -145,7 +146,7 @@ function appearance(){
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>state&&appearance());
 function cover(){
-    leaveLive();contextVersion++;dismiss();cancelGestures();
+    rememberedRange=null;badSelection=null;reconciliation=null;leaveLive();contextVersion++;dismiss();cancelGestures();
     activeView++;winList=[];voiceStatus={phase:'idle'};delete actions.restoreText;
     leaveCable();leavePointer();leavePlayers();clearRoutines();leaveLayer();keySource=null;peerClear();clearTasks();state.locked=true;state.draft='';
     render();
@@ -163,7 +164,7 @@ function render(){
 function go(key){
     if(!Object.hasOwn(pages,key))return;
     if(inputSession)endInput();
-    if(page==='voice')leaveLive();
+    if(page==='voice'){rememberRange();leaveLive();}
     if(page==='cable')leaveCable();
     if(page==='pointer')leavePointer();
     if(page==='players')leavePlayers();
@@ -481,7 +482,7 @@ const actions={
     },
     privacySettings:()=>{tab='privacy';go('settings');},
     forget:()=>confirmDialog('清空本机历史','<p>删除后无法从历史列表找回。</p>','清空历史',async()=>{await api('clear_history');notify('历史已清空');},true),
-    correct:correctRange,
+    correct:correctRange,reviewUp:()=>reviewPage(-1),reviewDown:()=>reviewPage(1),
     startInput,tapMic,
     ...versionActions(),
     ...cableActions(),

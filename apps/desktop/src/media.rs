@@ -82,6 +82,9 @@ struct Review {
     expires: Instant,
 }
 struct Segment {
+    // Computed on the immutable suggestion or its manual revision. Avoid
+    // re-scanning prior suggestions on every level-meter repaint.
+    changes: Vec<text::Change>,
     origin: destination::Origin,
     wait: Option<standby::Wait>,
     span: Option<Scope>,
@@ -179,10 +182,12 @@ impl Media {
             .set(self.observation.get().saturating_add(1));
         let rows:Vec<Value>=self.slots.iter().enumerate().map(|(i,s)|{
             let output=self.book.preview(s.ticket);
-            let risk=output.map(|out|text::risks(&s.original,out)).unwrap_or_default();
+            let risk=if s.original.is_empty(){
+                output.map(|out|text::risks("",out)).unwrap_or_default()
+            }else{s.changes.iter().map(|item|item.label).collect::<Vec<_>>()};
             json!({"job":s.job,"from":s.origin.tag(),"intended":s.origin.caption(),"moved":s.origin.number()!=self.destination_number(),"order":i+1,"text":output,"original":s.original,"service":s.service.name,"serviceId":s.service.id,"attempt":s.attempt,
                 "span":s.span.as_ref().map(Scope::summary),"group":s.group,"retaking":s.retaking,"undo":s.undo,"kind":s.service.kind,"realtime":s.service.is_realtime(),"time":s.timing.snapshot(),
-                "risk":risk,"error":s.failure,"adopted":s.adopted,"capturing":self.capture.as_ref()==Some(&s.job),
+                "risk":risk,"changes":s.changes,"error":s.failure,"adopted":s.adopted,"capturing":self.capture.as_ref()==Some(&s.job),
                 "deferred":s.deferred(),"retry":!s.token.stopped()&&s.failure.is_some() && s.sample.is_some() && s.started.elapsed()<KEEP})
         }).collect();
         let battery = self
@@ -421,6 +426,7 @@ impl Media {
         };
         let ticket = self.book.begin(dest, mode).ok_or("请先处理已有草稿")?;
         self.slots.push(Segment {
+            changes: Vec::new(),
             origin: self.destination.origin(),
             wait: None,
             prior: None,
@@ -548,6 +554,8 @@ impl Media {
                 s.sample = None;
                 if !self.book.complete(s.ticket, &result) {
                     s.failure = Some("结果已作废或过长");
+                } else if !s.original.is_empty() {
+                    s.changes = text::changes(&s.original, &result);
                 }
                 if self.capture.is_none() {
                     self.label = "文字已返回，请核对".into();
@@ -1053,6 +1061,12 @@ impl Media {
                     return Err("草稿已经变化，请重新核对");
                 }
                 let draft = if let Some(span) = s.span.as_ref() {
+                    if &Scope::read(session, &r["span"])? != span
+                        || session.store.settings()?.0 != s.revision
+                    {
+                        return Err("请重新核对原选区和工作流");
+                    }
+                    crate::selection::require_review(&s.original, text, &r["reviewed"])?;
                     span.replace(session, &s.original, text)?
                 } else if s.original.is_empty() && !session.scratch.is_empty() {
                     format!("{}\n{text}", session.scratch)
@@ -1063,7 +1077,7 @@ impl Media {
                     return Err("草稿过长，请先保存已有内容");
                 }
                 let before = Instant::now();
-                session.replace_draft(draft, true)?;
+                session.replace_reviewed(draft, s.span.as_ref(), text)?;
                 s.adopted = true;
                 return Ok(Some(self.adoption(session, before)));
             }
@@ -1426,6 +1440,60 @@ mod sequence_tests {
             },
         );
     }
+    #[test]
+    fn dictionary_correction_and_manual_revision_cannot_reuse_old_categories() -> Result<()> {
+        exercise(|m, s| {
+            let mut p = s.preferences.clone();
+            let terms = p.dictionaries.get_mut(&p.dictionary).ok_or("dictionary")?;
+            terms.push(moteshift::config::Term {
+                source: "别发布".into(),
+                replacement: "发布".into(),
+            });
+            s.store.save(s.revision, &p)?;
+            s.snapshot()?;
+            s.replace_draft("甲 别发布 乙".into(), false)?;
+            let span = json!({"text":"别发布","start":2,"end":5,"selected":true,"revision":s.revision,"edit":s.edit.to_string()});
+            let preview = s.handle(&json!({"type":"correct","span":span}))?;
+            assert_eq!(preview["text"], "发布");
+            assert_eq!(preview["changes"][0]["kind"], "negative");
+            let mut req = json!({"type":"correct_apply","span":span,"token":preview["token"],"confirmed":true,"proposed":"发布","reviewed":[]});
+            assert!(s.handle(&req).is_err());
+            assert_eq!(s.scratch, "甲 别发布 乙");
+            req["reviewed"] = json!(["negative"]);
+            req["token"] = s.handle(&json!({"type":"correct","span":span}))?["token"].clone();
+            s.handle(&req)?;
+            assert_eq!(s.scratch, "甲 发布 乙");
+            assert_eq!(
+                s.snapshot()?["restoredSelection"],
+                json!({"start":2,"end":4,"edit":s.edit.to_string()})
+            );
+            assert!(s.handle(&req).is_err());
+            let undo = s.handle(
+                &json!({"type":"undo_draft","before":s.scratch,"edit":s.edit.to_string()}),
+            )?;
+            assert_eq!(
+                undo["restoredSelection"],
+                json!({"start":2,"end":5,"edit":s.edit.to_string()})
+            );
+            assert_eq!(undo["draft"], "甲 别发布 乙");
+
+            let id = m.append(s, selected(s, "asr")?, vec![], "不要写".into())?;
+            receive(m, s, &id, "写");
+            assert_eq!(m.state()["rows"][0]["changes"][0]["kind"], "negative");
+            m.revise(s, &json!({"before":"写","text":"写 0.5"}), &id, false)?;
+            let pending = m.state();
+            let reviewed = &pending["rows"][0]["changes"];
+            assert_eq!(reviewed[0]["kind"], "quantity");
+            assert_eq!(reviewed[1]["kind"], "negative");
+            let next = m.slots[0].job.clone();
+            m.revise(s, &json!({"before":"写 0.5"}), &next, true)?;
+            assert_eq!(
+                m.state()["rows"][0]["changes"].as_array().map(Vec::len),
+                Some(1)
+            );
+            Ok(())
+        })
+    }
     fn three(m: &mut Media, s: &Session) -> Result<Vec<String>> {
         m.group = Some("the-group".into());
         (0..3)
@@ -1779,10 +1847,39 @@ mod rewrite_tests {
                 answer: Ok(response),
             },
         );
-        let apply = json!({"type":"voice_adopt","job":job,"confirmed":true,"expected":"请保留 Git","before":s.scratch});
+        let mut apply = json!({"type":"voice_adopt","job":job,"confirmed":true,"expected":"请保留 Git","before":s.scratch,"span":span});
+        let preview = m.state();
+        let changes = &preview["rows"][0]["changes"];
+        assert_eq!(changes[0]["kind"], "negative");
+        assert_eq!(changes[1]["kind"], "term");
+        assert!(!changes.to_string().contains("private-"));
+        for bad in [
+            Value::Null,
+            json!([]),
+            json!(true),
+            json!(["negative"]),
+            json!(["term", "negative"]),
+            json!(["negative", "negative"]),
+        ] {
+            apply["reviewed"] = bad;
+            assert!(m.handle(&mut s, &apply, |_| {}).is_err());
+            assert_eq!(s.scratch, format!("{prefix}{original}{suffix}"));
+        }
+        apply["reviewed"] = json!(["negative", "term"]);
+        apply["span"]["start"] = json!(0);
+        assert!(m.handle(&mut s, &apply, |_| {}).is_err());
+        apply["span"] = span;
         m.handle(&mut s, &apply, |_| {})?;
         assert_eq!(s.scratch, format!("{prefix}请保留 Git{suffix}"));
         assert!(m.handle(&mut s, &apply, |_| {}).is_err());
+        let undo =
+            s.handle(&json!({"type":"undo_draft","edit":s.edit.to_string(),"before":s.scratch}))?;
+        assert_eq!(undo["restoredSelection"]["start"], low);
+        assert_eq!(
+            undo["restoredSelection"]["end"],
+            low + original.encode_utf16().count()
+        );
+        assert_eq!(undo["draft"], format!("{prefix}{original}{suffix}"));
         drop(s);
         std::fs::remove_dir_all(path)?;
         Ok(())

@@ -1,12 +1,64 @@
 // Textarea offsets are UTF-16 code units. Rust translates them to exact
 // UTF-8 byte ranges and rejects invalid boundaries and outdated revisions.
-let rewritePermit=null;
+let rewritePermit=null,correctionPermit=null,badSelection=null,rememberedRange=null;
+// A local mutation may have succeeded just as this view lost focus.
+// Re-read only on the current unlocked view, never replay the operation.
+let reconciliation=null;
+function reconcileLater(prior){
+    if(state.locked||state.private||state.edit!==prior)return;
+    reconciliation={prior,user:userEdit};
+    if(document.hasFocus()&&!document.hidden)reconcileEditor().catch(report);
+}
+async function reconcileEditor(){
+    const ticket=reconciliation,ctx=contextVersion;
+    if(!ticket||document.hidden||!document.hasFocus())return;
+    const current=()=>ticket===reconciliation&&ctx===contextVersion&&!state.locked&&!state.private&&
+        ticket.user===userEdit&&ticket.prior===state.edit&&!document.hidden&&document.hasFocus();
+    if(!current())return;
+    const fresh=await api('snapshot');
+    if(!current())return;
+    const media=fresh.locked||fresh.private?null:await api('voice_state');
+    if(!current())return;
+    reconciliation=null;
+    state=fresh;userEdit++;
+    rememberedRange=fresh.restoredSelection||null;
+    if(media)voiceEvent(media);
+    else voiceStatus={phase:'idle'};
+    render();
+    if(fresh.edit!==ticket.prior)notify('已重新核对本机草稿');
+}
+window.addEventListener('focus',()=>reconcileEditor().catch(report));
+document.addEventListener('visibilitychange',()=>reconcileEditor().catch(report));
+function dropCorrection(){
+    const token=correctionPermit;
+    correctionPermit=null;
+    if(token)api('correct_drop',{token}).catch(()=>{});
+}
+function rememberRange(){
+    const input=$('#editor');
+    if(!input||state?.private||state?.locked){rememberedRange=null;return;}
+    rememberedRange=input.selectionEnd>input.selectionStart?
+        {start:input.selectionStart,end:input.selectionEnd,edit:state.edit}:null;
+}
+function restoreSelection(range){
+    const input=$('#editor');
+    if(!range||range.edit!==state.edit)return;
+    badSelection=state.edit;
+    if(!input||!Number.isSafeInteger(range.start)||!Number.isSafeInteger(range.end)||range.start<0||
+        range.end<=range.start||range.end>input.value.length)throw Error('没有恢复原选区，请先重新选择文字');
+    input.setSelectionRange(range.start,range.end);
+    if(input.selectionStart!==range.start||input.selectionEnd!==range.end)throw Error('请先重新选择文字');
+    badSelection=null;rememberRange();selectionHint();
+}
 function editorSpan(){
     const input=$('#editor');
     if(page!=='voice'||!input||state.locked)throw Error('请在语音草稿中选择文字');
     const text=input.value;
     if(text!==state.draft.replace(/\r\n?/g,'\n'))throw Error('页面内容已改变，请重新核对');
     const selected=input.selectionEnd>input.selectionStart;
+    if(reconciliation?.prior===state.edit&&reconciliation.user===userEdit)throw Error("正在核对本机草稿，请稍后重试");
+    if(!selected&&badSelection===state.edit)throw Error('没有恢复原选区，请重新选择文字');
+    if(selected)badSelection=null;
     const start=selected?input.selectionStart:0,end=selected?input.selectionEnd:text.length;
     if(!text.slice(start,end).trim())throw Error('请先输入或选择有效文字');
     return {text:text.slice(start,end),start,end,selected,edit:state.edit,revision:state.revision};
@@ -25,30 +77,30 @@ function restoreEditor(old){
     const input=$('#editor');if(!input)return;
     input.value=state.draft;
     if(old&&old.value===input.value)input.setSelectionRange(old.start,old.end);
+    else if(!state.private){
+        const range=rememberedRange?.edit===state.edit?rememberedRange:state.restoredSelection;
+        if(range?.edit===state.edit)restoreSelection(range);
+    }
     input.onselect=input.onkeyup=input.onpointerup=input.onselectionchange=selectionHint;selectionHint();
-}
-function comparison(before,after,warnings){
-    const a=[...before],b=[...after];
-    let left=0,right=0;
-    while(left<a.length&&left<b.length&&a[left]===b[left])left++;
-    while(left+right<a.length&&left+right<b.length&&a[a.length-right-1]===b[b.length-right-1])right++;
-    const changed=(t,tag)=>h(t.slice(0,left).join(''))+'<'+tag+'>'+h(t.slice(left,t.length-right).join(''))+'</'+tag+'>'+h(t.slice(t.length-right).join(''));
-    return (warnings?.length?'<p class="alert">请核对 '+h(warnings.join('、'))+'</p>':'')+
-        '<div class="comparison"><strong>原文</strong><p class="limit">'+changed(a,'del')+'</p>'+
-        '<strong>建议</strong><p class="limit">'+changed(b,'ins')+'</p></div>';
 }
 async function correctRange(){
     const span=editorSpan(),frame=focusCycle;
     const result=await api('correct',{span});
-    if(!sameSpan(span)||frame!==focusCycle||!document.hasFocus())return;
+    if(!sameSpan(span)||frame!==focusCycle||!document.hasFocus()||dom.dialog.open){
+        api('correct_drop',{token:result.token}).catch(()=>{});return;
+    }
     if(result.original===result.text){notify('没有可替换的词条');return;}
-    confirmDialog(span.selected?'核对选区纠错':'核对全文纠错',comparison(result.original,result.text,result.risks),'采用修改',async()=>{
-        if(!sameSpan(span))throw Error('选区已变化，请重新核对');
+    reviewDialog(span.selected?'核对选区纠错':'核对全文纠错','',result.original,result.text,result.changes,'采用修改',async reviewed=>{
+        if(!sameSpan(span)||!result.token||correctionPermit!==result.token)throw Error('选区已变化，请重新核对');
         const v=userEdit,context=contextVersion;
-        const updated=await api('correct_apply',{span,confirmed:true,proposed:result.text});
-        if(context!==contextVersion||v!==userEdit)return;
+        const updated=await api('correct_apply',{span,token:result.token,confirmed:true,proposed:result.text,reviewed});
+        if(context!==contextVersion||v!==userEdit){reconcileLater(span.edit);return;}
         state=updated;userEdit++;voiceStatus.group=null;render();restoreSpan(span,result.text);
     });
+    correctionPermit=result.token;
+    setTimeout(()=>{
+        if(correctionPermit&&correctionPermit===result.token){dismiss();notify('纠错确认已过期，请重新核对');}
+    },120000);
 }
 function dropRewrite(){
     if(!rewritePermit)return;
@@ -78,9 +130,13 @@ async function rewriteRange(){
 }
 
 function restoreSpan(span,text){
-    const input=$('#editor');if(!input||!span?.selected)return;
-    const length=text.replace(/\r\n?/g,'\n').length;
-    if(length===0){notify('选区已清空，请重新选择文字');return;}
-    input.setSelectionRange(span.start,span.start+length);
-    selectionHint();
+    if(!span?.selected)return;
+    const normalized=text.replace(/\r\n?/g,'\n'),end=span.start+normalized.length;
+    badSelection=state.edit;
+    rememberedRange=null;
+    if(state.draft.replace(/\r\n?/g,'\n').slice(span.start,end)!==normalized){
+        throw Error('请重新选中修改后的文字');
+    }
+    rememberedRange={start:span.start,end,edit:state.edit};
+    if(page==='voice'&&$('#editor'))restoreSelection(rememberedRange);
 }

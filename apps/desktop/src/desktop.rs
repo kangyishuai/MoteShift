@@ -27,6 +27,8 @@ const CSS: &str = include_str!("../ui/style.css");
 const SCRIPT: &str = concat!(
     include_str!("../ui/icons.js"),
     "\n",
+    include_str!("../ui/review.js"),
+    "\n",
     include_str!("../ui/selection.js"),
     "\n",
     include_str!("../ui/navigation.js"),
@@ -955,7 +957,7 @@ pub fn launch() -> Result<()> {
                 if let Some(report)=pointer.stop(session,"已失焦，停止指针控制"){tell(&view,report);}
                 if let Some(report)=players.stop(session,"失焦已断开，请在原播放器核对"){tell(&view,report);}
                 if let Some(report)=actions.stop(false){tell(&view,report);}
-                session.cancel_unlock();
+                session.cancel_unlock();session.cancel_correction();
                 inbox.invalidate();
                 keys.forget_context();tell(&view,keys.profile());
                 if let Some(report)=keys.stop(session,"窗口失焦，已停止观察"){tell(&view,report);}
@@ -1211,6 +1213,11 @@ pub fn launch() -> Result<()> {
                     if session.monitored&&let Some(icon)=menu.as_ref(){let _=icon.set_tooltip(Some("轻遥 · 本机"));}
                 }
                 // Passive refreshes and delayed acknowledgements cannot stop other work.
+                if cmd=="correct_drop"{
+                    let _=session.handle(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
                 if cmd=="tts_unlist"{
                     media.clear_outputs(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));

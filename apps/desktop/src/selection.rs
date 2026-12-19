@@ -17,6 +17,17 @@ pub struct Scope {
     selected: bool,
 }
 
+// Recompute the exact ordered categories on the current host value. A
+// cached display label or a general confirmation does not cover a change.
+pub fn require_review(original: &str, proposed: &str, checked: &Value) -> Result<()> {
+    let changes = moteshift::text::changes(original, proposed);
+    let expected = changes.iter().map(|item| item.kind).collect::<Vec<_>>();
+    if *checked != json!(expected) {
+        return Err("请逐项核对当前文字的关键变化");
+    }
+    Ok(())
+}
+
 fn normalized(source: &str) -> String {
     source.replace("\r\n", "\n").replace('\r', "\n")
 }
@@ -86,9 +97,23 @@ impl Scope {
         }
         s.scratch.get(self.bytes.clone()).ok_or(STALE)
     }
+    pub fn selected_range(&self) -> Option<(usize, usize)> {
+        self.selected.then_some((self.start, self.end))
+    }
     pub fn replace(&self, s: &Session, expected: &str, replacement: &str) -> Result<String> {
         if self.fragment(s)? != expected {
             return Err(STALE);
+        }
+        // Textareas collapse CRLF. A newly joined pair across an edit
+        // boundary would make the restored DOM offset touch a neighbour.
+        let prefix = &s.scratch[..self.bytes.start];
+        let suffix = &s.scratch[self.bytes.end..];
+        if self.selected
+            && (replacement.is_empty()
+                || prefix.ends_with('\r') && replacement.starts_with('\n')
+                || replacement.ends_with('\r') && suffix.starts_with('\n'))
+        {
+            return Err("修改会改变选区边界，请连同相邻换行一起重新选择");
         }
         let mut next = s.scratch.clone();
         next.replace_range(self.bytes.clone(), replacement);
@@ -98,7 +123,7 @@ impl Scope {
         Ok(next)
     }
     pub fn summary(&self) -> Value {
-        json!({"start":self.start,"end":self.end,"selected":self.selected,"edit":self.edit.to_string()})
+        json!({"start":self.start,"end":self.end,"selected":self.selected,"edit":self.edit.to_string(),"revision":self.revision})
     }
 }
 
@@ -130,10 +155,73 @@ mod tests {
         r["start"] = json!(10);
         r["selected"] = json!(false);
         assert!(Scope::read(&s, &r).is_err());
+        for (source, start, word) in [("前\rX私密", 2, "\nY"), ("前X\n私密", 1, "Y\r")] {
+            s.replace_draft(source.into(), false)?;
+            let request = json!({"text":"X","edit":s.edit.to_string(),"revision":s.revision,"selected":true,"start":start,"end":start+1});
+            let part = Scope::read(&s, &request)?;
+            assert!(part.replace(&s, "X", word).is_err());
+            assert!(part.replace(&s, "X", "Y\r\nZ").is_ok());
+        }
         s.replace_draft("user typing".into(), false)?;
         s.replace_draft(whole.into(), false)?;
         assert!(scope.replace(&s, "不要改 Git", "obsolete").is_err());
         drop(s);
         std::fs::remove_dir_all(path).map_err(|_| "cleanup")
+    }
+
+    #[test]
+    fn every_small_dom_edit_retains_exact_neighbors_or_is_rejected() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("mote-utf-{}", local_ref()?));
+        let mut s = Session::new(Store::open(&dir)?, true)?;
+        let symbols = ['A', '汉', '🌲', '\n', '\r'];
+        let (mut accepted, mut rejected) = (0, 0);
+        for n in 1..=4 {
+            for mut code in 0..symbols.len().pow(n) {
+                let raw: String = (0..n)
+                    .map(|_| {
+                        let c = symbols[code % symbols.len()];
+                        code /= symbols.len();
+                        c
+                    })
+                    .collect();
+                s.replace_draft(raw.clone(), false)?;
+                let value: Vec<_> = normalized(&raw).encode_utf16().collect();
+                for start in 0..value.len() {
+                    for end in start + 1..=value.len() {
+                        let Ok(visible) = String::from_utf16(&value[start..end]) else {
+                            continue;
+                        };
+                        if visible.trim().is_empty() {
+                            continue;
+                        }
+                        let r = json!({"edit":s.edit.to_string(),"revision":s.revision,"selected":true,"start":start,"end":end,"text":visible});
+                        let scope = Scope::read(&s, &r)?;
+                        let original = scope.fragment(&s)?;
+                        let prefix = String::from_utf16(&value[..start]).map_err(|_| STALE)?;
+                        let suffix = String::from_utf16(&value[end..]).map_err(|_| STALE)?;
+                        for insert in ["X", "词", "🌴", "\r", "\n", "\r\n", "\nY", "Q\r", "💬\n句"]
+                        {
+                            let expected = format!("{prefix}{}{suffix}", normalized(insert));
+                            let mut unguarded = raw.clone();
+                            unguarded.replace_range(scope.bytes.clone(), insert);
+                            match scope.replace(&s, original, insert) {
+                                Ok(out) => {
+                                    assert_eq!(normalized(&out), expected);
+                                    assert_eq!(out, unguarded);
+                                    accepted += 1;
+                                }
+                                Err(_) => {
+                                    assert_ne!(normalized(&unguarded), expected);
+                                    rejected += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!((accepted, rejected), (45_972, 2_196));
+        drop(s);
+        std::fs::remove_dir_all(dir).map_err(|_| "cleanup")
     }
 }

@@ -161,6 +161,10 @@ impl Media {
                 return Err(STALE);
             }
         }
+        if !s.original.is_empty() {
+            let current = self.book.preview(s.ticket).ok_or(STALE)?;
+            s.changes = text::changes(&s.original, current);
+        }
         s.token.stop();
         s.job = next;
         s.wait = None;
@@ -254,6 +258,6 @@ impl Media {
     }
 
     pub(super) fn draft_state(&self, session: &Session) -> Value {
-        json!({"text":session.scratch,"edit":session.edit.to_string(),"undo":true,"state":self.state()})
+        json!({"text":session.scratch,"edit":session.edit.to_string(),"undo":true,"state":self.state(),"restoredSelection":session.restored_selection()})
     }
 }
