@@ -26,7 +26,7 @@ window.addEventListener('focus',synchronizeInput);
 // but never interpret either edge as a foreground action.
 function composingEdge(e){
     if(!e.isComposing&&e.keyCode!==229&&e.key!=='Process'&&!inputSession?.composing)return false;
-    cancelGestures();peerPress=null;pointPress=null;deckPress=null;
+    cancelGestures();pointPress=null;deckPress=null;
     if(!e.target.closest?.('textarea,input:not([type="checkbox"]),[contenteditable]'))e.preventDefault();
     return true;
 }

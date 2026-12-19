@@ -1,18 +1,23 @@
 // No network side effects on entry. The Rust host owns the active target,
 // receipts and scoped credentials. No untrusted text becomes an action.
 let sharingList=null,windowGrantPending=null;
-let peers={},cards=[],peerTimer,peerDeadline=0,peerConfirm='',peerPress=null,peerReview='',peerVersion=0;
+let receiveEpoch=0,pageReception=null,requestingReview=0;
+function revokePageReception(){pageReception=null;receiveEpoch++;peerVersion++;}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)revokePageReception();});
+let peers={},cards=[],peerTimer,peerDeadline=0,peerConfirm='',peerReview='',peerVersion=0;
 const peerActive=()=>peers.offering||peers.receiving||peers.selected||peers.sending;
 const peerName=()=>peers.other?.name||'另一台电脑';
-const peerSummary=()=>peers.selected?(page==='peer'&&peers.selected.pages?'翻页目标 '+peerName():'本机操作 · 已连接 '+peerName()):peers.receiving?'正接收 '+peerName():peers.sending?'正在连接':peers.offering?'配对中':'仅控制本机';
+const peerSummary=()=>peers.selected?((peers.textOnly?'仅传草稿 · ':'本机操作 · 已连接 ')+peerName()):peers.receiving?'正接收 '+peerName():peers.sending?'正在连接':peers.offering?'配对中':'仅控制本机';
 function peerClear(){
-    sharingList=null;windowGrantPending=null;peers={};cards=[];peerReview="";peerVersion++;clearTimeout(peerTimer);peerPress=null;peerConfirm='';
+    revokePageReception();
+    sharingList=null;windowGrantPending=null;peers={};cards=[];peerReview="";peerVersion++;clearTimeout(peerTimer);peerConfirm='';
 }
 function peerReady(){
     return state&&!state.locked&&!state.private&&state.preferences.boundary!=='local';
 }
 function peerState(info){
     if(!info||info.type!=='peer'||!state||state.locked||state.private)return;
+    if(!info.receiving?.pages)revokePageReception();
     if(info.interfaces)cards=info.interfaces;
     if(sharingList&&!info.listing){sharingList=null;dismiss();}
     if(!info.checked)cards=[];
@@ -20,7 +25,7 @@ function peerState(info){
     if(info.reviewing===false&&peerReview){peerReview='';dismiss();}
     const old=peers;
     peerVersion++;
-    peers=info;peerPress=null;
+    peers=info;
     clearTimeout(peerTimer);
     if(info.remaining!=null){
         peerDeadline=performance.now()+info.remaining*1000;
@@ -52,6 +57,7 @@ function peerBanner(){
 }
 const peerApi=(kind,data={})=>api('peer_'+kind,{revision:state.revision,...data});
 async function peerDo(kind,data={}){
+    if(['stop','forget','receive','select'].includes(kind))revokePageReception();
     try{const result=await peerApi(kind,data);peerState(result);return result;}
     catch(e){peerState(await peerApi('state').catch(()=>null));throw e;}
 }
@@ -114,22 +120,24 @@ function peer(){
             '<p>'+h([p.receiving.text?'接收文字草稿':'',p.receiving.pages?'允许轻遥页面切换':''].filter(Boolean).join(' · '))+'</p>'+
             (p.incoming?'<div class="panel inset"><h3>来自 '+h(peerName())+' 的文字</h3><p class="limit">'+h(p.incoming.text)+'</p></div>'+
                 '<div class="actions">'+btn('peerDiscard','丢弃')+btn('peerAdopt','放入本机草稿','note','primary')+'</div>':
-                '<p class="small">保持轻遥在前台。在对方电脑点击「控制对方」。停止时会清空未采用的来稿。</p>')+'</section>';
-    }else if(p.selected&&p.choices?.length){
+                '<p class="small">保持轻遥在前台。在发送端选「仅传草稿」或「更多控制」。停止时会清空未采用的来稿。</p>')+'</section>';
+    }else if(p.selected&&!p.textOnly&&p.choices?.length){
         body='<section class="panel"><div class="spread"><h2>切换「'+h(peerName())+'」的窗口</h2>'+badge('一次有效','good')+'</div>'+
             '<p class="small">对方只共享了这些短名。选择后还要核对一次，不会代替你输入按键。</p>'+
             p.choices.map((w,i)=>row('chooseWindow','windows',w.label,'在对方电脑上切到前台','data-pos="'+i+'"','violet')).join('')+'</section>';
     }else if(p.selected){
-        body='<section class="panel stack"><div class="spread"><h2>控制 '+h(peerName())+'</h2>'+badge('双向身份已核验','good')+'</div>'+
-            (p.selected.pages?'<p>在此页轻按 ← 或 →，只在对方的轻遥里切页。请确保没有同时直通按键到远程桌面。</p>'+
-                '<div class="actions">'+btn('sendPage','上一页','left','','data-dir="previous"')+btn('sendPage','下一页','right','','data-dir="next"')+'</div>':'')+
+        body='<section class="panel stack"><div class="spread"><h2>'+h(peerName())+'</h2>'+badge(p.textOnly?'仅传草稿':'双向身份已核验','good')+'</div>'+
+            (p.textOnly?'<p>本次连接已关闭翻页和切窗。UU 或其他软件的按键直通仍由原软件管理。</p>':'')+
+            pageControls(p)+
             (p.selected.text?'<div class="split"></div><div class="spread"><h3>当前草稿</h3>'+jump('voice','编辑')+'</div><p class="limit">'+
                 h(state.draft||'暂无文字，先准备草稿。')+'</p><div class="actions">'+btn('peerPreview','核对并传送','send','primary',state.draft.trim()?'':'disabled')+'</div>':'')+'</section>';
     }else{
         body='<section class="panel stack"><h2>选择方向</h2><div class="cols">'+peerInterface()+peerAddress()+'</div>'+
-            '<p class="small">先在接收端开放需要的权限。再在遥控器旁的电脑点击「控制对方」。</p>'+
+            '<p class="small">先在接收端选择权限并开启接收。发送端如同时使用 UU 或其他远控软件，请选「仅传草稿」。</p>'+
             '<div class="cols">'+peerGrant('grantText','本机接收文字到收件区')+peerGrant('grantPages','允许对方切换轻遥页面')+'</div>'+
-            '<div class="actions">'+btn('peerReceive','本机接收','download')+btn('peerSelect','控制对方','arrow','primary')+btn('peerPrepare','刷新网卡','refresh','quiet')+'</div></section>'+
+            '<div class="actions">'+btn('peerReceive','本机接收','download')+btn('peerPrepare','刷新网卡','refresh','quiet')+'</div>'+
+            '<div class="split"></div><h3>连接对方</h3><div class="actions">'+btn('peerTextOnly','仅传草稿','note','primary')+btn('peerSelect','更多控制','arrow')+'</div>'+
+            '<small>更多控制可按对方许可逐次申请翻页或切窗。方向键只用于本机，不会直接发送给对方。</small></section>'+
             '<section class="panel">'+row('pickWindows','windows','允许对方切一次窗口','先在本机选择窗口并起短名。单独授权，最多两分钟。','','violet')+'</section>';
     }
     return head+'<div class="stack">'+status+note+body+'</div>';
@@ -137,15 +145,23 @@ function peer(){
 
 const routes=()=>({local:$('#peerLocal')?.value,remote:$('#peerAddress')?.value.trim(),fingerprint:peers.other?.print});
 async function peerApproval(action,params,heading,body,accept,danger=false){
-    const view=activeView,rev=state.revision,focus=focusCycle,prior=dialogCommit;
+    if(requestingReview||peerReview)return;
+    requestingReview++;
+    try{await preparePeerReview(action,params,heading,body,accept,danger);}
+    finally{requestingReview--;}
+}
+async function preparePeerReview(action,params,heading,body,accept,danger){
+    const view=activeView,rev=state.revision,focus=focusCycle,prior=dialogCommit,ctx=contextVersion;
+    const valid=()=>page==='peer'&&view===activeView&&rev===state.revision&&ctx===contextVersion&&!state.private&&!state.locked&&
+        document.hasFocus()&&!document.hidden&&(action!=='page'||pageAllowed(peers,params.control)&&params.fingerprint===peers.other?.print);
     const p=await peerApi('review',{action:'peer_'+action,params});
-    if(!p.grant||view!==activeView||rev!==state.revision||focus!==focusCycle||prior!==dialogCommit||state.private||state.locked||!document.hasFocus()){
+    if(!p.grant||!valid()||focus!==focusCycle||prior!==dialogCommit){
         await peerApi('cancel_review',{grant:p.grant});return;
     }
     if(action==='receive'&&params.windows)sharingList=null;
     peerReview=p.grant;
     confirmDialog(heading,body,accept,async()=>{
-        if(peerReview!==p.grant)throw Error('许可已过期，请重新操作');
+        if(peerReview!==p.grant||!dom.dialog.open||!valid())throw Error('许可已过期，请重新操作');
         peerReview='';dismiss();
         if((action==='receive'&&params.windows)||action==='focus'){
             const mark=p.grant;
@@ -157,8 +173,19 @@ async function peerApproval(action,params,heading,body,accept,danger=false){
                 if(windowGrantPending===mark&&page==='peer')peerState(await peerApi('state').catch(()=>null));
                 throw e;
             }finally{if(windowGrantPending===mark)windowGrantPending=null;}
+        }else if(action==='receive'&&params.pages){
+            revokePageReception();
+            const epoch=receiveEpoch;
+            const response=await peerApi(action,{grant:p.grant,confirmed:true});
+            if(epoch!==receiveEpoch||!valid()||!response.receiving?.pages){
+                if(epoch===receiveEpoch)await peerDo('stop');
+                return;
+            }
+            pageReception={epoch,rev,ctx};
+            peerState(response);
         }else await peerDo(action,{grant:p.grant,confirmed:true});
     },danger);
+    dom.dialog.querySelector('[data-action="dismiss"]')?.focus();
 }
 function releaseWindowList(){
     if(!sharingList)return;
@@ -194,55 +221,63 @@ async function pickWindows(){
 }
 function chooseSharedWindow(b){
     const target=peers.choices?.[Number(b.dataset.pos)];
-    if(!target||!peers.selected||!peers.control||peers.sending)return;
+    if(!target||peers.textOnly||!peers.selected||!peers.control||peers.sending)return;
     const body='<p>将请求在「'+h(peerName())+'」切到以下窗口。</p><div class="tip"><b>'+h(target.label)+'</b></div>'+
         '<p class="small">请先关闭其他远程桌面的同键直通。不会发送按键或文字，操作后回到本机。结果须在对方屏幕核对。</p>';
     return peerApproval('focus',{ticket:target.ticket,label:target.label,control:peers.control},'核对一次切窗',body,'请求切窗',true);
 }
-function paired(action){
+function paired(action,textOnly=false){
     const route=routes(),receive=action==='receive';
     if(!route.local||!route.remote)throw Error('请先核对双方地址');
-    const grants=receive?{text:$('#grantText').checked,pages:$('#grantPages').checked}:{};
+    const grants=receive?{text:$('#grantText').checked,pages:$('#grantPages').checked}:{textOnly};
     if(receive&&!grants.text&&!grants.pages)throw Error('请先勾选本机要接收的内容');
     const body='<p>'+h(route.local)+(receive?' ← ':' → ')+h(peerName())+' · '+h(route.remote)+'</p>'+
         (receive?'<p>本次允许 '+[grants.text?'接收文字草稿':'',grants.pages?'轻遥页面切换':''].filter(Boolean).join('、')+'</p>'+
         '<p class="small">最多 15 分钟。失焦、锁定或停止会清除未采用的来稿。对方无法替你点击按钮或批准请求。</p>':
-        '<p>先确认对方已开启接收。选中后，可在双机页用左右键翻页。请先关闭其他远控软件的同键直通。</p>');
-    return peerApproval(action,{...route,...grants},receive?'本机接收':'控制对方',body,receive?'开启接收':'核对并连接');
+        textOnly?'<p>只允许传送单独确认的文字，不发送按键，也不能请求翻页或切窗。对方未允许收件时会停止。</p>':
+        '<p>按对方授权，可核对文字或逐次请求切页、切窗。连接本身不发操作。使用 UU 时请返回选择「仅传草稿」。</p>');
+    return peerApproval(action,{...route,...grants},receive?'本机接收':textOnly?'仅传草稿':'连接并核对权限',body,receive?'开启接收':'核对并连接');
+}
+function validPageReply(result,elapsed){
+    return !!result&&['next','previous'].includes(result.direction)&&Number.isInteger(result.remaining)&&
+        result.remaining>0&&result.remaining<=1250&&Number.isFinite(elapsed)&&elapsed>=0&&elapsed<result.remaining;
 }
 async function peerNavigate(token){
-    const usable=()=>peerReady()&&peers.receiving?.pages&&!dom.dialog.open&&document.hasFocus()&&
-        !document.activeElement.matches('textarea,input,select,[contenteditable]')&&!pressed&&!pendingTap;
-    if(!usable())return;
+    const lease=pageReception,target=document.activeElement,focus=focusCycle,context=contextVersion;
     const view=activeView,v=peerVersion,start=performance.now();
-    const result=await peerApi('accept_page',{token});
-    if(!usable()||activeView!==view||peerVersion!==v||performance.now()-start>=result.remaining)return;
+    const usable=()=>lease&&lease===pageReception&&lease.epoch===receiveEpoch&&lease.rev===state?.revision&&
+        lease.ctx===context&&contextVersion===context&&activeView===view&&peerVersion===v&&focus===focusCycle&&
+        peerReady()&&peers.receiving?.pages&&!dom.dialog.open&&document.hasFocus()&&!document.hidden&&
+        target===document.activeElement&&!target.matches('textarea,input,select,[contenteditable]')&&!pressed&&!pendingTap;
+    if(!usable())return;
+    let result;
+    try{result=await peerApi('accept_page',{token});}catch(e){if(usable())throw e;return;}
+    if(!usable()||!validPageReply(result,performance.now()-start))return;
     const list=['home','remote','peer','settings'];
     const current=list.indexOf(page);
     go(current<0?'home':list[(current+list.length+(result.direction==='next'?1:-1))%list.length]);
 }
-function sendPage(direction){
-    if(peers.sending||!peers.selected?.pages||!peers.control||page!=='peer'||dom.dialog.open)return;
-    return peerDo('page',{direction,control:peers.control});
+// Raw arrows are never a cross-machine action. Send only the semantic
+// direction after a separate, single-use review on this foreground view.
+function pageAllowed(p,control){
+    return p.textOnly===false&&p.selected?.pages===true&&!p.sending&&!!control&&p.control===control&&!!p.other?.print;
 }
-function peerKey(event,down){
-    if(event.isComposing||event.metaKey||event.ctrlKey||event.altKey||event.shiftKey){peerPress=null;return false;}
-    if(down&&peerPress&&event.code!==peerPress.code)peerPress=null;
-    if(page!=='peer'||!['ArrowLeft','ArrowRight'].includes(event.code)||dom.dialog.open||!peerReady()||
-       event.target.matches('input,textarea,select,[contenteditable]')||!peers.selected?.pages)return false;
-    event.preventDefault();
-    if(down){
-        if(!event.repeat&&!peers.sending&&!peerPress){
-            cancelGestures();
-            peerPress={code:event.code,target:document.activeElement,token:peers.control};
-        }
-    }else{
-        const p=peerPress;peerPress=null;
-        if(p?.code===event.code&&p.token===peers.control&&p.target===document.activeElement&&document.hasFocus()){
-            sendPage(event.code==='ArrowLeft'?'previous':'next')?.catch(report);
-        }
-    }
-    return true;
+function pageControls(p){
+    if(!pageAllowed(p,p.control))return '';
+    const tag=' data-control="'+h(p.control)+'"';
+    return '<h3>切换对方的轻遥页面</h3>'+
+        '<p class="small">先选方向，再确认一次。左右键在本机移动焦点。未确认远程桌面已停止直通时，请勿用同一把遥控器操作。</p>'+
+        '<div class="actions">'+btn('sendPage','上一页','left','','data-dir="previous"'+tag)+btn('sendPage','下一页','right','','data-dir="next"'+tag)+'</div>';
+}
+function sendPage(button){
+    const direction=button.dataset.dir,control=button.dataset.control;
+    if(!button.isConnected||!pageAllowed(peers,control)||page!=='peer'||dom.dialog.open||
+        !peerReady()||!document.hasFocus()||!['previous','next'].includes(direction))return;
+    const title=direction==='next'?'下一页':'上一页';
+    return peerApproval('page',{direction,control,fingerprint:peers.other.print},'核对一次翻页',
+        '<p>请求「'+h(peerName())+'」的轻遥切到<b>'+title+'</b>。</p>'+
+        '<p class="small">只切轻遥页面，不发送系统按键。请先确认没有远程软件同时直通这些按键。接收端仍可拒绝，未确认结果不会补发。</p>',
+        '请求'+title);
 }
 function peerActions(){
     return {
@@ -272,16 +307,19 @@ function peerActions(){
         },
         pickWindows,chooseWindow:chooseSharedWindow,
         peerReceive:()=>paired('receive'),
-        peerSelect:()=>paired('select'),
-        sendPage:b=>sendPage(b.dataset.dir),
+        peerTextOnly:()=>paired('select',true),peerSelect:()=>paired('select',false),
+        sendPage,
         peerPreview:async()=>{
-            const control=peers.control,view=activeView;
-            const data=await peerApi('preview',{text:state.draft,control});
-            if(!peerReady()||peers.control!==control||view!==activeView||state.draft!==data.text){await peerDo('decline');return;}
+            const control=peers.control,view=activeView,rev=state.revision,edit=state.edit,ctx=contextVersion,focus=focusCycle;
+            const live=()=>peerReady()&&page==='peer'&&peers.control===control&&view===activeView&&state.revision===rev&&
+                state.edit===edit&&ctx===contextVersion&&!document.hidden&&document.hasFocus();
+            if(!live()||dom.dialog.open)return;
+            const data=await peerApi('preview',{text:state.draft,control,edit});
+            if(!live()||focusCycle!==focus||dom.dialog.open||state.draft!==data.text){await peerApi('decline',{token:data.token});return;}
             peerConfirm=data.token;
             confirmDialog('传给 '+data.to,'<p class="limit">'+h(data.text)+'</p><p>只进对方轻遥的收件区，由对方决定是否采用。45 秒内有效。</p>',
                 '确认传送',async()=>{
-                    if(peerConfirm!==data.token||peers.control!==control)throw Error('确认已失效');
+                    if(peerConfirm!==data.token||!live()||!dom.dialog.open||state.draft!==data.text)throw Error('确认已失效');
                     peerConfirm='';dismiss();
                     await peerDo('confirm',{token:data.token,control,confirmed:true});
                 });

@@ -511,3 +511,38 @@ fn expired_window_and_late_refusal_consume_the_same_permission() -> Result<()> {
     assert!(rx.spent() && rx.hello().is_err());
     Ok(())
 }
+
+#[test]
+fn a_draft_only_sender_cannot_use_an_extra_page_grant_on_the_wire() -> Result<()> {
+    let (a, b) = sample()?;
+    let pair = (&a, &b);
+    let mut seen = vec![];
+    let tx = Sender::new()?.only_drafts();
+    let mut rx = Receiver::new(Grants {
+        text: true,
+        pages: true,
+    })?;
+    let s = round(pair, &tx, &mut rx, None, Command::Select {}, &mut seen)?.selected;
+    assert!(s.grants().pages);
+    for direction in [Direction::Next, Direction::Previous] {
+        assert!(
+            tx.plan(&s.switch, Some(&s), Command::Page { direction })
+                .is_err()
+        );
+    }
+    let message = Command::Draft {
+        text: "sample".into(),
+    };
+    let ack = round(pair, &tx, &mut rx, Some(&s), message.clone(), &mut seen)?;
+    assert_eq!(ack.receipt, Receipt::Stored);
+    assert_eq!(seen, [Command::Select {}, message]);
+    let rx = Receiver::new(Grants {
+        text: false,
+        pages: true,
+    })?;
+    let hello = rx.hello()?;
+    let gate = Switch::window(Duration::from_secs(3));
+    let select = tx.plan(&gate, None, Command::Select {})?;
+    assert!(tx.frame(&b.local().fingerprint()?, &hello, select).is_err());
+    Ok(())
+}
