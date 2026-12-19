@@ -55,7 +55,7 @@ static NSDictionary *inputInventory(void) {
     NSMutableData *pcm;
     unsigned pendingServices,pendingReads,streamID,frameSize,frameCount;
     Signal decoder;
-    CFTimeInterval started;
+    CFTimeInterval started,stopAt;
     CBCentralManager *central;
     CBPeripheral *remote;
     CBCharacteristic *tx,*ctl,*audio;
@@ -361,6 +361,7 @@ static NSDictionary *inputInventory(void) {
             if(draining)return;
             streamID=0;
             draining=YES;
+            stopAt=NSProcessInfo.processInfo.systemUptime;
             // Briefly drain only the same live connection. Cancel always wins.
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                 if(self->stage!=Streaming || !self->draining)return;
@@ -373,6 +374,7 @@ static NSDictionary *inputInventory(void) {
         return;
     }
     if(c!=audio||stage!=Streaming)return;
+    if(draining && NSProcessInfo.processInfo.systemUptime-stopAt>=0.080)return;
     if(n!=120 || decoder.samples+240>65*16000 || NSProcessInfo.processInfo.systemUptime-started>=65) {
         [self discard:@"音频超时或包长变化，本段已停止"];return;
     }

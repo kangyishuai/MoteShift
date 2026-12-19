@@ -99,7 +99,7 @@ struct StreamState {
                     }
                     serial=b[3];started=now;stage=Stage::Active;
                     recording->state(L"starting",L"按键已收到，等待首帧");
-                }else if(b[0]==10 && stage==Stage::Active) {
+                }else if(b[0]==10 && (stage==Stage::Active||stage==Stage::Ending)) {
                     if(b.size()<7 || b[1]!=2 || b[2]*256u+b[3]!=decoder.samples/240 ||
                        !syncSignal(&decoder,static_cast<int16_t>(b[4]*256+b[5]),b[6]))failed=true;
                 }else if(b[0]==0 && stage==Stage::Active){
@@ -109,7 +109,8 @@ struct StreamState {
                 return;
             }
             if(stage!=Stage::Active && stage!=Stage::Ending)return;
-            if(b.size()!=120 || decoder.samples>=65*16000 || now-started>=std::chrono::seconds(65)){
+            if(stage==Stage::Ending && now-stopped>=std::chrono::milliseconds(80))return;
+            if(b.size()!=120 || decoder.samples+240>65*16000 || now-started>=std::chrono::seconds(65)){
                 failed=true;return;
             }
             unsigned peak=0;
@@ -127,51 +128,78 @@ struct StreamState {
     }
 };
 
+// Block only on the worker, never the window thread. Cancellation is best
+// effort at the OS layer; no late result is eligible to start another request.
+template<class Op> auto bounded(const Op& action) {
+    if(action.wait_for(std::chrono::seconds(5))!=AsyncStatus::Completed){
+        action.Cancel();
+        throw std::runtime_error("timeout");
+    }
+    return action.GetResults();
+}
+
 inline GattDeviceService service(BluetoothLEDevice const& remote,guid id) {
-    auto list=remote.GetGattServicesForUuidAsync(id,BluetoothCacheMode::Uncached).get();
+    auto list=bounded(remote.GetGattServicesForUuidAsync(id,BluetoothCacheMode::Uncached));
     if(list.Status()!=GattCommunicationStatus::Success || list.Services().Size()!=1)throw std::runtime_error("service");
     return list.Services().GetAt(0);
 }
 inline GattCharacteristic channel(GattDeviceService const& s,guid id) {
-    auto found=s.GetCharacteristicsForUuidAsync(id,BluetoothCacheMode::Uncached).get();
+    auto found=bounded(s.GetCharacteristicsForUuidAsync(id,BluetoothCacheMode::Uncached));
     if(found.Status()!=GattCommunicationStatus::Success||found.Characteristics().Size()!=1)throw std::runtime_error("channel");
     return found.Characteristics().GetAt(0);
 }
 inline std::string read(GattDeviceService const& serviceInfo,uint32_t id){
-    auto value=channel(serviceInfo,standard(id)).ReadValueAsync(BluetoothCacheMode::Uncached).get();
+    auto value=bounded(channel(serviceInfo,standard(id)).ReadValueAsync(BluetoothCacheMode::Uncached));
     if(value.Status()!=GattCommunicationStatus::Success||value.Value().Length()>128)throw std::runtime_error("identity");
     com_array<uint8_t> bytes;
     CryptographicBuffer::CopyToByteArray(value.Value(),bytes);
     return {reinterpret_cast<const char*>(bytes.data()),bytes.size()};
 }
 inline bool notify(const GattCharacteristic& c,bool enable) {
-    return c.WriteClientCharacteristicConfigurationDescriptorAsync(enable ?
+    return bounded(c.WriteClientCharacteristicConfigurationDescriptorAsync(enable ?
         GattClientCharacteristicConfigurationDescriptorValue::Notify :
-        GattClientCharacteristicConfigurationDescriptorValue::None).get()==GattCommunicationStatus::Success;
+        GattClientCharacteristicConfigurationDescriptorValue::None))==GattCommunicationStatus::Success;
 }
 
 inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID container) {
     using namespace std::chrono;
     auto state=std::make_shared<StreamState>(op);
     GattCharacteristic control{nullptr},audio{nullptr},tx{nullptr};
-    event_token ack{},frames{};
+    event_token ack{},frames{},accessToken{},linkToken{};
+    DeviceAccessInformation access{nullptr};
+    auto setupDeadline=Clock::now()+seconds(36);
     bool ok=false;
     auto same=[&](){
         GUID current{};
         return op->active() && !op->cancelled && device.ConnectionStatus()==BluetoothConnectionStatus::Connected
+            && device.DeviceInformation().Pairing().IsPaired()
+            && device.DeviceAccessInformation().CurrentStatus()==DeviceAccessStatus::Allowed
             && uniqueKeyboard(current) && IsEqualGUID(container,current);
     };
+    auto check=[&](){
+        if(Clock::now()>=setupDeadline || !same())throw std::runtime_error("cancelled");
+    };
     try{
-        if(!same())throw std::runtime_error("origin");
+        check();
+        access=device.DeviceAccessInformation();
+        accessToken=access.AccessChanged([op](const DeviceAccessInformation&, const DeviceAccessChangedEventArgs& args){
+            try{if(args.Status()!=DeviceAccessStatus::Allowed)op->cancelled=true;}
+            catch(...){op->cancelled=true;}
+        });
+        linkToken=device.ConnectionStatusChanged([op](const BluetoothLEDevice& peer, const IInspectable&){
+            try{if(peer.ConnectionStatus()!=BluetoothConnectionStatus::Connected)op->cancelled=true;}
+            catch(...){op->cancelled=true;}
+        });
+        check();
         auto info=service(device,standard(0x180a));
-        auto model=read(info,0x2a24);
-        auto pnp=read(info,0x2a50);
-        auto vendor=read(info,0x2a29);
+        check();auto model=read(info,0x2a24);
+        check();auto pnp=read(info,0x2a50);
+        check();auto vendor=read(info,0x2a29);
         if((model!="RC003"&&model!="RC003-MS") || (vendor!="MIOM" && vendor.find("Xiaomi")==std::string::npos)
           || pnp.size()!=7 || (pnp[0]!=1&&pnp[0]!=2) || pnp[1]!=23 || pnp[2]!=39 ||
              static_cast<unsigned char>(pnp[3])!=184 || pnp[4]!=50)throw std::runtime_error("profile");
-        auto voice=service(device,voiceId(1));
-        tx=channel(voice,voiceId(2));audio=channel(voice,voiceId(3));control=channel(voice,voiceId(4));
+        check();auto voice=service(device,voiceId(1));
+        check();tx=channel(voice,voiceId(2));check();audio=channel(voice,voiceId(3));check();control=channel(voice,voiceId(4));
         if(!same())throw std::runtime_error("disconnected");
         ack=control.ValueChanged([state](const GattCharacteristic&,const GattValueChangedEventArgs& a){
             state->notification(true,a.CharacteristicValue());
@@ -179,7 +207,7 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
         if(!notify(control,true) || !same())throw std::runtime_error("subscribe");
         const std::array<uint8_t,6> offer{10,1,0,0,3,3};
         auto packet=CryptographicBuffer::CreateFromByteArray(offer);
-        if(tx.WriteValueAsync(packet,GattWriteOption::WriteWithoutResponse).get()!=GattCommunicationStatus::Success)
+        if(bounded(tx.WriteValueAsync(packet,GattWriteOption::WriteWithoutResponse))!=GattCommunicationStatus::Success)
             throw std::runtime_error("offer");
         auto deadline=Clock::now()+seconds(10);
         while(Clock::now()<deadline && op->active() && !op->cancelled &&
@@ -221,10 +249,14 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
         if(audio&&frames.value)audio.ValueChanged(frames);
         if(stream&&tx&&device.ConnectionStatus()==BluetoothConnectionStatus::Connected){
             const std::array<uint8_t,2> close{13,static_cast<uint8_t>(stream)};
-            tx.WriteValueAsync(CryptographicBuffer::CreateFromByteArray(close),GattWriteOption::WriteWithoutResponse).get();
+            bounded(tx.WriteValueAsync(CryptographicBuffer::CreateFromByteArray(close),GattWriteOption::WriteWithoutResponse));
         }
-        if(audio&&frames.value)notify(audio,false);
-        if(control&&ack.value)notify(control,false);
+    }catch(...){ok=false;}
+    try{if(audio&&frames.value&&!notify(audio,false))ok=false;}catch(...){ok=false;}
+    try{if(control&&ack.value&&!notify(control,false))ok=false;}catch(...){ok=false;}
+    try{
+        if(access&&accessToken.value)access.AccessChanged(accessToken);
+        if(linkToken.value)device.ConnectionStatusChanged(linkToken);
         if(ok && same())op->deliver();
         else op->abort(L"已取消或未确认遥控器的身份、权限和音频格式");
     }catch(...){op->abort(L"无法确认蓝牙收尾，未提交");}
@@ -239,6 +271,7 @@ inline fire_and_forget start(std::shared_ptr<Recording> op){
         auto list=co_await DeviceInformation::FindAllAsync(query,props,DeviceInformationKind::AssociationEndpoint);
         hstring selected;
         for(auto const& candidate:list){
+            if(!candidate.Pairing().IsPaired())continue;
             for(auto name:{L"System.Devices.ContainerId",L"System.Devices.Aep.ContainerId"}){
                 auto v=candidate.Properties().TryLookup(name);
                 if(!v)continue;

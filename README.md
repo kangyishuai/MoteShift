@@ -8,7 +8,7 @@
 
 [阅读本轮证据](docs/verification/m0.md) · [复测方法与限制](docs/verification/m0-runbook.md) · [当前技术决定](docs/decisions/0004-m0.md)
 
-[构建和使用桌面客户端](docs/engineering/desktop.md)。当前支持前台窗口选择、草稿、提示词、可迁移设置及其独立诊断程序。无正式发行。后台改键与自动审批保持关闭。
+[构建和使用桌面客户端](docs/engineering/desktop.md)。支持前台窗口选择、[听写与校对](docs/engineering/dictation.md)、草稿、提示词、可迁移设置及其独立诊断程序。硬件兼容性按实测范围判断。无正式发行。后台改键与自动审批保持关闭。
 
 ## 希望怎么用
 
