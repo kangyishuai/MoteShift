@@ -63,18 +63,28 @@ fn setup(address: String) -> Result<(Temp, Store, Task, Service, u64)> {
     let task = db.task(&id, 1)?;
     Ok((temp, db, task, service, revision))
 }
-fn listen(script: Vec<(u16, Value)>) -> std::io::Result<(String, thread::JoinHandle<Vec<String>>)> {
+// Reserve the ephemeral port first so configuration can include the exact
+// origin. Start the accept timeout only after the SQLite fixture, including
+// all setup writes, is ready. Slow CI disks are not protocol timeouts.
+struct Server(Box<dyn FnOnce() -> Vec<String> + Send>);
+impl Server {
+    fn start(self) -> thread::JoinHandle<Vec<String>> {
+        thread::spawn(self.0)
+    }
+}
+
+fn listen(script: Vec<(u16, Value)>) -> std::io::Result<(String, Server)> {
     instrumented(script, false, |_| {})
 }
 fn instrumented(
     script: Vec<(u16, Value)>,
     close: bool,
     mut before: impl FnMut(usize) + Send + 'static,
-) -> std::io::Result<(String, thread::JoinHandle<Vec<String>>)> {
+) -> std::io::Result<(String, Server)> {
     let tcp = TcpListener::bind(("127.0.0.1", 0))?;
     tcp.set_nonblocking(true)?;
     let address = format!("http://{}", tcp.local_addr()?);
-    let job = thread::spawn(move || {
+    let job = move || {
         let mut requests = vec![];
         let monitor = close || script.last().is_some_and(|v| v.0 == 0 || v.0 == 599);
         let now = Instant::now();
@@ -156,8 +166,8 @@ fn instrumented(
             }
         }
         requests
-    });
-    Ok((address, job))
+    };
+    Ok((address, Server(Box::new(job))))
 }
 fn live() -> Gate {
     Gate::until(Instant::now() + Duration::from_secs(30))
@@ -167,6 +177,7 @@ fn live() -> Gate {
 fn exact_session_and_catalog_are_project_scoped_and_sanitized() -> Test {
     let (url, server) = listen(vec![(200, detail()), (200, models())])?;
     let (_tmp, db, t, service, rev) = setup(url)?;
+    let server = server.start();
     let result = read_models(&db, &t, &service, rev, None, &live())?;
     let seen = server.join().map_err(|_| "test server")?;
     assert_eq!(seen.len(), 2);
@@ -227,6 +238,7 @@ fn a_switched_location_wrong_session_or_duplicate_choice_never_passes() -> Test 
         let n = script.len();
         let (url, server) = listen(script)?;
         let (_tmp, db, t, service, rev) = setup(url)?;
+        let server = server.start();
         assert!(read_models(&db, &t, &service, rev, None, &live()).is_err());
         assert_eq!(server.join().map_err(|_| "server")?.len(), n);
     }
@@ -237,6 +249,7 @@ fn a_switched_location_wrong_session_or_duplicate_choice_never_passes() -> Test 
 fn local_only_no_fallback_to_proxy_or_other_credentials() -> Test {
     let (url, server) = listen(vec![(401, Value::Null)])?;
     let (_tmp, db, mut t, service, rev) = setup(url)?;
+    let server = server.start();
     assert!(read_models(&db, &t, &service, rev, Some("synthetic-phrase"), &live()).is_err());
     let rows = server.join().map_err(|_| "server")?;
     assert_eq!(rows.len(), 1);
@@ -289,6 +302,7 @@ fn cancellation_and_changed_config_send_no_requests() -> Test {
 fn a_disconnected_server_never_gets_a_second_connection() -> Test {
     let (url, server) = instrumented(vec![(200, detail())], true, |_| {})?;
     let (_tmp, db, t, service, rev) = setup(url)?;
+    let server = server.start();
     assert!(read_models(&db, &t, &service, rev, Some("synthetic"), &live()).is_err());
     assert_eq!(server.join().map_err(|_| "server")?.len(), 1);
     Ok(())
@@ -320,6 +334,7 @@ fn changing_the_task_or_settings_between_reads_cuts_the_sequence_short() -> Test
             })?;
         let (tmp, db, t, service, rev) = setup(url)?;
         tx.send((tmp.0.clone(), t.id.clone()))?;
+        let server = server.start();
         assert!(read_models(&db, &t, &service, rev, Some("synthetic"), &live()).is_err());
         assert_eq!(server.join().map_err(|_| "server")?.len(), 1);
     }
@@ -354,6 +369,7 @@ fn automatic_or_ambiguous_model_changes_are_impossible() -> Test {
     ] {
         let (url, server) = listen(vec![(200, detail()), (200, models())])?;
         let (_tmp, db, t, service, rev) = setup(url)?;
+        let server = server.start();
         let result = read_models(&db, &t, &service, rev, None, &live())?;
         assert!(result.propose(&value).is_err());
         assert_eq!(server.join().map_err(|_| "mock")?.len(), 2);
@@ -416,6 +432,7 @@ fn scope_permission_and_binding_are_rechecked_before_writing() -> Test {
             db.mark_task(&t.id, 1, "approval", 2)?;
             t = db.task(&t.id, 2)?;
         }
+        let server = server.start();
         let plan = read_models(&db, &t, &service, rev, None, &live())?.propose(&pick())?;
         let gate = if cause == "late" {
             Gate::until(Instant::now() + Duration::from_millis(150))
@@ -500,6 +517,7 @@ fn receipt_and_readback_are_both_required_and_the_hold_precedes_the_post() -> Te
         let (tmp, mut db, t, service, _) = setup(url)?;
         let rev = cloud(&mut db)?;
         let desired = pick();
+        let server = server.start();
         let model = read_models(&db, &t, &service, rev, None, &live())?.propose(&desired)?;
         assert_eq!(model.preview()["to"], desired);
         tx.send((tmp.0.clone(), t.target()?))?;
@@ -552,6 +570,7 @@ fn changing_credentials_after_reading_cannot_start_rechecks_or_post() -> Test {
         let (url, server) = listen(vec![(200, detail()), (200, models()), (200, detail())])?;
         let (_tmp, mut db, t, service, _) = setup(url)?;
         let rev = cloud(&mut db)?;
+        let server = server.start();
         let plan = read_models(&db, &t, &service, rev, a, &live())?.propose(&pick())?;
         assert!(plan.apply(&mut db, &t, &service, rev, b, &live()).is_err());
         assert_eq!(server.join().map_err(|_| "test server")?.len(), 2);
@@ -620,6 +639,7 @@ fn forms_are_session_only_and_expose_labels_without_values_or_reply_authority() 
     ])?;
     let (_tmp, db, t, service, rev) = setup(url)?;
     let g = live();
+    let server = server.start();
     let sheet = read_forms(&db, &t, &service, rev, None, &g)?;
     let seen = server.join().map_err(|_| "server")?;
     assert_eq!(seen.len(), 3);
@@ -713,6 +733,7 @@ fn forms_never_mix_sessions_workspaces_or_retry_after_a_dropped_connection() -> 
             },
         )?;
         let (_dir, db, t, service, rev) = setup(url)?;
+        let job = job.start();
         let answer = read_forms(
             &db,
             &t,
