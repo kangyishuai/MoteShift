@@ -17,7 +17,7 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const native=(type,data={})=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_cancel','voice_discard','speech_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','peer_stop'].includes(type);
+    const urgent=['lock','private','emergency','voice_cancel','voice_discard','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','peer_stop'].includes(type);
     if(!['practice_stop','routine_stop','player_stop'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
     const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},120000);
     calls.set(id,{resolve,reject,timeout});
@@ -174,7 +174,7 @@ async function save(prefs){
     }else{
         state.preferences=updated.preferences;state.revision=updated.revision;state.undo=updated.undo;state.edit=updated.edit;
     }
-    if(!state.private&&page==='voice')voiceStatus=await api('voice_state');
+    if(!state.private&&['voice','settings'].includes(page))voiceStatus=await api('voice_state');
     render();notify('设置已保存');
 }
 const update=data=>save({...state.preferences,...data});
@@ -251,11 +251,11 @@ function agents(){
             btn('promptRemove','','trash','square quiet','aria-label="移除 '+h(p.name)+'" data-key="'+i+'"')+'</div>').join('')+'</section></div></div>';
 }
 function voice(){
-    const p=state.preferences,service=p.services.find(s=>s.id===p.selected.asr);
+    const p=state.preferences;
     const editable=['W01','W02','W05'].includes(p.workflow);
     return title('语音草稿','确认内容后再复制或改投。听写不会执行命令。',jump('cable','声音转接')+btn('history','历史','history')+btn('services','服务','settings'))+
         '<div class="stack"><section class="panel stack"><div class="voicebar">'+tile('wave')+'<div class="body"><h2 id="captureState">'+
-        h(voiceStatus.label||'等待开始')+'</h2><div class="small">'+h((p.microphone==='remote'?'遥控器麦克风':'电脑麦克风')+' → '+(service?service.name:'未设置识别服务'))+'</div><div class="level"><i id="level" style="width:0"></i></div></div>'+
+        h(voiceStatus.label||'等待开始')+'</h2><div class="small" id="captureRoute">'+h(audioRoute())+'</div><div class="level"><i id="level" style="width:0"></i></div></div>'+
         '<div class="actions" id="captureButtons">'+mediaButtons()+'</div></div>'+
         '<div id="grouping">'+grouping()+'</div>'+
         '<div class="cols">'+field('本次工作流',select('flowSelect',workflowOptions,p.workflow))+field('处理范围',select('boundary',modeNames,p.boundary))+'</div>'+
@@ -269,7 +269,6 @@ function voice(){
         '<span class="grow"></span>'+btn('commandOnce','作为口令','bolt','quiet',state.private?'disabled':'')+btn('undoDraft','撤回采用','back','quiet','id="undoDraft"'+(state.undo?'':' hidden disabled'))+btn('clear','清空','','quiet')+btn('copy','复制文字','copy','primary',state.private?'disabled':'')+'</div>'+
         '<div class="small" id="draftHint">'+h(p.history_minutes?'只有手动保存才写入历史。':'未启用历史记录。退出轻遥后将清空本次草稿。')+'</div></section></div>';
 }
-const serviceKinds={asr:'语音识别',llm:'文字整理',tts:'朗读',agent:'助手'};
 function settings(){
     const p=state.preferences;
     const sections={general:'通用',service:'服务',terms:'词表',privacy:'隐私',data:'数据'};
@@ -288,13 +287,7 @@ function settings(){
            '<div class="row"><span class="body"><b>'+t+'</b><small>'+h(state.platform==='windows'&&key==='read'?'前台原始输入，需单独核对':state.platform==='windows'&&key==='accessibility'?'普通权限，部分窗口受限':device[key]===true?'可用':device[key]===false?'未获许可或暂不可用':'尚未核对')+'</small></span>'+
            (state.platform==='windows'&&['read','accessibility'].includes(key)?badge('无需设置'):btn('help','系统设置','right','textbtn','data-key="'+key+'"'))+'</div>').join('')+'</section>';
     }else if(tab==='service'){
-        body='<section class="panel"><div class="spread"><h2>服务地址</h2>'+btn('serviceEdit','添加服务','plus','primary')+'</div>'+
-          p.services.map(s=>'<div class="row">'+tile(s.kind==='asr'?'voice':'bolt')+'<span class="body"><b>'+h(s.name)+'</b><small>'+h(serviceKinds[s.kind]+' · '+modeNames[s.boundary]+' · '+s.url)+'</small></span>'+
-          (p.selected[s.kind]===s.id?badge('已选','good'):btn('chooseService','选用','','chip','data-key="'+h(s.id)+'"'))+
-          btn('credentials','凭据','','chip','data-key="'+h(s.id)+'"')+
-          btn('serviceEdit','','edit','square quiet','aria-label="编辑服务" data-key="'+h(s.id)+'"')+
-          btn('serviceRemove','','trash','square quiet','aria-label="移除服务" data-key="'+h(s.id)+'"')+'</div>').join('')+
-          '<p class="small spacer">本机地址仅使用数字回环地址。其他服务需要 HTTPS。实际处理范围还受语音页设置限制。</p></section>'+
+        body=serviceList(p)+
           '<section class="panel stack"><h2>自定义整理</h2>'+field('提示词',area('customPrompt',p.custom_prompt,'仅改写表达，保留单位和数值。'))+
           '<div class="actions end">'+btn('workflowSave','保存提示词','check','primary')+'</div></section>';
     }else if(tab==='terms'){
@@ -324,23 +317,6 @@ async function setDraft(text,replace=false){
     if(requestVersion!==contextVersion||state.locked||edit!==userEdit)return;
     state.draft=text;state.undo=false;state.edit=status?.edit;
     if(page!=='voice')go('voice');else render();
-}
-function serviceDialog(id){
-    const p=state.preferences;
-    const old=p.services.find(s=>s.id===id);
-    const s=old||{kind:'asr',id:'service-'+Date.now(),name:'',url:'',model:'',boundary:'local',timeout_secs:45};
-    confirmDialog(old?'编辑服务':'添加服务',
-        field('名称',input('svcName',s.name,'例如 工作室识别'))+
-        '<div class="cols">'+field('用途',select('svcKind',serviceKinds,s.kind,old?'disabled':''))+field('处理位置',select('svcBoundary',modeNames,s.boundary))+'</div>'+
-        field('完整接口地址',input('svcURL',s.url,'https://…/v1/audio/transcriptions','type="url"'))+
-        field('模型标识（按需）',input('svcModel',s.model))+
-        field('超时（秒）',input('svcTime',s.timeout_secs,'','type="number" min="1" max="120"'))+
-        '<p class="small">请按实际处理位置选择。中转到云端的服务也应选择外部服务。地址中不要放口令。</p>',
-        '保存服务',async()=>{
-            const item={id:s.id,name:$('#svcName').value.trim(),kind:$('#svcKind').value,boundary:$('#svcBoundary').value,url:$('#svcURL').value.trim(),model:$('#svcModel').value.trim(),timeout_secs:Number($('#svcTime').value)};
-            const services=old?p.services.map(t=>t.id===id?item:t):[...p.services,item];
-            await update({services});
-        });
 }
 function promptDialog(index){
     const list=[...state.preferences.prompts];
@@ -384,17 +360,7 @@ const actions={
     }),
     workflowSave:()=>update({custom_prompt:$('#customPrompt').value}),
     services:()=>{tab='service';go('settings');},
-    serviceEdit:b=>serviceDialog(b.dataset.key),
-    serviceRemove:b=>{
-        const p=state.preferences,id=b.dataset.key;
-        if(Object.values(p.selected).includes(id))throw Error('这是使用中的服务，请先选择其他服务');
-        confirmDialog('移除服务','<p>将从本机配置中移除所选地址。</p>','移除',()=>update({services:p.services.filter(s=>s.id!==id)}),true);
-    },
-    chooseService:b=>{
-        const p=state.preferences,s=p.services.find(s=>s.id===b.dataset.key);
-        if(!s)return;
-        confirmDialog('选择服务','<p>'+h(s.name)+' · '+h(modeNames[s.boundary])+'</p><p>'+h(s.url)+'</p>','切换',()=>update({selected:{...p.selected,[s.kind]:s.id}}));
-    },
+    ...serviceActions(),
     backup:()=>confirmDialog('保存备份','<p>备份内有你编写的词表和提示词。请保存在受信任的位置。</p>','选择位置',async()=>{if(!(await api('backup')).cancelled)notify('配置已导出');}),
     import:async()=>{
         const info=await api('import_preview');if(info.cancelled)return;

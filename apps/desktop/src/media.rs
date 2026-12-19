@@ -1,4 +1,8 @@
 //! Local speech workspace. Audio never crosses into the WebView.
+mod gate;
+mod providers;
+pub use gate::Gate;
+use gate::Permit;
 mod segments;
 use crate::{selection::Scope, session::Session};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -73,7 +77,7 @@ struct Segment {
     revision: u64,
     service: Service,
     policy: Boundary,
-    token: Cancel,
+    token: Arc<Permit>,
     attempt: u32,
     started: Instant,
     sample: Option<Arc<Vec<u8>>>,
@@ -87,6 +91,7 @@ struct Segment {
 pub struct Media {
     book: Book,
     preview: Option<Review>,
+    probe: Option<providers::Probe>,
     group: Option<String>,
     slots: Vec<Segment>,
     capture: Option<String>,
@@ -94,7 +99,9 @@ pub struct Media {
     phase: String,
     level: u64,
     battery: Option<(u8, Instant)>,
-    workers: BTreeMap<(String, u32), Cancel>,
+    workers: BTreeMap<(String, u32), Arc<Permit>>,
+    pub gate: Gate,
+    pub entered: u64,
 }
 
 fn scoped(service: &Service) -> String {
@@ -126,7 +133,7 @@ fn selected(session: &Session, kind: &str) -> Result<Service> {
         .iter()
         .find(|s| &s.id == id && s.kind == kind)
         .ok_or("当前服务已移除")?;
-    service.endpoint(prefs.boundary)?;
+    service.transfer_url(prefs.boundary)?;
     Ok(service.clone())
 }
 
@@ -135,7 +142,7 @@ impl Media {
         let rows:Vec<Value>=self.slots.iter().enumerate().map(|(i,s)|{
             let output=self.book.preview(s.ticket);
             let risk=output.map(|out|text::risks(&s.original,out)).unwrap_or_default();
-            json!({"job":s.job,"order":i+1,"text":output,"original":s.original,"service":s.service.name,
+            json!({"job":s.job,"order":i+1,"text":output,"original":s.original,"service":s.service.name,"serviceId":s.service.id,"attempt":s.attempt,
                 "span":s.span.as_ref().map(Scope::summary),"group":s.group,"retaking":s.retaking,"undo":s.undo,"kind":s.service.kind,"time":s.timing.snapshot(),
                 "risk":risk,"error":s.failure,"adopted":s.adopted,"capturing":self.capture.as_ref()==Some(&s.job),
                 "retry":s.failure.is_some() && s.sample.is_some() && s.started.elapsed()<KEEP})
@@ -144,7 +151,7 @@ impl Media {
             .battery
             .filter(|(_, time)| time.elapsed() < Duration::from_secs(120))
             .map(|(v, t)| (v, t.elapsed().as_secs()));
-        json!({"type":"voice","group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
+        json!({"type":"voice","probe":self.probe.as_ref().map(providers::Probe::status),"group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
             "label":self.label,"level":self.level,"rows":rows,"battery":battery.map(|t|t.0),"batteryAge":battery.map(|t|t.1)})
     }
     pub fn deadline(&self) -> Option<Instant> {
@@ -248,6 +255,7 @@ impl Media {
         }
     }
     pub fn stop(&mut self, session: &Session, clear: bool) {
+        self.stop_probe(None);
         self.preview = None;
         self.close_group();
         if let Some(job) = self.capture.take() {
@@ -297,6 +305,10 @@ impl Media {
             return Err("请先整理已有片段或等待上一段处理结束");
         }
         let job = format!("{:016x}", local_ref()?);
+        let token = self.gate.arm(self.entered, &job, &service.id);
+        if token.stopped() {
+            return Err("处理已取消");
+        }
         let dest = Self::identify(session);
         if !original.is_empty() {
             self.close_group();
@@ -320,7 +332,7 @@ impl Media {
             revision: session.revision,
             service,
             policy: session.preferences.boundary,
-            token: Cancel::default(),
+            token,
             attempt: 1,
             started: Instant::now(),
             sample: None,
@@ -359,6 +371,9 @@ impl Media {
         Self::require_front(session)?;
         let auth = key(session, &slot.service)?;
         Self::require_front(session)?;
+        if token.stopped() || session.store.settings()?.0 != slot.revision {
+            return Err("处理已取消或授权已变化");
+        }
         let service = slot.service.clone();
         let policy = slot.policy;
         let job = slot.job.clone();
@@ -393,7 +408,11 @@ impl Media {
     }
 
     pub fn complete(&mut self, session: &Session, reply: Reply) {
-        self.workers.remove(&(reply.job.clone(), reply.attempt));
+        let worker = self.workers.remove(&(reply.job.clone(), reply.attempt));
+        if reply.attempt == 0 {
+            self.finish_probe(session, reply, worker);
+            return;
+        }
         let Some(s) = self
             .slots
             .iter_mut()
@@ -604,6 +623,9 @@ impl Media {
         if !matches!(
             cmd,
             "voice_state"
+                | "service_probe"
+                | "service_sample"
+                | "service_stop"
                 | "rewrite_preview"
                 | "voice_group"
                 | "voice_group_adopt"
@@ -633,12 +655,20 @@ impl Media {
         if cmd == "voice_state" {
             return Ok(Some(self.state()));
         }
+        if cmd == "service_sample" {
+            return providers::sample(r).map(Some);
+        }
+        if cmd == "service_stop" {
+            self.stop_probe(Some(r["job"].as_str().ok_or("请选择要取消的测试")?));
+            return Ok(Some(self.state()));
+        }
         if matches!(
             cmd,
             "voice_start"
                 | "voice_retake"
                 | "voice_retry"
                 | "rewrite"
+                | "service_probe"
                 | "vault_save"
                 | "vault_remove"
         ) && (r["confirmed"] != true
@@ -650,7 +680,13 @@ impl Media {
         let job = r["job"].as_str().unwrap_or("");
         if matches!(
             cmd,
-            "voice_start" | "voice_retake" | "voice_retry" | "rewrite" | "speak" | "inputs"
+            "voice_start"
+                | "voice_retake"
+                | "voice_retry"
+                | "rewrite"
+                | "speak"
+                | "inputs"
+                | "service_probe"
         ) {
             Self::require_front(session)?;
         }
@@ -658,6 +694,7 @@ impl Media {
             return session.call(json!({"type":"inputs"})).map(Some);
         }
         match cmd {
+            "service_probe" => self.start_probe(session, r, callback)?,
             "voice_group" => {
                 if self.capture.is_some() {
                     return Err("请先完成本段");
@@ -695,19 +732,8 @@ impl Media {
                 if self.capture.is_some() {
                     return Err("当前仍在收音");
                 }
-                let service = selected(session, "asr")?;
+                let (service, hints) = self.audio_target(session, r)?;
                 let p = &session.preferences;
-                let hints = if r["terms"] == true {
-                    p.dictionaries
-                        .get(&p.dictionary)
-                        .into_iter()
-                        .flatten()
-                        .take(100)
-                        .map(|t| t.source.clone())
-                        .collect()
-                } else {
-                    Vec::new()
-                };
                 let id = if cmd == "voice_retake" {
                     self.retake(session, job, hints)?
                 } else {
@@ -791,6 +817,7 @@ impl Media {
                 return Ok(Some(self.draft_state(session)));
             }
             "voice_retry" => {
+                let (service, hotwords) = self.audio_target(session, r)?;
                 if self.workers.len() + usize::from(self.capture.is_some()) >= 4 {
                     return Err("请稍后重试");
                 }
@@ -803,12 +830,16 @@ impl Media {
                     return Err("请重说这一段");
                 }
                 let bytes = s.sample.clone().ok_or("音频未保留，请重说")?;
-                let hotwords = if r["terms"] == true {
-                    s.hints.clone()
-                } else {
-                    Vec::new()
-                };
+                let token = self.gate.arm(self.entered, job, &service.id);
+                if token.stopped() {
+                    return Err("处理已取消");
+                }
                 s.ticket = self.book.retry(s.ticket).ok_or("重试已失效")?;
+                s.token.stop();
+                s.token = token;
+                s.service = service;
+                s.hints.clone_from(&hotwords);
+                s.timing.transfer = None;
                 s.failure = None;
                 s.attempt += 1;
                 if let Err(e) =
@@ -870,14 +901,6 @@ impl Media {
                     .iter()
                     .find(|s| s.id == r["id"])
                     .ok_or("服务不存在")?;
-                if self.slots.iter().any(|s| {
-                    s.service.id == service.id
-                        && (s.sample.is_some()
-                            || self.capture.as_ref() == Some(&s.job)
-                            || self.workers.contains_key(&(s.job.clone(), s.attempt)))
-                }) {
-                    self.stop(session, false);
-                }
                 let mut action = json!({"type":"vaultForget","slot":scoped(service)});
                 if cmd == "vault_save" {
                     let secret = r["value"]
@@ -891,6 +914,8 @@ impl Media {
                     action["type"] = json!("vaultSet");
                     action["value"] = json!(secret);
                 }
+                Self::require_front(session)?;
+                self.changing_key(session, &service.id, cmd == "vault_remove")?;
                 session.call(action)?;
             }
             _ => return Err("不支持的操作"),
@@ -911,6 +936,96 @@ mod tests {
         drop(session);
         std::fs::remove_dir_all(path).map_err(|_| "cleanup")?;
         result
+    }
+
+    #[test]
+    fn credential_repair_preserves_retry_and_unrelated_work() -> Result<()> {
+        fixture(|m, s| {
+            let a = selected(s, "asr")?;
+            let mut b = a.clone();
+            b.id = "alternate".into();
+            b.url.push_str("/alt");
+            assert_ne!(scoped(&a), scoped(&b));
+            let a_id = m.append(s, a.clone(), vec![], String::new())?;
+            let b_id = m.append(s, b.clone(), vec![], String::new())?;
+            m.slots[0].sample = Some(Arc::new(vec![0, 0]));
+            m.complete(
+                s,
+                Reply {
+                    job: a_id,
+                    attempt: 1,
+                    answer: Err("服务未授权"),
+                },
+            );
+            m.workers
+                .insert((b_id.clone(), 1), m.slots[1].token.clone());
+            let invalid = json!({"type":"vault_save","confirmed":true,"value":"invalid key","revision":s.revision,"id":a.id});
+            assert_eq!(m.handle(s, &invalid, |_| {}).err(), Some("凭据格式无效"));
+            m.changing_key(s, &a.id, false)?;
+            assert!(m.slots[0].sample.is_some() && !m.slots[0].token.stopped());
+            assert!(m.changing_key(s, &b.id, false).is_err());
+            m.changing_key(s, &a.id, true)?;
+            assert!(m.slots[0].sample.is_none() && m.slots[0].token.stopped());
+            assert!(!m.slots[1].token.stopped());
+            m.complete(
+                s,
+                Reply {
+                    job: b_id,
+                    attempt: 1,
+                    answer: Ok(("independent".into(), Measurement::default())),
+                },
+            );
+            assert_eq!(m.book.preview(m.slots[1].ticket), Some("independent"));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn retry_checks_endpoint_attempt_and_renewed_term_consent() -> Result<()> {
+        fixture(|m, s| {
+            use moteshift::config::{Fields, Term};
+            s.preferences.boundary = Boundary::Cloud;
+            let a = selected(s, "asr")?;
+            let mut alternate = a.clone();
+            alternate.id = "alternate".into();
+            alternate.mapping = Some(Fields {
+                hints: "off".into(),
+                ..Fields::standard("asr")
+            });
+            let mut cloud = a.clone();
+            cloud.id = "outside".into();
+            cloud.boundary = Boundary::Cloud;
+            s.preferences.services.extend([alternate.clone(), cloud]);
+            s.preferences.dictionaries.insert(
+                s.preferences.dictionary.clone(),
+                vec![Term {
+                    source: "demo".into(),
+                    replacement: String::new(),
+                }],
+            );
+            s.revision = s.store.save(s.revision, &s.preferences)?;
+            let job = m.append(s, a.clone(), vec!["demo".into()], String::new())?;
+            let mut r = json!({"type":"voice_retry","attempt":1,"job":job,"service":"outside","terms":false});
+            assert!(m.audio_target(s, &r).is_err());
+            r["service"] = json!("alternate");
+            let (actual, words) = m.audio_target(s, &r)?;
+            assert_eq!(actual.id, alternate.id);
+            assert!(words.is_empty());
+            r["terms"] = json!(true);
+            assert!(m.audio_target(s, &r).is_err());
+            r["service"] = json!(a.id);
+            assert_eq!(m.audio_target(s, &r)?.1, vec!["demo"]);
+            m.slots[0].service = alternate;
+            m.slots[0].attempt = 2;
+            assert!(m.audio_target(s, &r).is_err());
+            r["type"] = json!("voice_retake");
+            r["attempt"] = json!(2);
+            r["terms"] = json!(false);
+            assert!(m.audio_target(s, &r).is_err());
+            r["service"] = json!("alternate");
+            assert_eq!(m.audio_target(s, &r)?.0.id, "alternate");
+            Ok(())
+        })
     }
 
     #[test]

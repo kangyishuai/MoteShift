@@ -291,3 +291,15 @@ select.point-speed{width:auto}
 
 select[data-picking="on"]{box-shadow:0 0 0 .3rem var(--soft);outline:3px solid var(--accent)}
 #unlockNote{max-width:28rem;line-height:1.8}
+
+.service-row{flex-wrap:wrap}
+.service-row .body{flex:1 1 12rem}
+.service-row .actions{gap:.45rem}
+.service-summary,#svcFields,#parsedSample,#probeStatus{overflow-wrap:anywhere;min-width:0}
+#svcMapping>summary{cursor:pointer;color:var(--accent2);font-weight:560}
+dialog:has(#svcFields){max-width:min(94vw,39rem)}
+dialog:has(#svcFields) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
+dialog:has(#svcFields) .dialog-body>.spread{margin:0;padding:1.1rem 1.45rem}
+dialog:has(#svcFields) .dialog-body>.stack{overflow:auto;min-height:0;padding:.4rem 1.45rem 1rem;scroll-padding:1rem}
+dialog:has(#svcFields) .dialog-body>.actions{margin:0;padding:1rem 1.45rem;border-top:1px solid var(--line)}
+@media(max-height:30rem){dialog:has(#svcFields) .dialog-body{display:block;max-height:none}}

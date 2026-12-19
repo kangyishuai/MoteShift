@@ -185,3 +185,177 @@ fn provider_content_cannot_invoke_tools() -> Test {
     assert!(input.contains("original"));
     Ok(())
 }
+
+#[test]
+fn mapped_form_and_nested_response_are_bounded_and_do_not_execute() -> Test {
+    use moteshift::{config::Fields, services::extract_result};
+    let (mut service, observed) = mock(http(
+        r#"{"data":[{"words":"保持 0.05"}],"sample_rate":16000}"#,
+    ))?;
+    let mut fields = Fields {
+        file: "audio_file".into(),
+        language: "zh".into(),
+        hints: "prompt".into(),
+        request_json: false,
+        result: "/data/0/words".into(),
+    };
+    service.mapping = Some(fields.clone());
+    let cancel = Cancel::default();
+    let response = Transfer {
+        service: &service,
+        allowed: Boundary::Local,
+        cancel: &cancel,
+        key: None,
+    }
+    .transcribe(&[1, 0, 2, 0], &["Git".into()])?;
+    assert_eq!(response, "保持 0.05");
+    let request = observed.join().map_err(|_| "mock")?;
+    let body = String::from_utf8_lossy(&request);
+    assert!(
+        body.contains("name=\"audio_file\"")
+            && body.contains("name=\"prompt\"")
+            && body.contains("name=\"language\"")
+    );
+    assert!(!body.contains("response_format") && !body.contains("name=\"hotwords\""));
+    for bad in [
+        r#"{"text":"unrelated"}"#,
+        r#"{"data":[{"words":"ok","error":"bad"}]}"#,
+        r#"{"data":[{"words":"ok","sample_rate":48000}]}"#,
+        r#"{"data":[{"words":"ok","words":"different"}]}"#,
+        r#"{"data":[{"words":"ok","w\u006frds":"different"}]}"#,
+        r#"{"error":"invalid","error":null,"data":[{"words":"ok"}]}"#,
+        r#"{"data":[{"words":true}]}"#,
+        r#"{"data":[{"words":" "}]} "#,
+        r#"{"data":[{"words":"x"}],"channels":2}"#,
+        r#"{"data":[{"words":"x"}],"sample_rate":8000}"#,
+        r#"{"data":[{"words":"x"}],"error":"failed"}"#,
+    ] {
+        assert!(extract_result(&service, bad.as_bytes()).is_err());
+    }
+    for key in ["x\r\nX-A: 1", "model", "a/b", "../cmd", ""] {
+        fields.file = key.into();
+        assert!(fields.check("asr").is_err());
+    }
+    fields.file = "speech".into();
+    for path in ["$.text", "/a//b", "/../text", "/run()", "/d/*", ""] {
+        fields.result = path.into();
+        assert!(fields.check("asr").is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn bad_keys_quota_and_silent_probe_do_not_disclose_provider_content() -> Test {
+    for (status, needle) in [
+        (401, "未授权"),
+        (403, "未授权"),
+        (429, "额度"),
+        (502, "未成功"),
+    ] {
+        let (service, rx) = mock(format!(
+            "HTTP/1.1 {status} Error\r\nContent-Length: 11\r\nConnection: close\r\n\r\nsecret-data"
+        ))?;
+        let attempt = Cancel::default();
+        let t = Transfer {
+            service: &service,
+            allowed: Boundary::Local,
+            key: Some("fake"),
+            cancel: &attempt,
+        };
+        let error = t.test_format().err().ok_or("no error")?;
+        assert!(error.contains(needle) && !error.contains("secret-data"));
+        let bytes = rx.join().map_err(|_| "mock")?;
+        let first = bytes
+            .windows(4)
+            .position(|s| s == b"RIFF")
+            .ok_or("no wave")?;
+        let expected = wav(&[0; 16000])?;
+        assert_eq!(
+            bytes.get(first..first + expected.len()),
+            Some(expected.as_slice())
+        );
+        assert!(!String::from_utf8_lossy(&bytes).contains("hotwords"));
+    }
+    let (mut service, rx) = mock(http(r#"{"text":""}"#))?;
+    let cancel = Cancel::default();
+    Transfer {
+        service: &service,
+        allowed: Boundary::Local,
+        key: None,
+        cancel: &cancel,
+    }
+    .test_format()?;
+    rx.join().map_err(|_| "mock")?;
+    assert!(moteshift::services::extract_result(&service, br#"{"text":""}"#).is_err());
+    service.kind = "llm".into();
+    assert!(
+        Transfer {
+            service: &service,
+            allowed: Boundary::Local,
+            key: None,
+            cancel: &cancel
+        }
+        .test_format()
+        .is_err()
+    );
+    let (mut service, rx) = mock(http(
+        r#"{"choices":[{"message":{"content":"untrusted content"}}]}"#,
+    ))?;
+    service.kind = "llm".into();
+    service.model = "example".into();
+    Transfer {
+        service: &service,
+        allowed: Boundary::Local,
+        key: None,
+        cancel: &cancel,
+    }
+    .test_format()?;
+    let b = rx.join().map_err(|_| "mock")?;
+    let req = String::from_utf8_lossy(&b);
+    assert!(
+        req.contains("Reply OK.") && req.contains(r#""content":"OK""#) && !req.contains("tools")
+    );
+    Ok(())
+}
+
+#[test]
+fn endpoint_and_hints_are_unambiguous_and_nonportable() -> Test {
+    use moteshift::{config::Fields, services::check_terms};
+    let mut p = Preferences::default();
+    let service = p.services.first_mut().ok_or("example")?;
+    let fields = Fields::standard("asr");
+    let mut terms = (0..100).map(|i| format!("{i:081}")).collect::<Vec<_>>();
+    assert!(check_terms(&fields, &terms).is_err());
+    terms.pop();
+    assert!(check_terms(&fields, &terms).is_ok());
+    for bad in ["one,two", "", "two\r\nfour"] {
+        assert!(check_terms(&fields, &[bad.into()]).is_err());
+    }
+    for address in [
+        "http://127.1/test",
+        "http://127.0.0.1/team-a/../team-b",
+        "http://127.0.0.1/team-a/%2e%2e/team-b",
+        "http://127.0.0.1/team-a//team-b",
+        "http://127.0.0.1/test%2ffile",
+        "http://127.0.0.1:80/test",
+    ] {
+        service.url = address.into();
+        assert!(service.transfer_url(Boundary::Cloud).is_err());
+    }
+    service.url = "http://127.0.0.1/ok".into();
+    service.mapping = Some(Fields {
+        file: "pcm_upload".into(),
+        ..fields
+    });
+    p.validate()?;
+    assert!(!p.backup()?.contains("pcm_upload"));
+    let v = serde_json::to_string(&p)?;
+    assert_eq!(serde_json::from_str::<Preferences>(&v)?, p);
+    let legacy = serde_json::to_string(&Preferences::default())?;
+    assert!(!legacy.contains("mapping"));
+    assert_eq!(
+        serde_json::from_str::<Preferences>(&legacy)?,
+        Preferences::default()
+    );
+    Ok(())
+}
