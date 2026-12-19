@@ -136,9 +136,9 @@ impl Media {
         let battery = self
             .battery
             .filter(|(_, time)| time.elapsed() < Duration::from_secs(120))
-            .map(|(v, _)| v);
+            .map(|(v, t)| (v, t.elapsed().as_secs()));
         json!({"type":"voice","group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
-            "label":self.label,"level":self.level,"rows":rows,"battery":battery})
+            "label":self.label,"level":self.level,"rows":rows,"battery":battery.map(|t|t.0),"batteryAge":battery.map(|t|t.1)})
     }
     pub fn deadline(&self) -> Option<Instant> {
         self.slots
@@ -159,9 +159,16 @@ impl Media {
                     None
                 }
             })
+            .chain(self.battery.map(|(_, t)| t + Duration::from_secs(120)))
             .min()
     }
     pub fn expire(&mut self, session: &Session) {
+        if self
+            .battery
+            .is_some_and(|(_, t)| t.elapsed() >= Duration::from_secs(120))
+        {
+            self.battery = None;
+        }
         if let Some(job) = self.capture.clone()
             && self
                 .slots
@@ -639,6 +646,9 @@ impl Media {
                 } else {
                     self.append(session, service, hints, String::new())?
                 };
+                if p.microphone == "remote" {
+                    self.battery = None;
+                }
                 self.capture = Some(id.clone());
                 self.phase = "connecting".into();
                 self.label = "准备收音".into();

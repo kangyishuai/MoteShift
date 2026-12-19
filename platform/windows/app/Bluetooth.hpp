@@ -35,7 +35,7 @@ static bool containerOf(const std::vector<wchar_t>& path,GUID& container) {
            && size==sizeof(container) && type==DEVPROP_TYPE_GUID && !IsEqualGUID(container,GUID_NULL);
 }
 
-static bool uniqueKeyboard(GUID& found) {
+static bool uniqueKeyboard(GUID& found,HANDLE* chosen=nullptr) {
     UINT count=0;
     if(GetRawInputDeviceList(nullptr,&count,sizeof(RAWINPUTDEVICELIST))!=0 || count>4096)return false;
     std::vector<RAWINPUTDEVICELIST> devices(count);
@@ -58,6 +58,7 @@ static bool uniqueKeyboard(GUID& found) {
         if(!read)return false;
         if(attributes.VendorID!=0x2717||attributes.ProductID!=0x32b8)continue;
         if(++matches>1 || !containerOf(path,found))return false;
+        if(chosen)*chosen=source;
     }
     return matches==1;
 }
@@ -200,6 +201,15 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
         if((model!="RC003"&&model!="RC003-MS") || (vendor!="MIOM" && vendor.find("Xiaomi")==std::string::npos)
           || pnp.size()!=7 || (pnp[0]!=1&&pnp[0]!=2) || pnp[1]!=23 || pnp[2]!=39 ||
              static_cast<unsigned char>(pnp[3])!=184 || pnp[4]!=50)throw std::runtime_error("profile");
+        check();
+        try{
+            auto power=read(service(device,standard(0x180f)),0x2a19);
+            if(power.size()==1 && static_cast<unsigned char>(power[0])<=100 && same()){
+                JsonObject event;put(event,L"type",L"battery");put(event,L"job",op->job);
+                event.SetNamedValue(L"value",JsonValue::CreateNumberValue(static_cast<unsigned char>(power[0])));
+                op->send(event);
+            }
+        }catch(...){/* Optional battery service. Missing never means zero. */}
         check();auto voice=service(device,voiceId(1));
         check();tx=channel(voice,voiceId(2));check();audio=channel(voice,voiceId(3));check();control=channel(voice,voiceId(4));
         if(!same())throw std::runtime_error("disconnected");
