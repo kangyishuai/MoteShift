@@ -124,6 +124,14 @@ class PackageIntegrityTests(unittest.TestCase):
                 run.assert_not_called()
         self.assertFalse((self.root / "other").exists())
 
+    def test_browser_cache_in_the_portable_directory_is_never_packaged(self):
+        def run(_):
+            (self.win / "MoteShift.exe.WebView2").mkdir()
+        with patch.object(build_desktop, "smoke", side_effect=run):
+            with self.assertRaisesRegex(ValueError, "WebView2"):
+                build_desktop.package(self.win, self.archive, True)
+        self.assertFalse(self.archive.exists())
+
     def test_missing_replaced_and_extra_bundle_files_are_rejected(self):
         file = self.win / "MoteShift.ico"
         file.unlink()

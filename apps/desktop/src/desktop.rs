@@ -89,6 +89,8 @@ enum Message {
 
 struct View {
     web: WebView,
+    #[cfg(windows)]
+    _context: wry::WebContext,
     window: Owned,
     generation: u64,
     closed: Arc<std::sync::atomic::AtomicU64>,
@@ -113,12 +115,34 @@ fn data_path(testing: bool) -> Result<PathBuf> {
     Ok(base.join("MoteShift"))
 }
 
+#[cfg(windows)]
+fn browser_directory(workspace: &std::path::Path) -> Result<PathBuf> {
+    use std::os::windows::fs::MetadataExt;
+    let path = workspace.join("WebView2");
+    let bad = "无法打开本机网页组件目录";
+    if !workspace.is_absolute() || workspace.is_symlink() {
+        return Err(bad);
+    }
+    if let Err(e) = std::fs::create_dir(&path)
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(bad);
+    }
+    let metadata = path.symlink_metadata().map_err(|_| bad)?;
+    const REPARSE_POINT: u32 = 0x400;
+    if !metadata.is_dir() || metadata.file_attributes() & REPARSE_POINT != 0 {
+        return Err(bad);
+    }
+    Ok(path)
+}
+
 fn open_view(
     target: &EventLoopWindowTarget<Message>,
     proxy: Arc<EventLoopProxy<Message>>,
     generation: u64,
     testing: bool,
     interrupts: Interrupts,
+    _workspace: &std::path::Path,
 ) -> Result<View> {
     let Interrupts {
         barrier,
@@ -169,13 +193,17 @@ fn open_view(
                 "about:blank" | "about:srcdoc" | "about:blank#page"
             )
         });
+    // Even a private controller can create a WebView2 runtime folder next
+    // to the executable. Keep it in this user's (or this test's) workspace.
+    #[cfg(windows)]
+    let mut context = wry::WebContext::new(Some(browser_directory(_workspace)?));
     #[cfg(windows)]
     let builder = {
         use std::borrow::Cow;
         use wry::WebViewBuilderExtWindows;
         // Give WebView2 a concrete document URL. Wry intercepts this private
         // scheme in-process. There is no filesystem root or HTTP listener.
-        WebViewBuilder::new()
+        WebViewBuilder::new_with_web_context(&mut context)
             .with_https_scheme(true)
             .with_custom_protocol("moteshift".into(), move |_, request| {
                 let ok = request.method() == wry::http::Method::GET
@@ -323,6 +351,8 @@ fn open_view(
     }
     Ok(View {
         web,
+        #[cfg(windows)]
+        _context: context,
         window,
         generation,
         closed,
@@ -698,7 +728,7 @@ pub fn launch() -> Result<()> {
                 v.window.set_focus();
             } else {
                 *generation += 1;
-                *view = open_view(target, proxy.clone(), *generation, testing,interrupts.clone()).ok();
+                *view = open_view(target, proxy.clone(), *generation, testing,interrupts.clone(),&dir).ok();
             }
         };
         if let Some(t)=trial.as_mut(){

@@ -11,7 +11,7 @@ python3 -B tools/dev.py check
 python3 -B tools/build_desktop.py
 ```
 
-Windows 使用 `py -3 -X utf8` 代替 `python3`。脚本在 `outputs/builds/` 创建按平台、提交与二进制摘要区分的版本目录。Mac 使用本地临时签名。Windows 输出便携程序目录。压缩包和 SHA-256 清单可供本机复核。压缩前和解压后各运行一次原生通信、隐藏工作区和常驻交接自检。核对文件清单、SHA-256、处理器类型，Mac 另验可执行权限、最低系统版本与临时签名。失败或超时会停止打包。这条命令不会安装到系统、创建版本标签或上传制品。
+Windows 使用 `py -3 -X utf8` 代替 `python3`。脚本在 `outputs/builds/` 创建按平台、提交与二进制摘要区分的版本目录。Mac 使用本地临时签名。Windows 输出便携程序目录。按 [WebView2 用户数据说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/user-data-folder)分开程序和运行数据。网页组件使用本机工作区内的 `WebView2` 子目录，保留私密浏览模式。自检使用独立临时目录。压缩包和 SHA-256 清单可供本机复核。压缩前和解压后各运行一次原生通信、隐藏工作区和常驻交接自检。核对文件清单、SHA-256、处理器类型，Mac 另验可执行权限、最低系统版本与临时签名。失败或超时会停止打包。这条命令不会安装到系统、创建版本标签或上传制品。
 
 打包阶段只使用本机已有的依赖。仅做开发包演练可运行 `python3 -B tools/build_desktop.py --debug --verify-only`。此命令会在独立临时目录创建带有空格的解压路径，执行同样的检查，结束后移除临时包。调试版验证不覆盖优化后的发行构建。
 

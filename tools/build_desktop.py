@@ -112,6 +112,8 @@ def inventory(app: Path) -> dict[str, tuple[int, str]]:
     expected = REQUIRED[app.name]
     directories = {folder for file in expected for folder in Path(file).parents}
     result = {}
+    if app.name == WIN and (app / "MoteShift.exe.WebView2").exists():
+        raise ValueError("WebView2 created its user data in the package")
     for path in app.rglob("*"):
         relative = path.relative_to(app)
         details = path.lstat()
