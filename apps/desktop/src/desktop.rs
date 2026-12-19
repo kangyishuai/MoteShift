@@ -55,6 +55,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/tasks.js"),
     "\n",
+    include_str!("../ui/diagnostics.js"),
+    "\n",
     include_str!("../ui/app.js")
 );
 
@@ -81,7 +83,7 @@ enum Message {
         u64,
         u64,
     ),
-    Native(String),
+    Native(String, Instant),
     Media(Reply),
     Inbox(crate::inbox::Completion),
     Peer(Box<crate::peer::Envelope>),
@@ -308,6 +310,7 @@ fn open_view(
                                 | "private"
                                 | "emergency"
                                 | "voice_cancel"
+                                | "diagnostic_drop"
                                 | "destination_cancel"
                                 | "voice_discard"
                                 | "speech_stop"
@@ -439,6 +442,13 @@ fn verify_bridge() -> Result<()> {
         if value["accepted"] != granted || value["again"] != false {
             return Err("原生一次许可未隔离");
         }
+        let report =
+            json!({"type":"reportTest","serial":moteshift::storage::local_ref()?.to_string()});
+        let raw = moteshift_platform::guarded(&report.to_string(), move || granted)?;
+        let result: Value = serde_json::from_str(&raw).map_err(|_| "摘要自测响应异常")?;
+        if result["saved"] != granted || result["verified"] != true {
+            return Err("临时摘要写入或取消未通过");
+        }
     }
     if crate::session::native(probe)?["accepted"] != false {
         return Err("原生操作缺少许可");
@@ -511,7 +521,9 @@ pub fn launch() -> Result<()> {
     if mode.as_deref() == Some("--native-test") {
         moteshift_platform::listen(|_| {});
         verify_bridge()?;
-        println!("Native platform: JSON round trip, no device operation");
+        println!(
+            "Native platform: JSON round trip, temporary report allow/deny, no device operation"
+        );
         return Ok(());
     }
     let mut trial = if mode.as_deref() == Some("--cycle-test") {
@@ -597,6 +609,7 @@ pub fn launch() -> Result<()> {
     let stop_status = inbox.shutoff.clone();
     let stop_actions = barrier.clone();
     moteshift_platform::listen(move |event| {
+        let received = Instant::now();
         if event.len() < 100
             && event.contains("powerPause")
             && serde_json::from_str::<Value>(&event).is_ok_and(|r| r["type"] == "powerPause")
@@ -612,7 +625,7 @@ pub fn launch() -> Result<()> {
         if guard_input.route(&event) {
             return;
         }
-        let _ = native.send_event(Message::Native(event));
+        let _ = native.send_event(Message::Native(event, received));
     });
     if testing {
         verify_bridge()?;
@@ -789,7 +802,7 @@ pub fn launch() -> Result<()> {
         // the old WebView generation out of every path through this window.
         let compact_event=match (&event,panel.as_mut()){
             (Event::WindowEvent{window_id,event,..},Some(p)) if *window_id==p.id()=>p.event(event),
-            (Event::UserEvent(Message::Native(raw)),Some(p)) if raw.len()<512&&raw.contains("compactPick")=>
+            (Event::UserEvent(Message::Native(raw,_)),Some(p)) if raw.len()<512&&raw.contains("compactPick")=>
                 serde_json::from_str::<Value>(raw).map_or(Outcome::Stay,|r|p.click(&r)),
             _=>Outcome::Stay,
         };
@@ -1126,9 +1139,12 @@ pub fn launch() -> Result<()> {
                     session.monitored=crate::session::native(json!({"type":"watchPower","on":true})).is_ok_and(|r|r["ok"]==true);
                     if session.monitored&&let Some(icon)=menu.as_ref(){let _=icon.set_tooltip(Some("轻遥 · 本机"));}
                 }
-                // Routine state polling must not interrupt another activity.
-                if cmd=="task_hints"{
-                    let reply=match inbox.hints(session){
+                // Passive refreshes and delayed acknowledgements cannot stop other work.
+                if matches!(cmd,"task_hints"|"draft_painted"|"diagnostic_drop"){
+                    let result=if cmd=="task_hints"{inbox.hints(session)}else{
+                        media.report_action(session,&request)
+                    };
+                    let reply=match result{
                         Ok(data)=>json!({"seq":seq,"data":data}),
                         Err(reason)=>json!({"seq":seq,"error":reason}),
                     };
@@ -1190,7 +1206,7 @@ pub fn launch() -> Result<()> {
                         return Ok(Value::Null);
                     }
                     media.entered=service_epoch;
-                    if service_epoch!=service_gate.epoch() && matches!(cmd,"voice_start"|"voice_retake"|"voice_retry"|"rewrite"|"service_probe"|"vault_save"|"vault_remove"){return Err("本次请求已取消");}
+                    if service_epoch!=service_gate.epoch() && matches!(cmd,"diagnostic_export"|"diagnostic_preview"|"voice_start"|"voice_retake"|"voice_retry"|"rewrite"|"service_probe"|"vault_save"|"vault_remove"){return Err("本次请求已取消");}
                     if cmd=="service_probe" && (before||keys.deadline().is_some()||inbox.busy()){return Err("请先关闭双机连接或等待当前操作结束");}
                     if matches!(cmd,"cable_start"|"cable_list"|"cable_plan"|"cable_network"|"cable_link") && cancelled{return Err("转接已取消");}
                     if let Some(value)=cable.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy())?{
@@ -1283,7 +1299,7 @@ pub fn launch() -> Result<()> {
                     }
                 }
             }
-            Event::UserEvent(Message::Native(raw)) => {
+            Event::UserEvent(Message::Native(raw,received)) => {
                 if let Ok(msg) = serde_json::from_str::<Value>(&raw) {
                     if let Some(report)=cable.native(session,&msg){tell(&view,report);}
                     if let Some(report)=pointer.native(session,&msg){tell(&view,report);}
@@ -1293,7 +1309,7 @@ pub fn launch() -> Result<()> {
                     if let Some(report)=keys.native(session,&msg){
                         tell(&view,report);
                     }
-                    match media.native_event(session, &msg, complete) {
+                    match media.native_at(session, &msg, received,complete) {
                         Ok(true) if !session.private_context() => tell(&view, media.state()),
                         Err(message) => {
                             if !session.private_context(){tell(&view, media.state());}

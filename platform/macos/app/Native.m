@@ -161,7 +161,33 @@ static NSDictionary *focusTarget(NSString *key) {
     return @{@"ok":@YES,@"message":handle==NSNull.null?@"已请求打开应用，未指定窗口":@"已请求切换窗口"};
 }
 
-static NSDictionary *fileSheet(NSDictionary *request,BOOL save){
+static NSDictionary *saveDocument(NSDictionary *request,NSURL *url,PermitCheck check){
+    NSString *body=request[@"text"];
+    if(![body isKindOfClass:NSString.class]||[body lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>524288)
+        return fail(@"导出内容过大");
+    if([request[@"name"] isEqual:@"report"]&&(!check||!check()))return fail(@"摘要已失效，请重新预览");
+    return [body writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil] ? ok() : fail(@"无法保存文件");
+}
+
+// The self-test chooses its own new temporary directory and accepts no path.
+static NSDictionary *reportTest(PermitCheck check){
+    NSFileManager *files=NSFileManager.defaultManager;
+    NSURL *root=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+        URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+    if(![files createDirectoryAtURL:root withIntermediateDirectories:NO
+            attributes:@{NSFilePosixPermissions:@0700} error:nil])return fail(@"无法准备临时摘要");
+    NSURL *file=[root URLByAppendingPathComponent:@"sample.json"];
+    NSString *text=@"{\"schema\":2,\"test\":\"合成样例\"}";
+    NSDictionary *result=saveDocument(@{@"name":@"report",@"text":text},file,check);
+    NSData *data=[NSData dataWithContentsOfURL:file];
+    BOOL saved=[result[@"ok"] boolValue];
+    BOOL verified=saved?[data isEqualToData:[text dataUsingEncoding:NSUTF8StringEncoding]]:
+        ![files fileExistsAtPath:file.path];
+    if(![files removeItemAtURL:root error:nil]||!verified)return fail(@"摘要自测未通过");
+    return @{@"saved":msFlag(saved),@"verified":@YES};
+}
+
+static NSDictionary *fileSheet(NSDictionary *request,BOOL save,PermitCheck check){
     NSString *body=request[@"text"];
     if(save && (![body isKindOfClass:NSString.class] || [body lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>524288))
         return fail(@"导出内容过大");
@@ -170,7 +196,7 @@ static NSDictionary *fileSheet(NSDictionary *request,BOOL save){
     if(save) sheet.nameFieldStringValue=[request[@"name"] isEqual:@"report"] ? @"MoteShift-Diagnostics.json" : @"MoteShift-Settings.json";
     if([sheet runModal]!=NSModalResponseOK) return @{@"cancelled":@YES};
     NSURL *url=sheet.URL;
-    if(save) return [body writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil] ? ok() : fail(@"无法保存文件");
+    if(save) return saveDocument(request,url,check);
     NSNumber *regular=nil,*size=nil;
     [url getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil];
     [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
@@ -181,6 +207,7 @@ static NSDictionary *fileSheet(NSDictionary *request,BOOL save){
 
 static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     NSString *cmd=r[@"type"];
+    if([cmd isEqual:@"reportTest"])return reportTest(check);
     if([cmd isEqual:@"guardTest"]){
         int first=check();int again=check();
         return @{@"accepted":msFlag(first),@"again":msFlag(again)};
@@ -249,7 +276,7 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
         [pb clearContents];
         return [pb setString:body forType:NSPasteboardTypeString]?ok():fail(@"剪贴板不可用");
     }
-    if([cmd isEqual:@"export"]||[cmd isEqual:@"import"])return fileSheet(r,[cmd isEqual:@"export"]);
+    if([cmd isEqual:@"export"]||[cmd isEqual:@"import"])return fileSheet(r,[cmd isEqual:@"export"],check);
     if([cmd isEqual:@"help"]){
         NSDictionary *pages=@{@"accessibility":@"Privacy_Accessibility",@"read":@"Privacy_ListenEvent",
                               @"microphone":@"Privacy_Microphone",@"bluetooth":@"Privacy_Bluetooth"};

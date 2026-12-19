@@ -138,7 +138,52 @@ JsonObject copyText(std::wstring text,PermitCheck check=nullptr) {
     return done();
 }
 
-JsonObject fileDialog(JsonObject const& request,bool save) {
+JsonObject saveDocument(JsonObject const& request,fs::path const& path,PermitCheck check){
+    auto body=to_string(request.GetNamedString(L"text"));
+    if(body.size()>524288)return error(L"导出内容过大");
+    if(request.GetNamedString(L"name",L"")==L"report"&&(!check||!check()))return error(L"摘要已失效，请重新预览");
+    auto tmp=path.wstring()+L".tmp."+std::to_wstring(GetCurrentProcessId());
+    HANDLE file=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(file==INVALID_HANDLE_VALUE)return error(L"无法创建临时文件");
+    DWORD n=0;
+    bool saved=WriteFile(file,body.data(),static_cast<DWORD>(body.size()),&n,nullptr) && n==body.size() && FlushFileBuffers(file);
+    CloseHandle(file);
+    if(!saved || !MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return error(L"无法保存，原文件未替换");
+    }
+    return done();
+}
+
+// Never accept a user-selected path in the hidden diagnostic test.
+JsonObject reportTest(JsonObject const& request,PermitCheck check){
+    const std::wstring serial(request.GetNamedString(L"serial"));
+    if(serial.empty()||serial.size()>20||serial.find_first_not_of(L"0123456789")!=std::wstring::npos)return error(L"临时标识无效");
+    const auto root=fs::temp_directory_path()/(L"moteshift-report-"+serial);
+    if(!fs::create_directory(root))return error(L"无法准备临时摘要");
+    const auto file=root/L"sample.json";
+    JsonObject input;
+    put(input,L"name",L"report");
+    put(input,L"text",LR"({"schema":2,"test":"合成样例"})");
+    const auto response=saveDocument(input,file,check);
+    const bool saved=response.GetNamedBoolean(L"ok",false);
+    bool verified=!fs::exists(file);
+    if(saved){
+        std::ifstream reader(file,std::ios::binary);
+        std::array<char,256> buffer{};
+        reader.read(buffer.data(),static_cast<std::streamsize>(buffer.size()));
+        verified=reader.eof()&&std::string(buffer.data(),static_cast<size_t>(reader.gcount()))==to_string(input.GetNamedString(L"text"));
+    }
+    std::error_code problem;
+    fs::remove(file,problem);
+    if(problem||!fs::remove(root,problem)||problem||!verified)return error(L"摘要自测未通过");
+    JsonObject reply;
+    reply.SetNamedValue(L"saved",JsonValue::CreateBooleanValue(saved));
+    reply.SetNamedValue(L"verified",JsonValue::CreateBooleanValue(true));
+    return reply;
+}
+
+JsonObject fileDialog(JsonObject const& request,bool save,PermitCheck check) {
     std::array<wchar_t,32768> name{};
     if(save) wcscpy_s(name.data(),name.size(),request.GetNamedString(L"name",L"")==L"report" ?
                                     L"MoteShift-Diagnostics.json":L"MoteShift-Settings.json");
@@ -149,27 +194,14 @@ JsonObject fileDialog(JsonObject const& request,bool save) {
     dialog.Flags=OFN_NOCHANGEDIR|OFN_DONTADDTORECENT|OFN_PATHMUSTEXIST|OFN_NODEREFERENCELINKS|
         (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
     if(!(save?GetSaveFileNameW(&dialog):GetOpenFileNameW(&dialog))) {
+        if(CommDlgExtendedError()!=0)return error(L"系统未能打开文件选择窗口");
         JsonObject cancelled;
         cancelled.SetNamedValue(L"cancelled",JsonValue::CreateBooleanValue(true));
         return cancelled;
     }
     fs::path path(name.data());
     if(path.extension()!=L".json" || fs::is_symlink(path))return error(L"请使用普通 JSON 文件");
-    if(save) {
-        auto body=to_string(request.GetNamedString(L"text"));
-        if(body.size()>524288)return error(L"导出内容过大");
-        auto tmp=path.wstring()+L".tmp."+std::to_wstring(GetCurrentProcessId());
-        HANDLE file=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-        if(file==INVALID_HANDLE_VALUE)return error(L"无法创建临时文件");
-        DWORD n=0;
-        bool saved=WriteFile(file,body.data(),static_cast<DWORD>(body.size()),&n,nullptr) && n==body.size() && FlushFileBuffers(file);
-        CloseHandle(file);
-        if(!saved || !MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
-            DeleteFileW(tmp.c_str());
-            return error(L"无法保存，原文件未替换");
-        }
-        return done();
-    }
+    if(save)return saveDocument(request,path,check);
     if(!fs::is_regular_file(path)||fs::file_size(path)>262144) return error(L"请选择小于 256 KiB 的文件");
     std::ifstream input(path,std::ios::binary);
     std::string data(262145,'\0');
@@ -249,6 +281,7 @@ JsonObject devices() {
 namespace {
 JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check) {
     auto kind=request.GetNamedString(L"type");
+    if(kind==L"reportTest")return reportTest(request,check);
     if(kind==L"guardTest"){
         const auto first=check();const auto again=check();
         JsonObject out;out.SetNamedValue(L"accepted",JsonValue::CreateBooleanValue(first!=0));
@@ -301,7 +334,7 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
     if(kind==L"focus")return focus(std::wstring(request.GetNamedString(L"id")));
     if(kind==L"targetCopy"&&check)return copyText(std::wstring(request.GetNamedString(L"text")),check);
     if(kind==L"copy")return copyText(std::wstring(request.GetNamedString(L"text")));
-    if(kind==L"export" || kind==L"import")return fileDialog(request,kind==L"export");
+    if(kind==L"export" || kind==L"import")return fileDialog(request,kind==L"export",check);
     if(kind==L"apps"){
         JsonObject installed,out;
         for(const auto& item:appPaths)

@@ -240,6 +240,10 @@ kbd{white-space:nowrap}
 
 [hidden]{display:none!important}
 .measure{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.75rem;margin:.6rem 0}
+#reportPreview .measure>div{border-left:2px solid var(--line2);padding-left:.65rem}
+#reportPreview .measure small{font-size:.76rem;display:block}
+#reportPreview summary{cursor:pointer;color:var(--accent2)}
+#reportPreview pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
 .measure dt,.time-info summary{color:var(--muted);font-size:.86rem}
 .measure dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums}
 .time-info summary{cursor:pointer}
@@ -264,11 +268,11 @@ kbd{white-space:nowrap}
 .routine-path span{border-radius:8px;background:var(--wash);padding:.35rem .6rem;font-size:.9rem;color:var(--accent2)}
 @media(max-width:46rem){.stepEditor .line{flex-wrap:wrap}.stepEditor .line>select{flex:1 1 8rem}}
 
-dialog:has(#routineSteps,#hookArgs,#markState) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
-dialog:has(#routineSteps,#hookArgs,#markState) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
-dialog:has(#routineSteps,#hookArgs,#markState) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
-dialog:has(#routineSteps,#hookArgs,#markState) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
-@media(max-height:30rem){dialog:has(#routineSteps,#hookArgs,#markState) .dialog-body{display:block;max-height:none}}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
+@media(max-height:30rem){dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview) .dialog-body{display:block;max-height:none}}
 
 #deckKeys{cursor:pointer}
 #deckKeys:focus{outline:3px solid var(--ring);background:var(--wash)}

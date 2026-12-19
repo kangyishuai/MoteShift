@@ -17,7 +17,7 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const native=(type,data={})=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_cancel','voice_discard','destination_cancel','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
+    const urgent=['lock','private','emergency','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
     if(!['practice_stop','routine_stop','player_stop'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
     const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},120000);
     calls.set(id,{resolve,reject,timeout});
@@ -97,7 +97,7 @@ function dismiss(){if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
     focusCycle++;cancelGestures();
-    dropRewrite();patchConfirmation=false;
+    dropRewrite();dropReport();patchConfirmation=false;
     if(linkConfirmation){const grant=linkConfirmation;linkConfirmation=null;api('cable_dismiss',{grant}).catch(()=>{});}
     routineEdit=null;
     if(routinePreview){routinePreview=null;api('routine_stop').catch(()=>{});}
@@ -332,7 +332,7 @@ function settings(){
     }else{
         body='<section class="panel"><h2>配置与诊断</h2>'+row('backup','download','导出配置','包含词表、模板和可迁移键位，不含设备、凭据与历史')+
         row('import','folder','导入配置','预览后确认，不改变本机授权')+row('rollback','history','恢复上一版','保留最近一次可迁移设置的快照')+
-        row('diagnostics','info','诊断摘要','预览系统与权限计数，不含正文、标题或设备地址')+'</section>';
+        row('diagnostics','info','诊断摘要',state.private?'隐私模式下暂停诊断':'查看收音、服务和草稿用时，预览后再保存',state.private?'disabled':'')+'</section>';
     }
     return title('设置','更改只对当前用户生效。')+'<div class="stack">'+menu+body+'</div>';
 }
@@ -418,10 +418,7 @@ const actions={
         confirmDialog('导入前核对','<p>将应用 '+info.terms+' 个词表、'+info.prompts+' 个提示词和 '+info.bindings+' 项键位。原机服务、授权与历史保留期限不变。</p>','应用配置',async()=>{state=await api('import_apply');render();});
     },
     rollback:()=>confirmDialog('恢复上次配置','<p>只恢复可迁移设置。不会还原旧权限和待提交任务。</p>','恢复',async()=>{state=await api('rollback');render();}),
-    diagnostics:async()=>{
-        const data=await api('diagnostics');
-        confirmDialog('诊断摘要','<p>仅导出以下字段。</p><pre class="limit">'+h(JSON.stringify(data,null,2))+'</pre>','导出摘要',()=>api('diagnostics',{export:true}));
-    },
+    diagnostics:reviewReport,
     promptNew:()=>promptDialog(-1),promptEdit:b=>promptDialog(Number(b.dataset.key)),
     promptRemove:b=>confirmDialog('移除提示词','<p>确认从本机删除这条模板？</p>','移除',()=>update({prompts:state.preferences.prompts.filter((_,i)=>i!==Number(b.dataset.key))}),true),
     promptUse:b=>{

@@ -1,12 +1,12 @@
 // Segment actions always refer to the immutable take ID. Display order is
 // independent of which provider response completed first.
 function timeInfo(t={}){
-    const entries=[['ready','准备就绪'],['first','准备请求至首帧'],['pressFrame','语音起流至首帧'],['audio','录音长度'],['response','等到服务响应'],['total','请求全程'],['model','服务自报模型用时']];
+    const entries=[['ready','准备就绪'],['first','准备至收音通知'],['pressFrame','起流至收音通知'],['audio','录音长度'],['connect','建立连接'],['response','等到响应头'],['body','接收响应正文'],['total','请求全程'],['model','服务自报模型用时']];
     if(!entries.some(([key])=>t[key]!=null))return '';
     const fmt=n=>n==null?'未提供':n>=1000?(n/1000).toFixed(2)+' 秒':n+' 毫秒';
     return '<details class="time-info"><summary>查看用时</summary><dl class="measure">'+entries.map(([key,label])=>
         '<div><dt>'+h(label)+'</dt><dd>'+h(fmt(t[key]))+'</dd></div>').join('')+
-        '</dl><p class="small">首帧前可能在等你按键。请求全程包含网络和服务处理，不能与其他项相加。</p></details>';
+        '</dl><p class="small">收音按原生通知到达时间计，可能包含等待按键。请求全程包含网络和服务处理，不能与其他项相加。</p></details>';
 }
 function grouping(){
     if(state.private)return '';
@@ -38,6 +38,12 @@ function adoptResult(result){
     userEdit++;
     state.draft=result.text;state.edit=result.edit;state.undo=result.undo;
     render();
+    const view=activeView,ctx=contextVersion,revision=userEdit;
+    if(result.paint)requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        if(view!==activeView||ctx!==contextVersion||revision!==userEdit||state.edit!==result.edit||state.private||state.locked||
+            page!=='voice'||document.hidden||!document.hasFocus()||dom.dialog.open||$('#editor')?.value!==result.text)return;
+        api('draft_painted',{receipt:result.paint,edit:result.edit}).catch(()=>{});
+    }));
 }
 function editTake(b,undo=false){
     const s=voiceStatus.rows.find(t=>t.job===b.dataset.key);

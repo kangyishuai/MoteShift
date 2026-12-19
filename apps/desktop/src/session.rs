@@ -454,16 +454,20 @@ impl Session {
                 self.snapshot()
             }
             "diagnostics" => {
+                if self.private_context() {
+                    return Err("隐私模式禁止交付内容");
+                }
+                if r.get("export").is_some() {
+                    return Err("请先预览并确认本次摘要");
+                }
                 let status = self.call(json!({"type":"device"}))?;
-                let info = json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"light":self.lightweight,"nextLight":self.light_pref,"capture":!self.testing,"readAloud":!self.testing,
+                let info = json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"light":self.lightweight,"nextLight":self.light_pref,
+                    "permissions":{"computer_mic":status["microphone"].as_bool(),
+                        "bluetooth":status["bluetooth"].as_bool(),"accessibility":status["accessibility"].as_bool()},
                     "os":std::env::consts::OS,"architecture":std::env::consts::ARCH,
                     "read":status["read"].as_bool(),"matched":status["matched"].as_bool(),
                     "pending":self.store.journal()?.blocked_count()});
-                if r["export"] == true {
-                    self.call(json!({"type":"export","name":"report","text":info.to_string()}))
-                } else {
-                    Ok(info)
-                }
+                Ok(info)
             }
             _ => Err("没有启用此操作"),
         }

@@ -94,6 +94,11 @@ async function checkLocalView(){
     await denied('desktop_quit',{confirmed:true,revision:state.revision});
     await denied('compact_open',{confirmed:true,revision:state.revision});
     await api('task_remove',key);
+    const diag=await api('diagnostic_preview');
+    check(!diag.preview.includes('打开设置')&&reportContent(diag.preview).includes('完整导出内容'),'report');
+    await denied('diagnostics',{export:true});
+    await api('diagnostic_drop',{token:diag.token});
+    await denied('diagnostic_export',{...diag,confirmed:true});
     const locked=await api('lock');
     check(locked.locked&&!locked.draft,'lock');
     for(const type of ['destination_cancel','voice_state','key_profile','task_list','task_hints','task_watch_help','history','peer_state','device','future_action']){
@@ -106,6 +111,7 @@ async function checkLocalView(){
     const masked=await api('private',{enabled:true});
     check(masked.private&&!masked.draft,'private');
     check((await api('destination_cancel',{token:'wrong'}))===null,'private-cancel');
+    await denied('diagnostic_preview');
     await denied('history');
     await denied('resident_save',{confirmed:true,revision:state.revision,enabled:true});
     await denied('task_list');
