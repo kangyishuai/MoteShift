@@ -1,0 +1,60 @@
+{
+  "name": "moteshift-editor",
+  "displayName": "轻遥 · 文本接收",
+  "description": "手动接收本机轻遥草稿，核对原文档与光标后单次插入。",
+  "version": "0.0.0",
+  "private": true,
+  "publisher": "moteshift-local",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "moteshift.prepare",
+        "category": "轻遥",
+        "title": "在当前光标准备接收"
+      },
+      {
+        "command": "moteshift.insert",
+        "category": "轻遥",
+        "title": "核对并插入这一段"
+      },
+      {
+        "command": "moteshift.cancel",
+        "category": "轻遥",
+        "title": "取消本次接收"
+      },
+      {
+        "command": "moteshift.undo",
+        "category": "轻遥",
+        "title": "撤回刚才插入的文字"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "moteshift.prepare",
+          "when": "resourceScheme == file && (editorLangId == plaintext || editorLangId == markdown) && !editorReadonly && !editorHasMultipleSelections",
+          "group": "moteshift@1"
+        }
+      ]
+    }
+  }
+}

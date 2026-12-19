@@ -133,6 +133,8 @@ class ScopeTests(unittest.TestCase):
             ("model-lost-busy", "setup", "idle"),
             ("model-after-unknown", "scenario", "T19"),
             ("external-direct-cancel", "setup", "external_draft"),
+            ("editor-version", "events", ["precheck", "commit_editor"]),
+            ("editor-unknown", "setup", "paste"),
             ("shortcut-unknown", "setup", "source"),
             ("shortcut-private", "events", ["down_a", "up_b"]),
             ("panel-isolated", "setup", "native"),
@@ -172,7 +174,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertIsNone(checks.SENSITIVE.search("https://example.invalid/docs"))
 
     def test_private_paths(self):
-        for name in ("local/log.md", "outputs/data.tsv", "x/.env.dev", "secret.P12", "mic.wav", "dumps/db.sqlite"):
+        for name in ("local/log.md", "outputs/data.tsv", "x/.env.dev", "secret.P12", "mic.wav", "dumps/db.sqlite", "editor.VSIX"):
             self.assertTrue(checks.blocked_path(name), name)
         self.assertFalse(checks.blocked_path("docs/research/projects.md"))
 

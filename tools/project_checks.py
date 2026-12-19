@@ -27,7 +27,7 @@ DENIED_DIRS = {"local", "private", "outputs", "artifacts", ".env", "target", ".s
 DENIED_SUFFIXES = {
     ".key", ".pem", ".p12", ".pfx", ".cer", ".mobileprovision", ".sqlite", ".sqlite3",
     ".db", ".mp3", ".wav", ".pcm", ".m4a", ".flac", ".dmp", ".trace", ".har", ".pcap",
-    ".log", ".pdf", ".zip", ".xlsx", ".dmg", ".msi", ".exe", ".pkg", ".msix",
+    ".log", ".pdf", ".zip", ".xlsx", ".dmg", ".msi", ".exe", ".pkg", ".msix", ".vsix",
     ".credentials", ".provisionprofile", ".sig", ".pcapng", ".crash",
 }
 SENSITIVE = re.compile(

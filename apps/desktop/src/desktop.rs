@@ -53,6 +53,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/services.js"),
     "\n",
+    include_str!("../ui/editor.js"),
+    "\n",
     include_str!("../ui/destination.js"),
     "\n",
     include_str!("../ui/ime.js"),
@@ -111,6 +113,7 @@ enum Message {
     Media(Reply),
     Generated(crate::media::Generated),
     Realtime(crate::media::StreamEvent),
+    Editor(crate::media::EditorEvent),
     Checked(crate::media::Checked),
     Inbox(crate::inbox::Completion),
     Peer(Box<crate::peer::Envelope>),
@@ -343,6 +346,7 @@ fn open_view(
                                 | "tts_unlist"
                                 | "tts_drop"
                                 | "live_drop"
+                                | "editor_drop"
                                 | "voice_unlist"
                                 | "ime_drop"
                                 | "diagnostic_drop"
@@ -1243,6 +1247,11 @@ pub fn launch() -> Result<()> {
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
                     return;
                 }
+                if cmd=="editor_drop"{
+                    media.editor_drop(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
                 if cmd=="live_drop"{
                     media.drop_stream_prompt(session,&request);
                     if had_stream&&!media.streaming()&&!session.private_context(){tell(&view,media.state());}
@@ -1365,6 +1374,19 @@ pub fn launch() -> Result<()> {
                     }
                     media.entered=service_epoch;
                     media.speech_entered=speech_epoch;
+                    if matches!(cmd,"editor_begin"|"editor_connect"|"editor_send"){
+                        if before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch(){
+                            return Err("请先结束其他操作，再选择编辑器");
+                        }
+                        let notify=proxy.clone();
+                        return media.editor_request(session,&request,move|e|notify.send_event(Message::Editor(e)).is_ok());
+                    }
+                    if media.editor_busy()&&!matches!(cmd,"voice_state"|"snapshot"|"device"|"key_profile"|"shortcut_state"|"task_list"|"task_hints"|
+                        "lock"|"private"|"private_clear"|"emergency"|"draft"|"save"|"rollback"|"import_apply"|"voice_leave"|"speech_stop"|
+                        "voice_cancel"|"voice_discard"|"task_abort"|"task_watch_end"|"task_watch_cancel"|"task_watch_stop"|
+                        "peer_stop"|"routine_stop"|"cable_stop"|"player_stop"|"pointer_stop"|"practice_stop"|"service_stop"){
+                        return Err("请结束本次编辑器交付，稍后再试");
+                    }
                     if matches!(cmd,"live_prepare"|"live_confirm"){
                         if before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch(){
                             return Err("请先结束其他操作，再核对实时听写");
@@ -1477,6 +1499,9 @@ pub fn launch() -> Result<()> {
                 if !session.locked && !session.no_retention() {
                     tell(&view, json!({"type":"tasksRefresh","message":message}));
                 }
+            }
+            Event::UserEvent(Message::Editor(event))=>{
+                if let Some(reply)=media.editor_event(session,event)&&!session.private_context(){tell(&view,reply);}
             }
             Event::UserEvent(Message::Realtime(event))=>{
                 if media.stream_event(session,event)&&!session.private_context(){tell(&view,media.state());}

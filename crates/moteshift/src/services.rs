@@ -1,4 +1,5 @@
 //! Explicit, bounded HTTP and local WebSocket transfers. No automatic redirect, proxy, fallback or retry.
+pub mod editor;
 mod observation;
 pub mod realtime;
 mod speech;

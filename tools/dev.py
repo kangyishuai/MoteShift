@@ -54,6 +54,22 @@ def lean() -> None:
         extra={"CARGO_TARGET_DIR": str(ROOT / "target" / "lean")})
 
 
+def editor_tests() -> None:
+    """Exercise the receiver against an in-memory editor with Node built-ins only."""
+    env = environment()
+    for key in ("NODE_OPTIONS", "NODE_PATH"):
+        env.pop(key, None)
+    fixtures = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "tests/vscode").glob("*.test.js"))
+    if not fixtures:
+        raise ValueError("editor tests are missing")
+    for source in sorted((ROOT / "apps/vscode").glob("*.js")):
+        subprocess.run(["node", "--check", source.relative_to(ROOT).as_posix()],
+                       cwd=ROOT, env=env, check=True, timeout=30)
+    subprocess.run(["node", "--test", "--test-concurrency=1", *fixtures],
+                   cwd=ROOT, env=env, check=True, timeout=90)
+    run(sys.executable, "-B", "tools/build_editor.py", "--verify-only")
+
+
 def fast() -> None:
     """Local feedback only. Deliberately separate from CI and the push hook."""
     run("cargo", "fmt", "--all", "--", "--check")
@@ -90,10 +106,11 @@ def main() -> int:
         if task == "doctor":
             print("Python", sys.version.split()[0])
             env = environment()
-            for name in ("git", "rustc", "cargo", "cargo-fmt", "cargo-clippy"):
+            for name in ("git", "rustc", "cargo", "cargo-fmt", "cargo-clippy", "node"):
                 if not shutil.which(name, path=env["PATH"]):
                     raise ValueError(f"{name} unavailable. See CONTRIBUTING.md")
             run("git", "--version")
+            run("node", "--version")
             run("rustc", "-Vv")
             run("cargo", "--version")
             run("cargo", "fmt", "--version")
@@ -107,6 +124,7 @@ def main() -> int:
             print("Local feedback only. Run check before committing.")
         if task in {"test", "check"}:
             run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-v")
+            editor_tests()
         if task in {"rust", "check"}:
             rust()
         if task in {"m0", "check"}:

@@ -1191,6 +1191,66 @@
         "private": 1,
         "suppressed": 0
       }
+    },
+    {
+      "id": "editor-stale",
+      "rule": "batch",
+      "scenario": "T09",
+      "context": "已核对的插入光标被移动",
+      "setup": "editor",
+      "events": [
+        "precheck",
+        "move_cursor",
+        "commit_editor"
+      ],
+      "expect": {
+        "editor_writes": 0
+      }
+    },
+    {
+      "id": "editor-version",
+      "rule": "batch",
+      "scenario": "T07",
+      "context": "原文档已编辑，不能用旧确认写入",
+      "setup": "editor",
+      "events": [
+        "precheck",
+        "edit_document",
+        "commit_editor"
+      ],
+      "expect": {
+        "editor_writes": 0
+      }
+    },
+    {
+      "id": "editor-unknown",
+      "rule": "batch",
+      "scenario": "T07",
+      "context": "原位置可能已写入，缺回执也不能再次写入",
+      "setup": "editor",
+      "events": [
+        "precheck",
+        "commit_no_ack",
+        "commit_editor"
+      ],
+      "expect": {
+        "editor_writes": 1
+      }
+    },
+    {
+      "id": "editor-once",
+      "rule": "batch",
+      "scenario": "T07",
+      "context": "同一个编辑目标获得重复的确认，只能写入一次",
+      "setup": "editor",
+      "events": [
+        "precheck",
+        "commit_editor",
+        "commit_editor"
+      ],
+      "expect": {
+        "editor_writes": 1
+      }
     }
   ]
 }

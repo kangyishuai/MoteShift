@@ -10,7 +10,7 @@
 
 [阅读本轮证据](docs/verification/m0.md) · [复测方法与限制](docs/verification/m0-runbook.md) · [当前技术决定](docs/decisions/0004-m0.md)
 
-[构建和使用桌面客户端](docs/engineering/desktop.md)。支持前台窗口选择、[听写与校对](docs/engineering/dictation.md)、草稿、[助手待办与受限入队](docs/decisions/0007-assistants.md)、[本机状态提示](docs/engineering/activity.md)、[双机前台互联](docs/engineering/link.md)、提示词、可迁移设置和[阶段诊断](docs/engineering/diagnostics.md)。硬件兼容性按实测范围判断。无正式发行。后台改键与自动审批保持关闭。
+[构建和使用桌面客户端](docs/engineering/desktop.md)。支持前台窗口选择、[听写与校对](docs/engineering/dictation.md)、[可选的 VS Code 接收端](docs/engineering/editor.md)、草稿、[助手待办与受限入队](docs/decisions/0007-assistants.md)、[本机状态提示](docs/engineering/activity.md)、[双机前台互联](docs/engineering/link.md)、提示词、可迁移设置和[阶段诊断](docs/engineering/diagnostics.md)。硬件兼容性按实测范围判断。无正式发行。后台改键与自动审批保持关闭。
 
 ## 希望怎么用
 
@@ -32,7 +32,7 @@
 
 ## 运行仓库检查
 
-安装 Git、Python 3.9 或更新版本和 [rustup](https://rustup.rs/)，在仓库根目录运行以下命令。仓库固定了 Rust 版本，首次运行可能需要下载官方工具链。
+安装 Git、Python 3.9 或更新版本、[Node.js](https://nodejs.org/) 20 或更新版本和 [rustup](https://rustup.rs/)，在仓库根目录运行以下命令。仓库固定了 Rust 版本，首次运行可能需要下载官方工具链。
 
 ```sh
 python3 tools/dev.py doctor

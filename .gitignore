@@ -37,6 +37,7 @@
 *.exe
 *.app/
 *.msix*
+*.vsix
 *.sig
 
 # Build caches and editor noise
