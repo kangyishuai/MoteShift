@@ -24,6 +24,8 @@ const CSS: &str = include_str!("../ui/style.css");
 const SCRIPT: &str = concat!(
     include_str!("../ui/icons.js"),
     "\n",
+    include_str!("../ui/segments.js"),
+    "\n",
     include_str!("../ui/media.js"),
     "\n",
     include_str!("../ui/peer.js"),
@@ -90,18 +92,92 @@ fn open_view(
             p.y + (m.height.saturating_sub(w.height) / 2) as i32,
         ));
     }
+    let mut script = SCRIPT.to_string();
+    if testing {
+        script.push('\n');
+        script.push_str(include_str!("../ui/selftest.js"));
+    }
     let content = HTML
         .replace("/*MOTE_STYLE*/", CSS)
-        .replace("/*MOTE_APP*/", SCRIPT);
+        .replace("/*MOTE_APP*/", &script);
     let pending = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let web = WebViewBuilder::new()
+    #[cfg(target_os = "macos")]
+    let builder = WebViewBuilder::new()
         .with_html(content)
+        .with_navigation_handler(|url| {
+            matches!(
+                url.as_str(),
+                "about:blank" | "about:srcdoc" | "about:blank#page"
+            )
+        });
+    #[cfg(windows)]
+    let builder = {
+        use std::borrow::Cow;
+        use wry::WebViewBuilderExtWindows;
+        // Give WebView2 a concrete document URL. Wry intercepts this private
+        // scheme in-process. There is no filesystem root or HTTP listener.
+        WebViewBuilder::new()
+            .with_https_scheme(true)
+            .with_custom_protocol("moteshift".into(), move |_, request| {
+                let ok = request.method() == wry::http::Method::GET
+                    && request.uri().host() == Some("localhost")
+                    && request.uri().path() == "/index.html"
+                    && request.uri().query().is_none();
+                if testing {
+                    eprintln!("WebView2 embedded document accepted={ok}");
+                }
+                let body: Cow<'static, [u8]> = if ok {
+                    Cow::Owned(content.as_bytes().to_vec())
+                } else {
+                    Cow::Borrowed(b"")
+                };
+                wry::http::Response::builder()
+                    .status(if ok { 200 } else { 404 })
+                    .header("content-type", "text/html; charset=utf-8")
+                    .header("cache-control", "no-store")
+                    .header("x-content-type-options", "nosniff")
+                    .body(body)
+                    .unwrap_or_else(|_| wry::http::Response::new(Cow::Owned(Vec::new())))
+            })
+            .with_url("moteshift://localhost/index.html")
+            .with_navigation_handler(move |url| {
+                let ok = matches!(
+                    url.as_str(),
+                    "https://moteshift.localhost/index.html"
+                        | "https://moteshift.localhost/index.html#page"
+                );
+                if testing {
+                    eprintln!("WebView2 navigation accepted={ok}");
+                }
+                ok
+            })
+    };
+    let web = builder
         .with_incognito(true)
         .with_devtools(false)
-        .with_navigation_handler(|url| url == "about:blank" || url == "about:srcdoc")
+        .with_on_page_load_handler(move |phase, _| {
+            if testing {
+                eprintln!(
+                    "Desktop view load finished={}",
+                    matches!(phase, wry::PageLoadEvent::Finished)
+                );
+            }
+        })
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_permission_handler(|_| wry::PermissionResponse::Deny)
         .with_ipc_handler(move |request| {
+            #[cfg(windows)]
+            if request.uri().scheme_str() != Some("https")
+                || request.uri().host() != Some("moteshift.localhost")
+                || request.uri().path() != "/index.html"
+                || request.uri().query().is_some()
+                || request.uri().port().is_some()
+            {
+                if testing {
+                    eprintln!("Rejected unexpected view source");
+                }
+                return;
+            }
             use std::sync::atomic::Ordering::Relaxed;
             let n = pending.load(Relaxed);
             let urgent = n >= 64
@@ -248,7 +324,7 @@ pub fn launch() -> Result<()> {
     let mut media = Media::default();
     let mut peer = crate::peer::Peer::default();
     let mut inbox = crate::inbox::Inbox::default();
-    let deadline = Instant::now() + Duration::from_secs(25);
+    let deadline = Instant::now() + Duration::from_secs(40);
     let mut outcome = 1;
     event_loop.run(move |event, target, flow| {
         *flow = if testing {
@@ -276,6 +352,7 @@ pub fn launch() -> Result<()> {
             return;
         };
         if testing && Instant::now() >= deadline {
+            eprintln!("Desktop view self-test timed out");
             *flow = ControlFlow::ExitWithCode(1);
             return;
         }
@@ -322,12 +399,17 @@ pub fn launch() -> Result<()> {
                     peer.stop(false);
                     tell(&view, peer.state());
                 }
+                media.close_group();
                 if media.needs_foreground() {
-                    media.stop(session, session.sensitive);
+                    media.stop(session, session.no_retention());
                     tell(&view, media.state());
                 }
-                if session.sensitive {
-                    session.scratch.clear();
+                if session.no_retention() {
+                    session.clear_draft();
+                    tell(
+                        &view,
+                        json!({"type":"draftWiped","edit":session.edit.to_string()}),
+                    );
                 }
             }
             Event::WindowEvent {
@@ -335,7 +417,7 @@ pub fn launch() -> Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
-                media.stop(session, session.sensitive);
+                media.stop(session, session.no_retention());
                 peer.stop(true);
                 session.end_view();
                 inbox.invalidate();
@@ -358,7 +440,7 @@ pub fn launch() -> Result<()> {
                     if id == "lock" {
                         tell(&view, json!({"type":"mask"}));
                     }
-                    media.stop(session, id == "lock");
+                    media.stop(session, session.no_retention());
                     let _ = session.handle(&json!({"type":id}));
                     tell(&view, json!({"type":"refresh","message":"已停止当前操作"}));
                 } else {
@@ -377,13 +459,19 @@ pub fn launch() -> Result<()> {
                 let Ok(request) = serde_json::from_str::<Value>(&msg) else {
                     return;
                 };
+                if testing&&let Some(n)=request["seq"].as_u64(){eprintln!("Offline IPC step {n}");}
                 let Some(seq) = request["seq"].as_u64() else {
                     return;
                 };
+                if testing && request["type"]=="failed_test"{
+                    eprintln!("Offline WebView check failed at {}",request["step"].as_str()
+                        .filter(|s|s.len()<64&&s.bytes().all(|x|x.is_ascii_alphanumeric()||x==b'-'||x==b'_')).unwrap_or("ipc"));
+                    *flow=ControlFlow::ExitWithCode(1);return;
+                }
                 if request["type"] == "mounted" {
                     if testing && request["ready"] == true {
                         println!(
-                            "MoteShift desktop self-test: mounted, IPC connected, offline profile"
+                            "MoteShift desktop self-test: pages, IPC, editor, commands, tasks, privacy, lock"
                         );
                         outcome = 0;
                         *flow = ControlFlow::Exit;
@@ -414,6 +502,12 @@ pub fn launch() -> Result<()> {
                     }
                     session.handle(&request)
                 })();
+                if let Ok(result) = &result
+                    && request["type"] == "peer_adopt"
+                    && result.is_object()
+                {
+                    media.close_group();
+                }
                 if before && peer.deadline().is_none() {
                     tell(&view, peer.state());
                 }
@@ -432,13 +526,13 @@ pub fn launch() -> Result<()> {
             }
             Event::UserEvent(Message::Inbox(reply)) => {
                 let message = inbox.receive(reply);
-                if !session.locked && !session.sensitive {
+                if !session.locked && !session.no_retention() {
                     tell(&view, json!({"type":"tasksRefresh","message":message}));
                 }
             }
             Event::UserEvent(Message::Media(reply)) => {
                 media.complete(session, reply);
-                if !session.locked && !session.sensitive {
+                if !session.locked && !session.no_retention() {
                     tell(&view, media.state());
                     if let Some(next) = media.deadline() {
                         *flow = ControlFlow::WaitUntil(next);

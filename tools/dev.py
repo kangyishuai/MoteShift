@@ -51,6 +51,7 @@ def rust() -> None:
     run("cargo", "test", "--example", "m0-replay", "--locked")
     if sys.platform in {"darwin", "win32"}:
         run("cargo", "run", "--locked", "--offline", "-p", "moteshift-desktop", "--", "--native-test")
+        run("cargo", "run", "--locked", "--offline", "-p", "moteshift-desktop", "--", "--self-test")
     run("cargo", "doc", "--workspace", "--all-features", "--locked", "--no-deps",
         extra={"RUSTDOCFLAGS": "-D warnings"})
 

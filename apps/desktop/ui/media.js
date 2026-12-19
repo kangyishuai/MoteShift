@@ -12,10 +12,10 @@ function mediaRows(){
             const body=s.error?'<p class="badtext">'+h(s.error)+'</p>':s.text?'<p class="limit">'+h(s.text)+'</p>':'<p class="small">'+(s.capturing?'收音中':'处理中…')+'</p>';
             const before=s.original?'<details><summary>处理前</summary><p class="limit">'+h(s.original)+'</p></details>':'';
             const risk=s.risk?.length?'<div class="alert">'+h(s.risk.join('、'))+'</div>':'';
-            const adopt=s.text&&!s.adopted?btn('adopt',s.original?'核对改写':'添加到草稿','plus','chip',data):s.adopted?badge('已采用','good'):'';
-            return '<article class="panel inset stack"><div class="spread"><strong>第 '+h(s.order)+' 段</strong><small>'+h(s.service)+'</small></div>'+
-                before+body+risk+'<div class="actions">'+adopt+(s.retry?btn('retryAudio','重新识别','refresh','chip',data):'')+
-                btn('discardAudio',s.text||s.error?'移除':'取消此段','close','quiet chip',data)+'</div></article>';
+            const adopt=s.text&&!s.adopted&&!s.group?btn('adopt',s.original?'核对改写':'添加到草稿','plus','chip',data):s.adopted?badge('已采用','good'):'';
+            return (s.group?groupActions(s):'')+'<article class="panel inset stack"><div class="spread"><strong>第 '+h(s.order)+' 段</strong><small>'+h(s.service)+'</small></div>'+
+                before+body+risk+timeInfo(s.time)+'<div class="actions">'+adopt+takeControls(s,data)+(s.retry?btn('retryAudio','重新识别','refresh','chip',data):'')+
+                btn(s.retaking?'cancelRetake':'discardAudio',s.retaking?'取消重说':s.text||s.error?'移除':'取消此段','close','quiet chip',data)+'</div></article>';
         }).join('')+'</section>';
 }
 function voiceEvent(event){
@@ -25,7 +25,8 @@ function voiceEvent(event){
         $('#captureState').textContent=event.label||'等待开始';
         $('#level').style.width=Math.min(100,Math.max(0,event.level||0))+'%';
         if(previous.phase!==event.phase)$('#captureButtons').innerHTML=mediaButtons();
-        if(JSON.stringify(previous.rows)!==JSON.stringify(event.rows))$('#segments').innerHTML=mediaRows();
+        if($('#grouping')&&(previous.group!==event.group||previous.phase!==event.phase||previous.rows?.length!==event.rows?.length))$('#grouping').innerHTML=grouping();
+        if(previous.group!==event.group||previous.phase!==event.phase||JSON.stringify(previous.rows)!==JSON.stringify(event.rows))$('#segments').innerHTML=mediaRows();
         $('#segments').hidden=!event.rows?.length;
     }
     if(event.battery!=null&&$('#battery'))$('#battery').textContent='电量 '+Number(event.battery)+'%';
@@ -39,10 +40,10 @@ function sourceSummary(kind){
 }
 async function transferPrompt(kind,job){
     const rev=state.revision;const preview=state.draft;
-    const rewrite=kind==='rewrite',retry=kind==='voice_retry';
+    const rewrite=kind==='rewrite',retry=kind==='voice_retry',retake=kind==='voice_retake';
     const p=state.preferences;
     const source=p.microphone==='remote'?'遥控器':'电脑麦克风';
-    const action=rewrite?'整理这段文字':retry?'重新识别':'开始听写';
+    const action=rewrite?'整理这段文字':retry?'重新识别':retake?'仅重说这段':'开始听写';
     const hint=rewrite?'将发送当前草稿和整理要求。结果只进入对照区，不会自动覆盖。':
         retry?'只重试所选片段。前一次可能已经计费，请先核对。':
         source==='遥控器'?'请等准备完成，再按住遥控器语音键，说完松开。只在轻遥前台收音。':
@@ -56,11 +57,11 @@ async function transferPrompt(kind,job){
     if(state.revision!==rev||state.private||state.locked||page!=='voice')return;
     const terms=!rewrite&&p.dictionaries[p.dictionary]?.length?
         '<label class="toggle"><span>同时提交当前词表的热词（最多 100 个）</span><input type="checkbox" id="sendTerms"></label>':'';
-    confirmDialog(action,'<p>'+hint+'</p>'+sourceSummary(rewrite?'llm':'asr')+sources+(rewrite?'<p class="limit">'+h(preview)+'</p>':'')+terms+
+    confirmDialog(action,(retake?'<p class="alert">这段新录音将替换选中片段，原有文字可以恢复。</p>':'')+'<p>'+hint+'</p>'+sourceSummary(rewrite?'llm':'asr')+sources+(rewrite?'<p class="limit">'+h(preview)+'</p>':'')+terms+
         '<p class="small">本次仅授权所选服务。收费由服务方决定。已交付的内容无法承诺召回。</p>',action,async()=>{
             if(state.revision!==rev||state.locked||state.private)throw Error('设置已变化，请重新确认');
             if(rewrite&&preview!==state.draft)throw Error('草稿已改变，请重新确认');
-            const event=await api(kind,{revision:rev,confirmed:true,job,input:$('#inputDevice')?.value,text:rewrite?preview:undefined,terms:!!$('#sendTerms')?.checked});
+            const event=await api(kind,{revision:rev,confirmed:true,job,input:$('#inputDevice')?.value,text:rewrite?preview:undefined,terms:!!$('#sendTerms')?.checked}).catch(async error=>{if(!state.private&&!state.locked)voiceEvent(await api('voice_state'));throw error;});
             voiceEvent(event);
         });
 }
@@ -84,7 +85,18 @@ function mediaActions(){return {
     finishAudio:async()=>voiceEvent(await api('voice_finish',{job:voiceStatus.job})),
     cancelAudio:async()=>voiceEvent(await api('voice_cancel',{job:voiceStatus.job})),
     retryAudio:b=>transferPrompt('voice_retry',b.dataset.key),
-    discardAudio:async b=>voiceEvent(await api('voice_discard',{job:b.dataset.key})),
+    cancelRetake:async b=>{
+        try{voiceEvent(await api('voice_cancel',{job:b.dataset.key}));}
+        catch(e){voiceEvent(await api('voice_state'));throw e;}
+    },
+    discardAudio:async b=>{
+        const target=voiceStatus.rows.find(t=>t.job===b.dataset.key);
+        if(!target)return;
+        const run=async()=>voiceEvent(await api('voice_discard',{job:target.job}));
+        if(target.retaking)return;
+        if(!target.adopted&&target.group)confirmDialog('从这批中移除','<p>第 '+target.order+' 段将从合并结果中跳过。其他段顺序不变。</p>','移除这段',run,true);
+        else await run();
+    },
     rewrite:()=>transferPrompt('rewrite'),
     read:async()=>{await api('speak',{text:state.draft});notify('已请求系统朗读');},
     stopRead:()=>api('speech_stop'),
@@ -103,8 +115,7 @@ function mediaActions(){return {
             if(new TextEncoder().encode(text).length>65536)throw Error('草稿过长，请先另存内容');
             const result=await api('voice_adopt',{job:s.job,before:state.draft});
             if(scope!==contextVersion||revision!==userEdit||state.locked||state.private)return;
-            voiceEvent(result.state);
-            userEdit++;state.draft=result.text;render();
+            adoptResult(result);
         };
         if(s.original||s.risk?.length){
             confirmDialog('核对后采用',(s.original?'<b>当前草稿</b><p class="limit">'+h(state.draft)+'</p>':'')+

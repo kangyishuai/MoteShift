@@ -226,3 +226,20 @@ fn undo_take_changes_ticket_and_ignores_in_flight_completion() {
     assert!(!book.complete(inflight, "overwritten"));
     assert!(book.undo_take(active).is_none());
 }
+
+#[test]
+fn explicit_omission_has_a_stable_index_and_does_not_make_empty_batches_ready() {
+    let mut book = Book::default();
+    let a = record(&mut book, target());
+    let b = record(&mut book, target());
+    let c = record(&mut book, target());
+    book.finish();
+    assert!(book.complete(a, "A") && book.complete(c, "C") && book.fail(b));
+    assert!(book.ready(a.batch()).is_none());
+    assert!(book.omit(b));
+    assert!(!book.complete(b, "late"));
+    assert!(book.retry(b).is_none() && book.rerecord(b).is_none());
+    assert_eq!(book.ready(a.batch()), Some(vec!["A", "C"]));
+    assert!(book.omit(a) && book.omit(c));
+    assert!(book.ready(a.batch()).is_none());
+}

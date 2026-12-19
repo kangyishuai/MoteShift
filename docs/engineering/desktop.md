@@ -28,6 +28,6 @@ Windows 使用 `py -3 -X utf8` 代替 `python3`。脚本在 `outputs/builds/` �
 
 ## 独立检查
 
-`cargo run --locked -p moteshift-desktop -- --native-test` 只核对原生 JSON 往返。`--self-test` 在临时隔离目录使用合成状态打开隐藏系统网页视图，页面挂载并收到宿主答复才退出成功。两者不读真实窗口、不打开蓝牙或麦克风。设备实验见 [M0 指南](../verification/m0-runbook.md)。
+`cargo run --locked -p moteshift-desktop -- --native-test` 只核对原生 JSON 往返。`--self-test` 在临时隔离目录使用合成状态打开隐藏系统网页视图，实际检查七个页面、编辑版本、口令预览、任务登记、锁定、隐私及禁止调用设备后才退出成功。两者不读真实窗口、不打开蓝牙或麦克风。设备实验见 [M0 指南](../verification/m0-runbook.md)。
 
 出现目标错位、误发送、输入未释放或未经同意的声音传输，立即使用托盘停止并退出，复核系统状态，保留脱敏证据。不要继续在真实业务窗口试验。

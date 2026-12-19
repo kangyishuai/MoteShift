@@ -84,6 +84,7 @@ enum State {
     Pending,
     Failed,
     Ready(String),
+    Omitted,
 }
 
 struct Segment {
@@ -214,7 +215,18 @@ impl Book {
         batch
             .segments
             .get_mut(ticket.index)
-            .filter(|s| s.ticket == ticket)
+            .filter(|s| s.ticket == ticket && !matches!(s.state, State::Omitted))
+    }
+
+    /// User explicitly removed a segment. Keep its index reserved forever;
+    /// a late callback cannot fill the gap or mutate an adjacent take.
+    pub fn omit(&mut self, ticket: Ticket) -> bool {
+        let Some(s) = self.current(ticket) else {
+            return false;
+        };
+        s.previous = None;
+        s.state = State::Omitted;
+        true
     }
 
     /// Ignore old, failed, completed or superseded attempts. Oversize results
@@ -333,7 +345,13 @@ impl Book {
         if !b.finished || b.consumed || b.sealed {
             return None;
         }
-        b.segments.iter().map(|s| self.preview(s.ticket)).collect()
+        let words = b
+            .segments
+            .iter()
+            .filter(|s| !matches!(s.state, State::Omitted))
+            .map(|s| self.preview(s.ticket))
+            .collect::<Option<Vec<_>>>()?;
+        (!words.is_empty()).then_some(words)
     }
 
     /// Apply inside a conditional adapter, never using a preceding focus check as

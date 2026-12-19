@@ -224,7 +224,10 @@ impl Inbox {
                 | "draft"
                 | "task_abort"
                 | "voice_start"
+                | "voice_retake"
                 | "voice_adopt"
+                | "voice_group_adopt"
+                | "undo_draft"
                 | "task_open"
                 | "launch"
         ) {

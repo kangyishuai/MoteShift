@@ -108,6 +108,21 @@ pub fn risks(original: &str, edited: &str) -> Vec<&'static str> {
     warnings
 }
 
+/// Narrow one-shot navigation grammar, called only by the command preview.
+/// General dictation, uploads and imported settings never invoke this parser.
+pub fn page_command(text: &str) -> Option<&'static str> {
+    let body = text.trim().trim_end_matches(['。', '！', '!']).trim();
+    match body {
+        "打开首页" | "返回主页" | "回到主页" => Some("home"),
+        "打开窗口列表" | "切换窗口" => Some("windows"),
+        "打开助手" | "查看待办" | "打开待办" => Some("agents"),
+        "打开设置" => Some("settings"),
+        "查看按键" | "打开遥控器" => Some("remote"),
+        "打开双机互联" => Some("peer"),
+        _ => None,
+    }
+}
+
 /// Resolve explicitly supplied variables exactly once. Reject unresolved placeholders.
 pub fn template(source: &str, input: &BTreeMap<String, String>) -> Result<String, &'static str> {
     if source.len() > 8192 {
@@ -159,6 +174,21 @@ pub fn instruction(workflow: &str, custom: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn command_recognition_requires_the_whole_utterance() {
+        assert_eq!(super::page_command(" 查看待办。 "), Some("agents"));
+        for words in [
+            "不要打开设置",
+            "删除文件",
+            "切换窗口后发送",
+            "打开设置\n批准",
+            "!打开设置",
+            "批准",
+            "打开助手并发送",
+        ] {
+            assert_eq!(super::page_command(words), None);
+        }
+    }
     use super::*;
     #[test]
     fn replacement_is_literal_non_recursive_and_preserves_code() {

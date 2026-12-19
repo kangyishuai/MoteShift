@@ -233,3 +233,10 @@ kbd{white-space:nowrap}
     .peer-route .line:last-child{justify-content:flex-start;text-align:left}
     .peer-track{max-width:8rem}.peer-track svg{transform:rotate(90deg)}
 }
+
+[hidden]{display:none!important}
+.measure{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.75rem;margin:.6rem 0}
+.measure dt,.time-info summary{color:var(--muted);font-size:.86rem}
+.measure dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums}
+.time-info summary{cursor:pointer}
+.batch-head{border-left:3px solid var(--accent);padding:.2rem .85rem}

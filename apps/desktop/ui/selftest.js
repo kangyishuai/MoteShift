@@ -1,0 +1,45 @@
+// Loaded only by --self-test, in an isolated database and invisible WebView.
+// Use the real IPC, DOM renderer and callback path with synthetic text.
+async function checkLocalView(){
+    const check=(ok,step)=>{if(!ok)throw Error(step);};
+    async function denied(method,params={}){
+        try{await api(method,params);}catch{return;}
+        throw Error('unexpected-'+method);
+    }
+    check(!state.capture&&state.draft===''&&state.preferences.boundary==='local','initial');
+    for(const key of Object.keys(pages)){
+        page=key;render();
+        check($('h1')?.textContent===pages[key],'render-'+key);
+    }
+    page='voice';render();
+    const before=state.edit;
+    await setDraft('打开设置',true);
+    check(page==='voice'&&$('#editor').value==='打开设置','manual');
+    await denied('draft',{text:'stale',edit:before,before:''});
+    const cmd=await api('command_preview',{text:state.draft,edit:state.edit});
+    check(cmd.page==='settings'&&page==='voice','preview');
+    const group=await api('voice_group',{enabled:true,confirmed:true});
+    check(!!group.group,'open-group');
+    check(!(await api('voice_group',{enabled:false})).group,'close-group');
+    const item={provider:'claude',reference:'synthetic-id',state:'question',title:'<b>sample</b>',project:'demo',instance:'local'};
+    const list=await api('task_add',{task:item});
+    check(list.items.length===1&&!list.queue,'bind');
+    board=list;page='agents';render();
+    check(!$('.task-list b b')&&$('.task-list b')?.textContent===item.title,'escape');
+    const key=taskKey(list.items[0]);
+    await denied('task_probe',{...key,confirmed:true});
+    await denied('peer_prepare',{revision:state.revision});
+    await denied('inputs');
+    await api('task_remove',key);
+    const locked=await api('lock');
+    check(locked.locked&&!locked.draft,'lock');
+    await denied('copy',{text:'blocked'});
+    check((await api('unlock')).draft==='打开设置','unlocked');
+    const masked=await api('private',{enabled:true});
+    check(masked.private&&!masked.draft,'private');
+    await denied('history');
+    await denied('task_list');
+    state=await api('private',{enabled:false});
+    clearTasks();page='home';render();
+    return !!$('#rail nav')&&!!$('h1')&&!state.draft;
+}

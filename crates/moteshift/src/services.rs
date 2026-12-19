@@ -7,7 +7,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A cancellation belongs to one attempt. Check before sending each block and
 /// before accepting the reply. Already delivered bytes cannot be recalled.
@@ -60,8 +60,45 @@ pub struct Transfer<'a> {
     pub cancel: &'a Cancel,
 }
 
+/// Measurements for a completed response. Network and server time overlap;
+/// a missing provider measurement is unknown, not zero.
+#[derive(Default, Clone, Copy)]
+pub struct Measurement {
+    /// Milliseconds from the start of the HTTP attempt to the response headers.
+    pub response_ms: u64,
+    /// Time including upload, provider processing and full response transfer.
+    pub total_ms: u64,
+    /// Model duration explicitly reported by this service (Server-Timing).
+    pub model_ms: Option<u64>,
+}
+
+fn model_duration(header: &str, total: u64) -> Option<u64> {
+    let mut times = header.split(',').filter_map(|entry| {
+        let mut parts = entry.split(';');
+        if parts.next()?.trim() != "model" {
+            return None;
+        }
+        let value = parts
+            .find_map(|field| field.trim().strip_prefix("dur="))?
+            .trim()
+            .parse::<f64>()
+            .ok()?;
+        if !value.is_finite() || value < 0.0 || value > total as f64 + 1.0 {
+            return None;
+        }
+        Some(value.round() as u64)
+    });
+    let value = times.next()?;
+    times.next().is_none().then_some(value)
+}
+
 impl Transfer<'_> {
-    fn request(&self, content_type: &str, data: &[u8], limit: u64) -> Result<Vec<u8>> {
+    fn request(
+        &self,
+        content_type: &str,
+        data: &[u8],
+        limit: u64,
+    ) -> Result<(Vec<u8>, Measurement)> {
         self.cancel.check()?;
         let endpoint = self.service.endpoint(self.allowed)?;
         if data.is_empty() || data.len() > 8 * 1024 * 1024 {
@@ -95,10 +132,12 @@ impl Transfer<'_> {
             cancel: self.cancel,
         };
         self.cancel.check()?;
+        let started = Instant::now();
         let mut response = request
             .send(ureq::SendBody::from_reader(&mut reader))
             .map_err(|_| "连接失败或超时。服务可能收到请求，请核对后决定是否重试。")?;
         self.cancel.check()?;
+        let response_ms = started.elapsed().as_millis() as u64;
         match response.status().as_u16() {
             200..=299 => {}
             300..=399 => return Err("服务要求重定向，内容未转发"),
@@ -113,11 +152,33 @@ impl Transfer<'_> {
             .read_to_vec()
             .map_err(|_| "响应过大或不完整")?;
         self.cancel.check()?;
-        Ok(body)
+        let total_ms = started.elapsed().as_millis() as u64;
+        let model_ms = response
+            .headers()
+            .get("server-timing")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| model_duration(v, total_ms));
+        Ok((
+            body,
+            Measurement {
+                response_ms,
+                total_ms,
+                model_ms,
+            },
+        ))
     }
 
     /// A single approved WAV request. Hotwords are transmitted only when the caller supplies them.
     pub fn transcribe(&self, pcm: &[u8], hotwords: &[String]) -> Result<String> {
+        Ok(self.transcribe_timed(pcm, hotwords)?.0)
+    }
+
+    /// Same authorization and operation, additionally observing transfer timings.
+    pub fn transcribe_timed(
+        &self,
+        pcm: &[u8],
+        hotwords: &[String],
+    ) -> Result<(String, Measurement)> {
         if self.service.kind != "asr" {
             return Err("服务类型不是语音识别");
         }
@@ -140,17 +201,22 @@ impl Transfer<'_> {
         data.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"utterance.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes());
         data.extend_from_slice(&wav);
         data.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let bytes = self.request(
+        let (bytes, metrics) = self.request(
             &format!("multipart/form-data; boundary={boundary}"),
             &data,
             512 * 1024,
         )?;
         let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| "识别服务没有返回 JSON")?;
-        extract_text(&parsed["text"])
+        Ok((extract_text(&parsed["text"])?, metrics))
     }
 
     /// One explicitly requested text-only transformation, with no tools enabled.
     pub fn rewrite(&self, source: &str, instruction: &str) -> Result<String> {
+        Ok(self.rewrite_timed(source, instruction)?.0)
+    }
+
+    /// Like rewrite, with separate measured and provider-reported durations.
+    pub fn rewrite_timed(&self, source: &str, instruction: &str) -> Result<(String, Measurement)> {
         if self.service.kind != "llm" || self.service.model.trim().is_empty() {
             return Err("请配置文字服务与模型");
         }
@@ -160,9 +226,12 @@ impl Transfer<'_> {
         let body = json!({"model":self.service.model,"stream":false,
             "messages":[{"role":"system","content":instruction},{"role":"user","content":source}]})
         .to_string();
-        let bytes = self.request("application/json", body.as_bytes(), 1024 * 1024)?;
+        let (bytes, metrics) = self.request("application/json", body.as_bytes(), 1024 * 1024)?;
         let reply: Value = serde_json::from_slice(&bytes).map_err(|_| "文字服务没有返回 JSON")?;
-        extract_text(&reply["choices"][0]["message"]["content"])
+        Ok((
+            extract_text(&reply["choices"][0]["message"]["content"])?,
+            metrics,
+        ))
     }
 }
 
@@ -196,4 +265,25 @@ pub fn wav(pcm: &[u8]) -> Result<Vec<u8>> {
     data.extend_from_slice(&n.to_le_bytes());
     data.extend_from_slice(pcm);
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reported_model_duration_is_optional_bounded_and_unambiguous() {
+        assert_eq!(
+            super::model_duration("app;dur=5, model;dur=21.8", 43),
+            Some(22)
+        );
+        for input in [
+            "",
+            "request;dur=10",
+            "model;dur=NaN",
+            "model;dur=300",
+            "model;dur=-1",
+            "model;dur=2,model;dur=4",
+        ] {
+            assert_eq!(super::model_duration(input, 20), None);
+        }
+    }
 }
