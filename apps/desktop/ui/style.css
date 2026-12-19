@@ -276,11 +276,11 @@ kbd{white-space:nowrap}
 .routine-path span{border-radius:8px;background:var(--wash);padding:.35rem .6rem;font-size:.9rem;color:var(--accent2)}
 @media(max-width:46rem){.stepEditor .line{flex-wrap:wrap}.stepEditor .line>select{flex:1 1 8rem}}
 
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
-@media(max-height:30rem){dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview) .dialog-body{display:block;max-height:none}}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
+@media(max-height:30rem){dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet) .dialog-body{display:block;max-height:none}}
 
 #deckKeys{cursor:pointer}
 #deckKeys:focus{outline:3px solid var(--ring);background:var(--wash)}
@@ -330,3 +330,15 @@ dialog:has(.window-slot){max-width:min(96vw,42rem)}
 .destination-row .actions,.destination-row p{margin-top:.65rem}
 .destination-row.spread{flex-wrap:wrap}
 #returnTarget:empty{display:none}
+
+#questionSheet{overflow-wrap:anywhere}
+#questionSheet section{display:grid;gap:.9rem}
+.question-field{min-width:0;border:none;padding:0;margin:0;display:grid;gap:.45rem}
+.question-field legend{font-weight:650;padding:0 0 .28rem}
+.note-choice{justify-content:flex-start;text-align:start;gap:.75rem;padding:.72rem .85rem;white-space:normal}
+.note-choice i{flex:none;display:grid;place-items:center;width:1.15rem;height:1.15rem;border:1.5px solid currentColor;border-radius:.28rem;font-style:normal}
+.question-field[data-many=false] i{border-radius:50%}
+.note-choice span{min-width:0;overflow-wrap:anywhere}
+.note-choice small{display:block}
+.note-choice[aria-pressed=true]{background:var(--soft);border-color:var(--accent);color:var(--accent2)}
+.note-choice[aria-pressed=true] i::before{content:'✓';font-size:.9rem;font-weight:750}

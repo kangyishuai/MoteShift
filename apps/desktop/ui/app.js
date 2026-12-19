@@ -99,7 +99,7 @@ function dismiss(){if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
     focusCycle++;cancelGestures();
-    dropRewrite();dropReport();stopVersionCheck();patchConfirmation=false;
+    discardQuestions();dropRewrite();dropReport();stopVersionCheck();patchConfirmation=false;
     if(linkConfirmation){const grant=linkConfirmation;linkConfirmation=null;api('cable_dismiss',{grant}).catch(()=>{});}
     routineEdit=null;
     if(routinePreview){routinePreview=null;api('routine_stop').catch(()=>{});}
@@ -461,6 +461,7 @@ const actions={
     ...routineActions(),
     ...peerActions(),
     ...modelActions(),
+    ...formActions(),
     ...taskActions(),
     ...segmentActions(),
     ...destinationActions(),...mediaActions()

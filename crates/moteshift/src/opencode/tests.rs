@@ -597,3 +597,141 @@ fn no_writer_claim_can_undo_only_its_own_first_use_binding() -> Test {
     }
     Ok(())
 }
+
+fn question() -> Value {
+    json!({"id":"frm_a","title":"Test plan","sessionID":ID,"fields":[
+        {"type":"string","key":"private-key","title":"Build","required":true,"custom":true,
+          "options":[{"label":"Debug","value":"private-value"},{"label":"Release","value":"no-send"}]},
+        {"type":"multiselect","key":"os","title":"Platforms","minItems":1,"maxItems":2,
+          "options":[{"label":"Mac","description":"Only on this device","value":"one"},{"label":"Windows","value":"two"}]}
+    ]})
+}
+
+#[test]
+fn forms_are_session_only_and_expose_labels_without_values_or_reply_authority() -> Test {
+    let mut unsupported = question();
+    unsupported["id"] = json!("frm_hidden");
+    unsupported["fields"][1]["hidden"] = json!(true);
+    unsupported["fields"][0]["title"] = json!("must-hide-whole-group");
+    let (url, server) = listen(vec![
+        (200, detail()),
+        (200, json!({"data":[question(),unsupported]})),
+        (200, detail()),
+    ])?;
+    let (_tmp, db, t, service, rev) = setup(url)?;
+    let g = live();
+    let sheet = read_forms(&db, &t, &service, rev, None, &g)?;
+    let seen = server.join().map_err(|_| "server")?;
+    assert_eq!(seen.len(), 3);
+    for (i, suffix) in ["", "/form", ""].iter().enumerate() {
+        let r = &seen[i];
+        assert!(r.starts_with(&format!("GET /api/session/{ID}{suffix} HTTP/1.1\r\n")));
+        assert!(r.ends_with("\r\n\r\n") && !r.to_ascii_lowercase().contains("authorization:"));
+    }
+    assert_eq!(sheet.counts(), (2, 1));
+    let value = json!(sheet);
+    let text = value.to_string();
+    for key in [
+        "secret-heading",
+        "private-key",
+        "private-value",
+        "no-send",
+        "frm_a",
+        "must-hide-whole-group",
+        "directory",
+        "location",
+        ID,
+    ] {
+        assert!(!text.contains(key));
+    }
+    assert_eq!(
+        value["groups"][0]["fields"][0]["choices"][0]["label"],
+        "Debug"
+    );
+    assert_eq!(value["groups"][0]["fields"][1]["multi"], true);
+    assert!(g.valid() && db.task_scope(&t)?.is_none() && !db.journal()?.blocked(t.target()?));
+    Ok(())
+}
+
+#[test]
+fn forms_never_mix_sessions_workspaces_or_retry_after_a_dropped_connection() -> Test {
+    for mode in [
+        "owner",
+        "global",
+        "duplicate",
+        "mixed",
+        "scope",
+        "redirect",
+        "reconnect",
+        "oversize",
+        "cancel",
+        "password",
+    ] {
+        let mut other = question();
+        let mut end = detail();
+        let mut status = 200;
+        let mut reply = json!({"data":[other]});
+        let mut expected = 3;
+        match mode {
+            "owner" | "global" => {
+                reply["data"][0]["sessionID"] =
+                    json!(if mode == "owner" { "ses_B" } else { "global" });
+                expected = 2;
+            }
+            "duplicate" => {
+                reply = json!({"data":[other,other]});
+                expected = 2;
+            }
+            "mixed" => {
+                other["id"] = json!("frm_other");
+                other["sessionID"] = json!("ses_other");
+                reply = json!({"data":[question(),other]});
+                expected = 2;
+            }
+            "scope" => end["data"]["projectID"] = json!("prj_other"),
+            "redirect" => {
+                status = 307;
+                expected = 2;
+            }
+            "reconnect" => expected = 1,
+            "oversize" => {
+                reply["data"][0]["title"] = json!("X".repeat(132000));
+                expected = 2;
+            }
+            "cancel" => expected = 1,
+            _ => {}
+        }
+        let gate = live();
+        let stop = gate.clone();
+        let (url, job) = instrumented(
+            vec![(200, detail()), (status, reply), (200, end)],
+            mode == "reconnect",
+            move |n| {
+                if mode == "cancel" && n == 1 {
+                    stop.cancel();
+                }
+            },
+        )?;
+        let (_dir, db, t, service, rev) = setup(url)?;
+        let answer = read_forms(
+            &db,
+            &t,
+            &service,
+            rev,
+            (mode == "password").then_some("sample-pass"),
+            &gate,
+        );
+        let requests = job.join().map_err(|_| "listener")?;
+        assert_eq!(answer.is_ok(), mode == "password", "{mode}");
+        assert_eq!(requests.len(), expected, "{mode}");
+        for r in requests {
+            assert!(r.starts_with("GET ") && !r.contains("/reply") && !r.contains("sample-pass"));
+            assert_eq!(
+                r.to_lowercase().contains("authorization: basic "),
+                mode == "password"
+            );
+        }
+        assert_eq!(db.journal()?.blocked_count(), 0);
+    }
+    Ok(())
+}
