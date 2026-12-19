@@ -59,6 +59,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/guide.js"),
     "\n",
+    include_str!("../ui/updates.js"),
+    "\n",
     include_str!("../ui/app.js")
 );
 
@@ -87,6 +89,7 @@ enum Message {
     ),
     Native(String, Instant),
     Media(Reply),
+    Checked(crate::media::Checked),
     Inbox(crate::inbox::Completion),
     Peer(Box<crate::peer::Envelope>),
 }
@@ -313,6 +316,7 @@ fn open_view(
                                 | "emergency"
                                 | "voice_cancel"
                                 | "diagnostic_drop"
+                                | "update_drop"
                                 | "destination_cancel"
                                 | "voice_discard"
                                 | "speech_stop"
@@ -1142,6 +1146,11 @@ pub fn launch() -> Result<()> {
                     if session.monitored&&let Some(icon)=menu.as_ref(){let _=icon.set_tooltip(Some("轻遥 · 本机"));}
                 }
                 // Passive refreshes and delayed acknowledgements cannot stop other work.
+                if cmd=="update_drop" {
+                    media.drop_update(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
                 if matches!(cmd,"task_hints"|"draft_painted"|"diagnostic_drop"){
                     let result=if cmd=="task_hints"{inbox.hints(session)}else{
                         media.report_action(session,&request)
@@ -1208,6 +1217,15 @@ pub fn launch() -> Result<()> {
                         return Ok(Value::Null);
                     }
                     media.entered=service_epoch;
+                    if matches!(cmd,"update_choose"|"update_prepare"|"update_confirm"){
+                        if before||inbox.busy()||keys.deadline().is_some()||cancelled||service_epoch!=service_gate.epoch(){
+                            return Err("请先结束当前操作，再尝试核对版本");
+                        }
+                        let notify=proxy.clone();
+                        return media.update_request(session,&request,move|answer|{
+                            let _=notify.send_event(Message::Checked(answer));
+                        });
+                    }
                     if service_epoch!=service_gate.epoch() && matches!(cmd,"diagnostic_export"|"diagnostic_preview"|"voice_start"|"voice_retake"|"voice_retry"|"rewrite"|"service_probe"|"vault_save"|"vault_remove"){return Err("本次请求已取消");}
                     if cmd=="service_probe" && (before||keys.deadline().is_some()||inbox.busy()){return Err("请先关闭双机连接或等待当前操作结束");}
                     if matches!(cmd,"cable_start"|"cable_list"|"cable_plan"|"cable_network"|"cable_link") && cancelled{return Err("转接已取消");}
@@ -1290,6 +1308,11 @@ pub fn launch() -> Result<()> {
                 let message = inbox.receive(reply);
                 if !session.locked && !session.no_retention() {
                     tell(&view, json!({"type":"tasksRefresh","message":message}));
+                }
+            }
+            Event::UserEvent(Message::Checked(reply))=>{
+                if let Some(data)=media.checked(session,reply){
+                    tell(&view,data);
                 }
             }
             Event::UserEvent(Message::Media(reply)) => {

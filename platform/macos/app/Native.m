@@ -209,6 +209,24 @@ static NSDictionary *fileSheet(NSDictionary *request,BOOL save,PermitCheck check
 
 static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     NSString *cmd=r[@"type"];
+    if([cmd isEqual:@"pickUpdate"]){
+        NSOpenPanel *picker=[NSOpenPanel openPanel];
+        picker.canChooseFiles=YES;
+        picker.canChooseDirectories=NO;
+        picker.allowsMultipleSelection=NO;
+        picker.resolvesAliases=NO;
+        picker.allowedContentTypes=@[[UTType typeWithFilenameExtension:@"dmg"],[UTType typeWithFilenameExtension:@"pkg"]];
+        picker.prompt=@"选中核对";
+        if([picker runModal]!=NSModalResponseOK)return @{@"cancelled":@YES};
+        NSURL *item=picker.URL;
+        NSNumber *local=nil,*cloud=nil,*link=nil;
+        if(!item.isFileURL||!item.path||![item getResourceValue:&local forKey:NSURLVolumeIsLocalKey error:nil]||!local.boolValue)
+            return fail(@"只核对本机文件");
+        if(![item getResourceValue:&link forKey:NSURLIsSymbolicLinkKey error:nil]||link.boolValue||
+           ![item getResourceValue:&cloud forKey:NSURLIsUbiquitousItemKey error:nil]||cloud.boolValue)
+            return fail(@"请先将文件下载至本机的普通目录");
+        return @{@"path":item.path};
+    }
     if([cmd isEqual:@"reportTest"])return reportTest(check);
     if([cmd isEqual:@"guardTest"]){
         int first=check();int again=check();

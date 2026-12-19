@@ -3,6 +3,7 @@ pub mod activity;
 pub mod config;
 pub mod storage;
 pub mod text;
+pub mod updates;
 
 pub mod codex;
 pub mod services;

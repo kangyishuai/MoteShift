@@ -102,7 +102,7 @@
 | G02 | 接入 | [预览导入、版本快照和回滚](../../crates/moteshift/src/config.rs) | 不备份凭据、设备和真实任务权限 | T31 T36 |
 | G03 | 有限 | [窗口、写作与待办模板可套到应用](../../apps/desktop/ui/layers.js) | 暂无外部应用专用快捷键目录 | T04 |
 | G04 | 接入 | [白名单摘要、原文预览和一次性导出](../../apps/desktop/src/media/diagnostics.rs) | 实测权限弹窗、磁盘写满及用户选址 | T35 |
-| G05 | 未接入 | [有开发包核验和发布前检查](../engineering/release.md) | 缺少客户端更新检查及已签名安装回滚 | T33 T36 |
+| G05 | 有限 | [手动查询稳定版、本地核对内容](../../crates/moteshift/src/updates.rs) | 发布者签名、安装、迁移和回滚仍需独立核验 | T33 T36 |
 
 ## H　停止、恢复和锁定
 
