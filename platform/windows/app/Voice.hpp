@@ -90,6 +90,8 @@ struct Recording {
         pcm.clear();
     }
 
+    bool feedOnly=false;
+    uint32_t sequence=0;
     Emitter emit;
     std::wstring job;
     std::atomic<bool> cancelled{false},stopping{false},finished{false};
@@ -105,11 +107,40 @@ struct Recording {
         put(event,L"label",label);event.SetNamedValue(L"level",JsonValue::CreateNumberValue(level));
         send(event);
     }
+    void revoke() noexcept{
+        if(cancelled.exchange(true)||!feedOnly)return;
+        // May run on a PnP callback thread without a COM apartment. The
+        // Rust job is hex only. Never touch the PCM vector on this path.
+        try{
+            std::string raw="{\"type\":\"feedAbort\",\"job\":\"";
+            raw.append(job.begin(),job.end());
+            raw+="\"}";
+            emit(reinterpret_cast<const uint8_t*>(raw.data()),raw.size());
+        }catch(...){}
+    }
     void abort(std::wstring_view reason){
-        cancelled=true;erase();
+        revoke();erase();
         if(!finished.exchange(true))state(L"cancelled",reason);
     }
+    void emitBlock(){
+        if(!feedOnly)return;
+        if(pcm.size()!=480 || cancelled||!active()){revoke();erase();return;}
+        using winrt::Windows::Security::Cryptography::CryptographicBuffer;
+        auto bytes=CryptographicBuffer::CreateFromByteArray(array_view<const uint8_t>(pcm));
+        JsonObject event;
+        put(event,L"type",L"audioPart");put(event,L"job",job);
+        event.SetNamedValue(L"sequence",JsonValue::CreateNumberValue(sequence++));
+        put(event,L"data",CryptographicBuffer::EncodeToBase64String(bytes));
+        erase();if(!cancelled&&active())send(event);else revoke();
+    }
     void deliver(){
+        if(feedOnly){
+            if(cancelled||!active()||!sequence){abort(L"转接已取消");return;}
+            JsonObject event;put(event,L"type",L"feedFinish");put(event,L"job",job);
+            event.SetNamedValue(L"sequence",JsonValue::CreateNumberValue(sequence));
+            if(!cancelled&&!finished.exchange(true))send(event);
+            return;
+        }
         if(cancelled || pcm.empty() || !active()) {abort(L"收音已取消或没有有效音频");return;}
         using winrt::Windows::Security::Cryptography::CryptographicBuffer;
         auto bytes=CryptographicBuffer::CreateFromByteArray(array_view<const uint8_t>(pcm));
@@ -220,7 +251,7 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
         return done();
     }
     if(kind==L"voice_cancel"){
-        if(capture && (!request.HasKey(L"job") || capture->job==request.GetNamedString(L"job").c_str())) capture->cancelled=true;
+        if(capture && (!request.HasKey(L"job") || capture->job==request.GetNamedString(L"job").c_str())) capture->revoke();
         if(speaker)speaker->Speak(nullptr,SPF_PURGEBEFORESPEAK,nullptr);
         return done();
     }
@@ -251,6 +282,7 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
     }
     if(request.GetNamedString(L"source")==L"remote"){
         capture=op;
+        op->feedOnly=request.GetNamedBoolean(L"feed",false);
         mote_ble::start(op);
         return done();
     }
