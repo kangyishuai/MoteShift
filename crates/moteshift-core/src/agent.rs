@@ -216,7 +216,7 @@ impl Journal {
     }
 
     /// Apply evidence to exactly one pending operation. Unknowns and failed
-    /// durable writes never lift the fence. Returns whether the journal changed.
+    /// durable writes never lift the fence. Returns true after durable change.
     pub fn observe(
         &mut self,
         op: Operation,
@@ -241,6 +241,11 @@ impl Journal {
             }
         }
         if !persist(&next) {
+            if evidence == Evidence::Queued {
+                // A failed flush must not erase evidence of receipt. A missing
+                // durable receipt remains fenced as Unknown on the next boot.
+                self.pending.insert(op, Evidence::Queued);
+            }
             return false;
         }
         *self = next;

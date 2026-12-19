@@ -22,7 +22,19 @@ static bool confirmedStart(const uint8_t *b, NSUInteger length) {
     return length>=4 && b[0]==4 && b[1]==3 && b[2]==2 && b[3]>0 && b[3]<=128;
 }
 
+static bool canDecode(double elapsed, unsigned samples, NSUInteger bytes, bool authorized) {
+    return authorized && elapsed>=0 && elapsed<6.0 && bytes==120 && samples<=96000-240;
+}
+
+static bool released(const uint8_t *bytes,NSUInteger length) {
+    return length==2 && bytes[0]==0 && bytes[1]==2;
+}
+
 static bool profileTest(void) {
+    const uint8_t stop[]={0,2}, timeout[]={0,8};
+    if (!canDecode(5.99,95760,120,true) || canDecode(2,96000,120,true) ||
+        canDecode(6,0,120,true) || canDecode(0,0,120,false) ||
+        !released(stop,2) || released(timeout,2) || released(stop,1)) return false;
     const uint8_t good[]={4,3,2,1}, zero[]={4,3,0,1}, wrong[]={4,3,1,1}, other[]={4,0,2,0};
     return supportedProfile(0x100,2,3,120) && !supportedProfile(0x100,0,3,120)
         && !supportedProfile(0x100,2,0,120) && !supportedProfile(0x100,2,3,121)
@@ -106,6 +118,8 @@ typedef NS_ENUM(NSInteger, Phase) {
 
 - (void)begin:(BOOL)allowVoice {
     voice=allowVoice;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(windowWillTerminate:)
+        name:NSApplicationWillTerminateNotification object:nil];
     window=[[VoiceWindow alloc] initWithContentRect:NSMakeRect(0,0,572,280)
         styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     window.title=@"MoteShift M0  ·  遥控器蓝牙验证";
@@ -139,13 +153,17 @@ typedef NS_ENUM(NSInteger, Phase) {
     });
 }
 
+- (BOOL)authorized {
+    return central.state==CBManagerStatePoweredOn && CBManager.authorization==CBManagerAuthorizationAllowedAlways;
+}
+
 - (BOOL)matches {
-    return [hid isEqual:peer.identifier] && [hid isEqual:selectedHID()];
+    return [self authorized] && [hid isEqual:peer.identifier] && [hid isEqual:selectedHID()];
 }
 
 - (void)centralManagerDidUpdateState:(CBCentralManager *)manager {
-    if (phase==Done || manager.state==CBManagerStateUnknown) return;
-    if (manager.state!=CBManagerStatePoweredOn) {
+    if (phase==Done || (manager.state==CBManagerStateUnknown && phase==Discovering && !peer)) return;
+    if (![self authorized]) {
         [self stop:@"蓝牙未就绪或没有权限，已停止" code:"bluetooth_unavailable"]; return;
     }
     if (phase!=Discovering || peer) return;
@@ -256,7 +274,7 @@ typedef NS_ENUM(NSInteger, Phase) {
 
 - (void)peripheral:(CBPeripheral *)p didUpdateNotificationStateForCharacteristic:(CBCharacteristic *)c error:(NSError *)err {
     if (p!=peer || phase==Done) return;
-    if (err || !c.isNotifying || phase!=Enabling) {
+    if (err || !c.isNotifying || phase!=Enabling || ![self matches] || !window.isKeyWindow) {
         [self stop:@"蓝牙通知状态异常，已停止" code:"notification_failed"]; return;
     }
     if (c==ctl) {
@@ -320,14 +338,17 @@ typedef NS_ENUM(NSInteger, Phase) {
         streamID=b[3];
         started=NSProcessInfo.processInfo.systemUptime;
         phase=Streaming;
-        status.stringValue=@"正在接收遥控器音频";
+        status.stringValue=@"已收到起流通知，等待首帧";
         detail.stringValue=@"请在说完短句后松开语音键。此窗口只统计数据，不保存录音。";
         puts("physical_stream_started");
         [self deadline:6 for:Streaming];
     } else if (code==0 && phase==Streaming) {
         printf("stream_stop_reason=%d\n",data.length>=2 ? (int)b[1] : -1);
+        if (!released(b,data.length)) { [self stop:@"未确认正常松键" code:"unconfirmed_stop"]; return; }
         streamID=0;
-        [self stop:packets ? @"已结束，未保存声音" : @"已停录，但没有收到音频" code:"remote_stop"];
+        BOOL usable=packets>0 && signal.peak>0;
+        [self stop:usable ? @"已结束，未保存声音" : @"没有收到非静音样本"
+               code:usable ? "remote_stop" : "no_signal"];
     } else if (code==10 && phase==Streaming) {
         if (data.length<7 || b[1]!=2 || !syncSignal(&signal,(int16_t)(b[4]*256+b[5]),b[6])) {
             [self stop:@"同步信息无法识别，已停止" code:"invalid_sync"];return;
@@ -347,17 +368,23 @@ typedef NS_ENUM(NSInteger, Phase) {
     if (!voice || !verified || !NSApp.active || !window.isKeyWindow || ![self matches]) {
         [self stop:@"测试条件已变化，已停止" code:"binding_lost"];return;
     }
+    if (phase==Streaming && NSProcessInfo.processInfo.systemUptime-started>=6.0) {
+        [self stop:@"超过收音时限" code:"timeout"];return;
+    }
     if (c==ctl) { [self control:c.value]; return; }
     if (c!=audio) return;
     if (phase!=Streaming) {unframed++;return;}
     NSData *data=c.value;
-    if (data.length==0 || data.length>512 || signal.samples+2*data.length>7*16000
+    if (!canDecode(NSProcessInfo.processInfo.systemUptime-started,signal.samples,data.length,[self authorized])
         || data.length!=frameBytes) {
         if (data.length!=frameBytes) partial++;
         printf("rejected_packet_length=%lu\n",(unsigned long)data.length);
         [self stop:@"音频包超限，已停止" code:"oversized_packet"];return;
     }
-    if (!packets) firstFrame=NSProcessInfo.processInfo.systemUptime;
+    if (!packets) {
+        firstFrame=NSProcessInfo.processInfo.systemUptime;
+        status.stringValue=@"正在接收遥控器音频";
+    }
     packets++;
     const uint8_t *b=data.bytes;
     for (NSUInteger i=0;i<data.length;i++) {
@@ -371,12 +398,13 @@ typedef NS_ENUM(NSInteger, Phase) {
 - (void)stop:(NSString *)message code:(const char *)code {
     if (phase==Done) return;
     phase=Done;
+    printf("remote_stop=%s\n",streamID ? "unknown" : (started>0 ? "confirmed" : "not_started"));
     if (connected && streamID) {
         const uint8_t close[]={0x0d,(uint8_t)streamID};
         printf("close_requested=%d\n",[self write:close count:sizeof(close)]);
     }
-    if (connected && audio.isNotifying) [peer setNotifyValue:NO forCharacteristic:audio];
-    if (connected && ctl.isNotifying) [peer setNotifyValue:NO forCharacteristic:ctl];
+    if ([self authorized] && connected && audio.isNotifying) [peer setNotifyValue:NO forCharacteristic:audio];
+    if ([self authorized] && connected && ctl.isNotifying) [peer setNotifyValue:NO forCharacteristic:ctl];
     if (central && peer) [central cancelPeripheralConnection:peer];
     const double rms=signal.samples ? sqrt((double)signal.squares/signal.samples) : 0;
     printf("result=%s notifications=%u samples=%u peak=%u rms=%.1f clipped=%u syncs=%u mismatched_lengths=%u outside_stream=%u\n",
@@ -385,7 +413,7 @@ typedef NS_ENUM(NSInteger, Phase) {
         printf("start_to_first_ms=%.1f elapsed_ms=%.1f decoded_ms=%.1f\n",
            (firstFrame-started)*1000,(NSProcessInfo.processInfo.systemUptime-started)*1000,signal.samples/16.0);
     }
-    status.stringValue=message;
+    status.stringValue=streamID ? @"本地已停止，遥控器停录状态未知" : message;
     detail.stringValue=packets ? [NSString stringWithFormat:@"收到 %u 个音频通知，解码约 %.2f 秒。未识别文字，未上传。可关闭窗口。",
         packets,signal.samples/16000.0] : @"没有保留录音或设备标识。可关闭窗口。";
     signal=(Signal){0};
@@ -397,6 +425,10 @@ typedef NS_ENUM(NSInteger, Phase) {
     (void)note;
     if (phase==Enabling || phase==Waiting || phase==Streaming)
         [self stop:@"离开测试窗口，已停止" code:"lost_focus"];
+}
+- (void)windowWillTerminate:(NSNotification *)note {
+    (void)note;
+    [self stop:@"终止应用" code:"terminated"];
 }
 - (void)windowWillClose:(NSNotification *)note {
     (void)note;

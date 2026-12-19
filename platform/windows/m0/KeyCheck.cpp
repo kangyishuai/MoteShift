@@ -57,20 +57,21 @@ std::wstring message = L"只在这个窗口计数，不独占设备。请用鼠�
 
 // Query the HID collection's attributes, not its display name. The opaque
 // path is used only during enumeration, never emitted or stored.
-bool candidate(HANDLE source) {
+enum class Match {Unknown, Other, Remote};
+Match candidate(HANDLE source) {
     UINT chars=0;
     if (GetRawInputDeviceInfoW(source,RIDI_DEVICENAME,nullptr,&chars)!=0 ||
-        chars==0 || chars>32768) return false;
+        chars==0 || chars>32768) return Match::Unknown;
     std::vector<wchar_t> path(static_cast<size_t>(chars)+1);
-    if (GetRawInputDeviceInfoW(source,RIDI_DEVICENAME,path.data(),&chars)==UINT(-1)) return false;
+    if (GetRawInputDeviceInfoW(source,RIDI_DEVICENAME,path.data(),&chars)==UINT(-1)) return Match::Unknown;
     HANDLE device=CreateFileW(path.data(),0,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,0,nullptr);
-    if (device==INVALID_HANDLE_VALUE) return false;
+    if (device==INVALID_HANDLE_VALUE) return Match::Unknown;
     HIDD_ATTRIBUTES attrs{};
     attrs.Size=sizeof(attrs);
-    const bool ok=HidD_GetAttributes(device,&attrs)!=FALSE &&
-                  attrs.VendorID==0x2717 && attrs.ProductID==0x32b8;
+    const bool ok=HidD_GetAttributes(device,&attrs)!=FALSE;
     CloseHandle(device);
-    return ok;
+    if (!ok) return Match::Unknown;
+    return attrs.VendorID==0x2717 && attrs.ProductID==0x32b8 ? Match::Remote : Match::Other;
 }
 
 struct Candidates {
@@ -88,8 +89,10 @@ Candidates inventory() {
     if (got==UINT(-1) || got>devices.size()) return {};
     Candidates result{nullptr,0,true};
     for (UINT i=0;i<got;i++) {
-        if (devices[i].dwType!=RIM_TYPEKEYBOARD || !devices[i].hDevice || !candidate(devices[i].hDevice))
-            continue;
+        if (devices[i].dwType!=RIM_TYPEKEYBOARD) continue;
+        const auto match=devices[i].hDevice ? candidate(devices[i].hDevice) : Match::Unknown;
+        if (match==Match::Unknown) result.enumerated=false;
+        if (match!=Match::Remote) continue;
         result.first=devices[i].hDevice;
         ++result.count;
     }
@@ -150,7 +153,8 @@ void rawKey(HWND w,LPARAM parameter) {
         || payload.header.dwType!=RIM_TYPEKEYBOARD) return;
     const auto& k=payload.data.keyboard;
     probe.accept(payload.header.hDevice,k.VKey,(k.Flags & RI_KEY_BREAK)==0);
-    if (probe.complete() && !probe.settling) {
+    if (probe.settling) {KillTimer(w,Settle);probe.settling=false;}
+    if (probe.complete()) {
         probe.settling=true;
         if (!SetTimer(w,Settle,600,nullptr)) finish(w,L"计时不可用，已停止。");
     }
@@ -218,7 +222,7 @@ LRESULT CALLBACK route(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CHAR: return 0;
     case WM_TIMER:
         if (wp==Timeout) finish(w,L"超时，已停止。");
-        if (wp==Settle && probe.settling) finish(w,L"本轮已停止。请分别核对两列计数。");
+        if (wp==Settle && probe.settling && probe.complete() && GetForegroundWindow()==w) finish(w,L"本轮已停止。请分别核对两列计数。");
         return 0;
     case WM_PAINT: paint(w); return 0;
     case WM_CLOSE: finish(w,L"已关闭。"); DestroyWindow(w); return 0;

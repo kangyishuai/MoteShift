@@ -9,6 +9,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = re.compile("[a-z][a-z0-9_]*")
+# These assertions concern interfaces absent from the offline harness. Keep
+# them in the specification without turning their absence into zero evidence.
+UNMODELED = {"local_enter", "custom_key", "auto_send", "claimed_recall",
+             "kill_process", "reply", "approve", "interrupt"}
 
 
 def stimulus(items: list[dict]) -> str:
@@ -42,11 +46,16 @@ def compare(items: list[dict], response: str) -> list[dict]:
             counts[name] = int(raw)
         if counts.pop("runs", None) != 1000:
             raise ValueError(f"record {index}: incomplete repetitions")
+        missing = []
         for key, value in item["expect"].items():
+            if key in UNMODELED and key not in counts and value == 0:
+                missing.append(key)
+                continue
             if counts.get(key) != value:
                 raise ValueError(f'{item["id"]}.{key}: expected {value}, observed {counts.get(key)}')
         evidence.append({"case": item["id"], "scenario": item["scenario"],
-                         "observed": {key: counts[key] for key in item["expect"]}})
+                         "observed": {key: counts[key] for key in item["expect"] if key in counts},
+                         "unmeasured": missing})
     return evidence
 
 
@@ -62,4 +71,5 @@ def run(env: dict[str, str], verbose: bool = False) -> None:
         for row in measured:
             print(json.dumps(row, sort_keys=True))
     print(f"M0: {len(measured)} synthetic cases x 1000, {sum(len(r['observed']) for r in measured)} "
-          "measurements matched. No hardware or host access.")
+          f"measurements matched; {sum(len(r['unmeasured']) for r in measured)} unmeasured. "
+          "No hardware or host access.")

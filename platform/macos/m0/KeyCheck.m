@@ -69,6 +69,7 @@ static bool permitted(void) {
 - (void)sendEvent:(NSEvent *)event {
     if (event.type==NSEventTypeKeyDown && (event.keyCode==36 || event.keyCode==76)) {
         self.returnCount++;
+        printf("draft_enter_observed=%lu\n",(unsigned long)self.returnCount);
         self.caption.stringValue=[NSString stringWithFormat:@"假草稿收到回车  %lu 次",(unsigned long)self.returnCount];
         return;
     }
@@ -108,7 +109,8 @@ static void removed(void *ctx, IOReturn result, void *sender) {
     DraftWindow *draft;
     NSUInteger selections;
     uint64_t originalService;
-    NSUInteger run;
+    NSUInteger run, change;
+    bool completed;
 }
 
 - (NSTextField *)label:(NSString *)s frame:(NSRect)frame size:(CGFloat)size weight:(CGFloat)weight {
@@ -127,6 +129,8 @@ static void removed(void *ctx, IOReturn result, void *sender) {
     self.title = @"轻遥  ·  M0 只读验键";
     self.releasedWhenClosed = NO;
     self.delegate = self;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(willTerminate:)
+        name:NSApplicationWillTerminateNotification object:nil];
     [self center];
     [self label:@"遥控器方向键与确认键" frame:NSMakeRect(26,326,510,36) size:23 weight:NSFontWeightSemibold];
     hint = [self label:@"点开始后，按顺序各轻按一次并松开。只在本窗口内测试。"
@@ -179,9 +183,10 @@ static void removed(void *ctx, IOReturn result, void *sender) {
 }
 
 - (void)updateCounts {
+    change++;
     unsigned seen = 0;
     for (unsigned i=0; i<Keys; i++) {
-        seen += hid[i].pairs > 0;
+        seen += hid[i].pairs>0 && !hid[i].held;
         rows[i].stringValue = [NSString stringWithFormat:@"   %u / %-3u          %u / %-3u",
             hid[i].down,hid[i].up,app[i].down,app[i].up];
         rows[i].textColor = hid[i].pairs ? NSColor.systemTealColor : NSColor.labelColor;
@@ -191,10 +196,12 @@ static void removed(void *ctx, IOReturn result, void *sender) {
     if (draft) {
         status.stringValue=[NSString stringWithFormat:@"前台已就绪  ·  OK 已确认 %lu 次",(unsigned long)selections];
     }
-    if (draft ? hid[4].pairs>0 : seen == Keys) {
-        NSUInteger current = run;
+    if (draft ? (hid[4].pairs>0 && !hid[4].held && !app[4].held) : seen == Keys) {
+        NSUInteger current=run,lastChange=change;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 600*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-            if (self->armed && self->run == current) [self finish:self->draft ? @"已停止" : @"五键已收到，已停止。可以关闭窗口。"];
+            if (!self->armed || self->run!=current || self->change!=lastChange) return;
+            self->completed=self.isKeyWindow && NSApp.active && permitted();
+            [self finish:self->completed ? @"观察结束，请核对计数。" : @"测试条件变化，本轮中止。"];
         });
     }
 }
@@ -253,6 +260,7 @@ static void removed(void *ctx, IOReturn result, void *sender) {
     IOHIDDeviceRegisterInputValueCallback(device,received,(__bridge void *)self);
     IOHIDDeviceRegisterRemovalCallback(device,removed,(__bridge void *)self);
     IOHIDDeviceScheduleWithRunLoop(device,CFRunLoopGetMain(),kCFRunLoopCommonModes);
+    completed=false;
     run++;
     armed = true;
     button.title = @"停止";
@@ -268,14 +276,17 @@ static void removed(void *ctx, IOReturn result, void *sender) {
 }
 
 - (void)input:(IOHIDValueRef)value {
-    if (!armed || !self.isKeyWindow || !NSApp.isActive) return;
+    if (!armed) return;
+    if (!permitted() || !self.isKeyWindow || !NSApp.isActive) {
+        [self finish:@"权限或前台变化，已停止"]; return;
+    }
     IOHIDElementRef element = IOHIDValueGetElement(value);
     if (IOHIDElementGetDevice(element) != device || IOHIDElementGetUsagePage(element) != 7
         || IOHIDElementGetReportID(element) != 1) return;
     for (unsigned i=0; i<Keys; i++) {
         if (IOHIDElementGetUsage(element) != usages[i]) continue;
         const bool down=IOHIDValueGetIntegerValue(value) != 0;
-        if (draft && i==4 && down && !hid[i].held && !draft.isKeyWindow && draft.isVisible) {
+        if (draft && i==4 && !down && hid[i].held && !draft.isKeyWindow && draft.isVisible) {
             selections++;
         }
         observe(&hid[i], down);
@@ -325,7 +336,7 @@ static void removed(void *ctx, IOReturn result, void *sender) {
             names[i], hid[i].down, hid[i].up,hid[i].repeats,hid[i].orphanUp,
             app[i].down, app[i].up, app[i].repeats,app[i].orphanUp);
     }
-    puts("stopped");
+    puts(completed ? "stopped complete" : "stopped aborted");
     status.stringValue = reason;
     hint.stringValue = @"窗口计数包含原生通路。可观察不代表可独占。";
     button.title = compare ? @"验证恢复" : @"重新验键";
@@ -336,7 +347,7 @@ static void removed(void *ctx, IOReturn result, void *sender) {
     if (draft) {
         printf("foreground selections=%lu draft_enter=%lu key_window=%d\n",
             (unsigned long)selections,(unsigned long)draft.returnCount,self.isKeyWindow && NSApp.active);
-        status.stringValue=[NSString stringWithFormat:@"面板确认 %lu 次 · 假草稿收到回车 %lu 次",
+        if (completed) status.stringValue=[NSString stringWithFormat:@"面板确认 %lu 次 · 假草稿收到回车 %lu 次",
                            (unsigned long)selections,(unsigned long)draft.returnCount];
         hint.stringValue=@"已停止。关闭这个测试窗口即可退出。";
         button.enabled=NO;
@@ -349,9 +360,15 @@ static void removed(void *ctx, IOReturn result, void *sender) {
     [self finish:@"窗口失焦，已停止"];
 }
 
+- (void)willTerminate:(NSNotification *)notification {
+    (void)notification;
+    [self finish:@"程序退出"];
+}
 - (void)windowWillClose:(NSNotification *)notification {
     (void)notification;
     [self finish:@"已关闭"];
+    if (draft) printf("final_draft_enter=%lu observation_complete=%d\n",
+                      (unsigned long)draft.returnCount,completed);
     puts("window_closed");
     [NSApp terminate:nil];
 }

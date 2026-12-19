@@ -2,6 +2,10 @@
 //! Changes to a recipient or privacy scope seal the old batch even on an ABA switch.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// Tickets never cross processes. The adapter must discard its pending map on exit.
+static NEXT_BATCH: AtomicU64 = AtomicU64::new(1);
 
 /// Immutable binding, including changes inside a single window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,6 +89,7 @@ enum State {
 struct Segment {
     ticket: Ticket,
     state: State,
+    previous: Option<String>,
 }
 
 struct Batch {
@@ -120,7 +125,6 @@ pub enum WriteResult {
 /// On saturation the caller must resolve or discard a draft, never silently evict.
 #[derive(Default)]
 pub struct Book {
-    last: u64,
     retired_grant: u64,
     open: Option<BatchId>,
     batches: BTreeMap<BatchId, Batch>,
@@ -155,8 +159,11 @@ impl Book {
             if self.batches.len() >= 16 {
                 return None;
             }
-            self.last = self.last.checked_add(1)?;
-            let id = BatchId(self.last);
+            let id = BatchId(
+                NEXT_BATCH
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                    .ok()?,
+            );
             self.batches.insert(
                 id,
                 Batch {
@@ -185,6 +192,7 @@ impl Book {
         batch.segments.push(Segment {
             ticket,
             state: State::Pending,
+            previous: None,
         });
         Some(ticket)
     }
@@ -254,8 +262,21 @@ impl Book {
         let s = self.current(ticket)?;
         s.ticket.revision = s.ticket.revision.checked_add(1)?;
         s.ticket.attempt = 1;
-        s.state = State::Pending;
+        if let State::Ready(old) = std::mem::replace(&mut s.state, State::Pending) {
+            s.previous = Some(old);
+        }
         Some(s.ticket)
+    }
+
+    /// Undo one take, retiring even an in-flight callback for the new wording.
+    pub fn undo_take(&mut self, ticket: Ticket) -> Option<Ticket> {
+        let segment = self.current(ticket)?;
+        let revision = segment.ticket.revision.checked_add(1)?;
+        let old = segment.previous.take()?;
+        segment.ticket.revision = revision;
+        segment.ticket.attempt = 1;
+        segment.state = State::Ready(old);
+        Some(segment.ticket)
     }
 
     /// Recheck the workflow grant immediately before handing text to another stage.

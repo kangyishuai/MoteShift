@@ -46,6 +46,14 @@ def voice_bundle() -> Path:
     return app
 
 
+def completed(mode: str, text: str) -> bool:
+    """Only an explicit positive terminal result constitutes a usable sample."""
+    records = [line.split()[0] for line in text.splitlines() if line.startswith("result=")]
+    if mode == "services":
+        return records == ["result=inventory_only"]
+    return records == ["result=remote_stop"] and "remote_stop=confirmed" in text.splitlines()
+
+
 def run(mode: str) -> None:
     if mode not in MODES or sys.platform != "darwin":
         raise ValueError("A macOS host and supported mode are required")
@@ -62,6 +70,8 @@ def run(mode: str) -> None:
             if "result=" not in text:
                 raise ValueError("No completed observation. Close any prior probe and check permissions.")
             print(text, end="")
+            if not completed(mode, text):
+                raise ValueError("Test ended without a verified result")
             return
         keys = scratch / "KeyCheck"
         build("KeyCheck", keys)

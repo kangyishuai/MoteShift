@@ -192,3 +192,20 @@ fn one_hundred_jumps_keep_the_full_target_across_identical_titles() {
         assert_eq!(journal.blocked_count(), 0);
     }
 }
+#[test]
+fn failed_flush_never_forgets_a_positive_receipt() {
+    let mut log = Journal::default();
+    let Some(op) = log.reserve(
+        session(1),
+        false,
+        Some(Intent::Start),
+        &[Intent::Start],
+        |_| true,
+    ) else {
+        panic!("reserve")
+    };
+    assert!(!log.observe(op, Evidence::Queued, |_| false));
+    assert!(!log.observe(op, Evidence::NotReceived, |_| true));
+    assert!(log.blocked(op.target));
+    assert!(log.observe(op, Evidence::Terminal, |_| true));
+}

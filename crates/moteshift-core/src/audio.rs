@@ -82,8 +82,7 @@ impl Sender {
     /// Open a fresh segment. Neither duplicate starts nor new starts may
     /// overwrite a recording being drained. The epoch is locally monotonic.
     pub fn start(&mut self, stream: Stream, mode: Mode) -> bool {
-        if self.state != State::Idle
-            || stream.epoch == 0
+        if stream.epoch == 0
             || stream.segment == 0
             || self
                 .high_water
@@ -92,6 +91,9 @@ impl Sender {
             return false;
         }
         self.high_water = Some(stream);
+        if self.state != State::Idle {
+            return false;
+        }
         self.active = Some((stream, mode));
         self.state = State::Recording;
         self.queue = Queue::default();
@@ -122,6 +124,10 @@ impl Sender {
 
     /// Normal finish. A physical release does not stop an opted-in toggle.
     pub fn finish(&mut self, stream: Stream, mode: Mode) -> bool {
+        if mode == Mode::Hold && self.active.is_none_or(|(id, _)| id != stream) {
+            self.cancel(stream);
+            return false;
+        }
         if self.active != Some((stream, mode)) || self.state != State::Recording {
             return false;
         }
@@ -154,6 +160,19 @@ impl Sender {
         let has_data = self.queue.next > 0;
         self.cancel(stream);
         has_data
+    }
+
+    /// Move a drained segment into a distinct, cancelable recognition slot.
+    /// A subsequent physical recording can begin before its predecessor returns.
+    pub fn detach(&mut self, stream: Stream) -> Option<Self> {
+        if self.state != State::AwaitingFinal || self.active.is_none_or(|(s, _)| s != stream) {
+            return None;
+        }
+        let fresh = Self {
+            high_water: self.high_water,
+            ..Self::default()
+        };
+        Some(std::mem::replace(self, fresh))
     }
 
     /// Cancel, panic, revoke and privacy denial all enter this terminal path.
@@ -228,6 +247,20 @@ impl Receiver {
             self.stream = None;
             self.queue = Queue::default();
         }
+    }
+
+    /// Close only after the expected number of ordered frames reached the sink.
+    pub fn finish(&mut self, id: Stream, delivered: u64, now: u64) -> bool {
+        self.tick(now);
+        if self.stream != Some(id)
+            || !self.queue.data.is_empty()
+            || delivered == 0
+            || self.queue.next != delivered
+        {
+            return false;
+        }
+        self.cancel(id);
+        true
     }
 
     /// Check identity and sequence before queuing for delivery.
