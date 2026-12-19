@@ -46,6 +46,21 @@ def verify(staged: bool) -> None:
     print("OK: scope, evidence links, scenarios, contracts, repository hygiene and CI references")
 
 
+def lean() -> None:
+    """Isolated optional debug build. Keep application symbols and all checks."""
+    flags = ["--config", 'profile.dev.package."*".debug=0',
+             "--config", 'profile.test.package."*".debug=0']
+    run("cargo", *flags, "build", "--workspace", "--locked", "--offline",
+        extra={"CARGO_TARGET_DIR": str(ROOT / "target" / "lean")})
+
+
+def fast() -> None:
+    """Local feedback only. Deliberately separate from CI and the push hook."""
+    run("cargo", "fmt", "--all", "--", "--check")
+    run("cargo", "check", "--workspace", "--all-targets", "--all-features", "--locked", "--offline")
+    run("cargo", "test", "--locked", "--offline", "-p", "moteshift-core")
+
+
 def rust() -> None:
     run("cargo", "fmt", "--all", "--", "--check")
     run("cargo", "clippy", "--workspace", "--all-targets", "--all-features", "--locked", "--", "-D", "warnings")
@@ -61,7 +76,7 @@ def rust() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=["doctor", "verify", "staged", "test", "rust", "check", "m0",
+    parser.add_argument("task", choices=["doctor", "verify", "staged", "test", "fast", "lean", "rust", "check", "m0",
                                         "history-check", "pre-push", "source-check", "release-check"])
     parser.add_argument("--manifest", type=Path, help="local evidence manifest for release-check")
     args = parser.parse_args()
@@ -85,6 +100,11 @@ def main() -> int:
             run("cargo", "clippy", "--version")
         if task in {"verify", "staged", "check", "m0", "source-check", "release-check"}:
             verify(task == "staged")
+        if task == "lean":
+            lean()
+        if task == "fast":
+            fast()
+            print("Local feedback only. Run check before committing.")
         if task in {"test", "check"}:
             run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-v")
         if task in {"rust", "check"}:

@@ -12,6 +12,7 @@
 | [架构](engineering/architecture.md) · [决定记录](decisions/README.md) | 共享逻辑、平台责任、如何更换实现 |
 | [编码规范](engineering/coding.md) · [工程安全](engineering/security.md) | 代码质量、权限、依赖与数据生命周期 |
 | [M0 首轮证据](verification/m0.md) · [复测方法](verification/m0-runbook.md) | 本机实测、合成案例、失败项、权限和回退方式 |
+| [构建速度](verification/build-performance.md) | 同一硬件和工作负载下的对照、取舍、复跑和回退 |
 | [核心状态穷举](verification/model-checks.md) | 四条安全规则的可执行条件、范围和反例 |
 | [测试计划](verification/README.md) · [37 个场景](verification/scenarios.md) | 单元测试、接口测试、两端实机验证和证据 |
 | [发布与恢复](engineering/release.md) | 何时允许正式打包，如何验证、签名和退回 |
