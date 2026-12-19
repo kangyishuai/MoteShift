@@ -74,6 +74,8 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(items["panel-isolated"]["expect"]["background_enter"], 0)
         self.assertEqual(items["direct-only"]["expect"]["target_enter"], 1)
         self.assertEqual(items["voice-finish"]["expect"]["tail_words"], 1)
+        for name, accepted in [("tap-before-sample", 0), ("tap-finish-cut", 0), ("tap-finish-tail", 1)]:
+            self.assertEqual(items[name]["expect"]["accepted"], accepted)
         for reason in ("cancel", "panic", "private", "revoke"):
             result = items["voice-" + reason]["expect"]
             self.assertEqual((result["new_upload"], result["late_delivery"]), (0, 0))
@@ -130,6 +132,9 @@ class ScopeTests(unittest.TestCase):
             ("panel-isolated", "setup", "native"),
             ("panel-isolated", "events", ["release", "physical_ok", "open_panel"]),
             ("cancel-during-drain", "events", ["cancel", "release", "late_final"]),
+            ("tap-before-sample", "events", ["begin", "first_frame", "finish", "payload"]),
+            ("tap-finish-cut", "scenario", "T08"),
+            ("tap-finish-tail", "setup", "toggle"),
             ("cancel-stale-turn", "events", ["stop_a_requested", "stop_a_arrives"]),
             ("interrupt-lost", "setup", "shared_session"),
             ("cancel-admission-only", "setup", "turn_checked"),

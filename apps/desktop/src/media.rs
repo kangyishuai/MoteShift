@@ -1,4 +1,5 @@
 //! Local speech workspace. Audio never crosses into the WebView.
+mod computer;
 mod destination;
 mod diagnostics;
 mod gate;
@@ -86,6 +87,7 @@ struct Segment {
     group: Option<String>,
     undo: bool,
     retaking: bool,
+    replaced_text: bool,
     timing: Timing,
     edit: u64,
     ticket: Ticket,
@@ -105,9 +107,12 @@ struct Segment {
 
 #[derive(Default)]
 pub struct Media {
+    observation: std::cell::Cell<u64>,
     reports: diagnostics::Reports,
     narration: narration::Narration,
     input: Option<ime::Input>,
+    computer: Option<computer::Panel>,
+    mics: Option<computer::Menu>,
     versions: updates::Versions,
     destination: destination::Destination,
     book: Book,
@@ -164,6 +169,8 @@ fn selected(session: &Session, kind: &str) -> Result<Service> {
 
 impl Media {
     pub fn state(&self) -> Value {
+        self.observation
+            .set(self.observation.get().saturating_add(1));
         let rows:Vec<Value>=self.slots.iter().enumerate().map(|(i,s)|{
             let output=self.book.preview(s.ticket);
             let risk=output.map(|out|text::risks(&s.original,out)).unwrap_or_default();
@@ -176,7 +183,7 @@ impl Media {
             .battery
             .filter(|(_, time)| time.elapsed() < Duration::from_secs(120))
             .map(|(v, t)| (v, t.elapsed().as_secs()));
-        json!({"type":"voice","speech":self.narration.state(),"destination":self.destination.summary(),"probe":self.probe.as_ref().map(providers::Probe::status),"group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
+        json!({"type":"voice","observation":self.observation.get().to_string(),"computer":self.computer.as_ref().map(computer::Panel::info),"speech":self.narration.state(),"destination":self.destination.summary(),"probe":self.probe.as_ref().map(providers::Probe::status),"group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
             "label":self.label,"level":self.level,"rows":rows,"battery":battery.map(|t|t.0),"batteryAge":battery.map(|t|t.1)})
     }
     pub fn deadline(&self) -> Option<Instant> {
@@ -202,6 +209,8 @@ impl Media {
             .chain(self.reports.deadline())
             .chain(self.versions.deadline())
             .chain(self.narration.deadline())
+            .chain(self.computer.as_ref().map(computer::Panel::deadline))
+            .chain(self.mics.as_ref().map(|v| v.until))
             .chain(self.battery.map(|(_, t)| t + Duration::from_secs(120)))
             .min()
     }
@@ -214,6 +223,21 @@ impl Media {
             self.input = None;
         }
         self.expire_destination(session);
+        if self
+            .mics
+            .as_ref()
+            .is_some_and(|m| !m.valid(session, self.destination_number()))
+        {
+            self.mics = None;
+            let _ = session.call(json!({"type":"inputs_clear"}));
+        }
+        if self
+            .computer
+            .as_ref()
+            .is_some_and(|p| !p.valid(session, self.destination_number()))
+        {
+            self.end_panel(session, "授权已过期或上下文发生变化，电脑麦录音已取消");
+        }
         self.reports.expire(session, &self.gate);
         self.versions.expire(session);
         self.narration.expire(session, self.destination_number());
@@ -304,6 +328,10 @@ impl Media {
     }
     pub fn stop(&mut self, session: &Session, clear: bool) {
         self.input = None;
+        self.end_panel(session, "已停止");
+        if self.mics.take().is_some() {
+            let _ = session.call(json!({"type":"inputs_clear"}));
+        }
         self.reports = diagnostics::Reports::default();
         self.versions.stop();
         let _ = self.narration.stop(session, true);
@@ -382,6 +410,7 @@ impl Media {
             group: self.group.clone(),
             undo: false,
             retaking: false,
+            replaced_text: false,
             timing: Timing::default(),
             edit: session.edit,
             ticket,
@@ -539,6 +568,9 @@ impl Media {
         if self.capture.as_deref() != Some(job) || session.locked || session.no_retention() {
             return Ok(false);
         }
+        if self.computer_event(session, event, received)? {
+            return Ok(true);
+        }
         if event["type"] == "capture"
             && let Some(slot) = self.slots.iter_mut().find(|s| s.job == job)
             && let Some(hold) = slot.wait.as_mut()
@@ -668,6 +700,14 @@ impl Media {
         callback: impl FnOnce(Reply) + Send + 'static,
     ) -> Result<Option<Value>> {
         let cmd = r["type"].as_str().unwrap_or("");
+        if matches!(cmd, "voice_undo" | "voice_cancel" | "voice_discard")
+            && self.capture.is_some()
+            && self.capture.as_deref() == r["job"].as_str()
+            && self.computer.is_some()
+        {
+            self.end_panel(session, "已取消本段，未继续识别");
+            return Ok(Some(self.state()));
+        }
         self.expire(session);
         if cmd.starts_with("ime_") {
             return self.manual_input(session, r).map(Some);
@@ -775,6 +815,7 @@ impl Media {
                 | "voice_leave"
                 | "voice_start"
                 | "voice_finish"
+                | "voice_begin"
                 | "voice_cancel"
                 | "voice_discard"
                 | "voice_retry"
@@ -844,7 +885,14 @@ impl Media {
             self.check_pin(session)?;
         }
         if cmd == "inputs" {
-            return session.call(json!({"type":"inputs"})).map(Some);
+            if self.capturing()
+                || session.preferences.microphone != "computer"
+                || r["revision"] != session.revision
+            {
+                return Err("请在本机选择电脑麦克风并结束上次录音");
+            }
+            let list = session.call(json!({"type":"inputs"}))?;
+            return self.prepare_inputs(session, &list).map(Some);
         }
         match cmd {
             "service_probe" => self.start_probe(session, r, callback)?,
@@ -887,6 +935,7 @@ impl Media {
                     return Err("当前仍在收音");
                 }
                 let (service, hints) = self.audio_target(session, r)?;
+                let endpoint = self.endpoint(session, r)?;
                 let p = &session.preferences;
                 let id = if cmd == "voice_retake" {
                     self.retake(session, job, hints)?
@@ -897,24 +946,22 @@ impl Media {
                     self.battery = None;
                 }
                 self.capture = Some(id.clone());
+                if let Some(endpoint) = endpoint {
+                    self.arm_panel(session, &id, endpoint)?;
+                    return Ok(Some(self.state()));
+                }
                 self.phase = "connecting".into();
                 self.label = "准备收音".into();
                 if let Err(e) =
-                    session.call(json!({"type":"voice_start","source":p.microphone,"job":id,"input":r["input"].as_str().unwrap_or("")}))
+                    session.call(json!({"type":"voice_start","source":"remote","job":id}))
                 {
                     self.capture = None;
                     self.cancel_take(&id);
                     return Err(e);
                 }
             }
-            "voice_finish" => {
-                if self.capture.as_deref() != Some(job)
-                    || session.preferences.microphone != "computer"
-                {
-                    return Err("原录音已结束");
-                }
-                session.call(json!({"type":"voice_finish","job":job}))?;
-            }
+            "voice_begin" | "voice_finish" => self.press_panel(session, r)?,
+
             "voice_cancel" | "voice_discard" => {
                 if self.capture.as_deref() == Some(job) {
                     self.capture = None;
@@ -1459,6 +1506,57 @@ mod sequence_tests {
             Ok(())
         })
     }
+    #[test]
+    fn cancelling_the_third_take_preserves_the_failed_second_before_older_text() -> Result<()> {
+        exercise(|m, s| {
+            let a = m.append(s, selected(s, "asr")?, vec![], String::new())?;
+            receive(m, s, &a, "first-text");
+            let b = m.retake(s, &a, vec!["term".into()])?;
+            let sample = Arc::new(vec![1, 0, 2, 0]);
+            m.slots[0].sample = Some(sample.clone());
+            m.complete(
+                s,
+                Reply {
+                    job: b.clone(),
+                    attempt: 1,
+                    answer: Err("first retry"),
+                },
+            );
+            let began = m.slots[0].started;
+            let c = m.retake(s, &b, vec![])?;
+            m.capture = Some(c.clone());
+            m.native_event(
+                s,
+                &json!({"type":"capture","phase":"cancelled","job":c}),
+                |_| panic!("no transfer"),
+            )?;
+            let restored = &m.slots[0];
+            assert_eq!(restored.sample, Some(sample));
+            assert_eq!(restored.started, began);
+            assert_eq!(restored.failure, Some("first retry"));
+            assert_eq!(restored.hints, ["term"]);
+            assert!(
+                restored.undo
+                    && m.book.preview(restored.ticket).is_none()
+                    && !restored.token.stopped()
+            );
+            assert!(!m.native_event(
+                s,
+                &json!({"type":"pcm","data":"AQE=","job":c}),
+                |_| panic!("stale")
+            )?);
+            let id = m.slots[0].job.clone();
+            m.handle(
+                s,
+                &json!({"type":"voice_undo","job":id,"before":null}),
+                |_| panic!("no transfer"),
+            )?;
+            assert_eq!(m.book.preview(m.slots[0].ticket), Some("first-text"));
+            assert!(m.slots[0].sample.is_none());
+            Ok(())
+        })
+    }
+
     #[test]
     fn late_cancel_after_completed_retake_is_never_a_delete() -> Result<()> {
         exercise(|m, s| {

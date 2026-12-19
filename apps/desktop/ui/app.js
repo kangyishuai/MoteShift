@@ -15,11 +15,23 @@ let state=null,device={},page='home',chosen='ok',tab='general',winList=[],instal
 let contextVersion=0,userEdit=0,locking=false;
 let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
-const native=(type,data={})=>new Promise((resolve,reject)=>{
+const urgentAudio=new Map();
+function native(type,data={}){
+    const key=type==='voice_unlist'?data.list:type==='voice_cancel'?data.job:null;
+    if(!key)return postNative(type,data,false);
+    const id=type+'-'+key;
+    if(urgentAudio.has(id))return urgentAudio.get(id);
+    const reply=postNative(type,data,true);
+    urgentAudio.set(id,reply);
+    const release=()=>urgentAudio.delete(id);
+    reply.then(release,release);
+    return reply;
+}
+const postNative=(type,data,retire)=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
-    if(!['practice_stop','routine_stop','player_stop'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
-    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},120000);
+    const urgent=['lock','private','emergency','voice_unlist','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
+    if(!retire&&!['practice_stop','routine_stop','player_stop','speech_stop','emergency','lock'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
+    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:120000);
     calls.set(id,{resolve,reject,timeout});
     window.ipc.postMessage(JSON.stringify({...data,type,seq:id}));
 });
@@ -89,6 +101,7 @@ const empty=(name,title,description,actions='')=>'<div class="empty">'+tile(name
 const title=(name,sub,controls='')=>'<header><div><h1>'+h(name)+'</h1><p class="lead">'+h(sub)+'</p></div><div class="actions">'+controls+'</div></header>';
 function confirmDialog(name,body,accept,run,destructive=false,owner=null){
     if(inputSession&&inputSession!==owner)endInput();
+    if((computerPanel||micSheet)&&owner!=='mic')closeComputer();
     if((outputJob||speechPreview)&&owner!=='speech')dropSpeech();
     cancelGestures();if(!dom.dialog.open)lastFocus=document.activeElement;
     dialogCommit=run;
@@ -97,11 +110,12 @@ function confirmDialog(name,body,accept,run,destructive=false,owner=null){
     if(!dom.dialog.open)dom.dialog.showModal();
     newDialogFocus();
 }
-function dismiss(){if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
-dom.dialog.addEventListener('cancel',()=>{if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
+function dismiss(){if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
+dom.dialog.addEventListener('cancel',()=>{if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
     focusCycle++;cancelGestures();
+    if(computerPanel||micSheet)closeComputer();
     dropSpeech();endInput();discardQuestions();dropRewrite();dropReport();stopVersionCheck();patchConfirmation=false;
     if(linkConfirmation){const grant=linkConfirmation;linkConfirmation=null;api('cable_dismiss',{grant}).catch(()=>{});}
     routineEdit=null;
@@ -199,7 +213,7 @@ async function save(prefs,clearSession=false){
     }else{
         state.preferences=updated.preferences;state.asrStatus=updated.asrStatus;state.revision=updated.revision;state.undo=updated.undo;state.edit=updated.edit;
     }
-    if(!state.private&&['voice','settings'].includes(page))voiceStatus=await api('voice_state');
+    if(!state.private&&['voice','settings'].includes(page))voiceEvent(await api('voice_state'));
     render();notify('设置已保存');
 }
 const update=data=>save({...state.preferences,...data});
@@ -461,7 +475,7 @@ const actions={
     privacySettings:()=>{tab='privacy';go('settings');},
     forget:()=>confirmDialog('清空本机历史','<p>删除后无法从历史列表找回。</p>','清空历史',async()=>{await api('clear_history');notify('历史已清空');},true),
     correct:correctRange,
-    startInput,
+    startInput,tapMic,
     ...versionActions(),
     ...cableActions(),
     ...pointerActions(),
@@ -574,7 +588,7 @@ for(const op of ['copy','cut','dragstart'])document.addEventListener(op,e=>{
 document.addEventListener('contextmenu',e=>{if(state?.private||state?.locked)e.preventDefault();});
 document.addEventListener('keydown',e=>{
     if(!state)return;
-    if(lockEdge(e,true)||composingEdge(e))return;
+    if(lockEdge(e,true)||computerKey(e,true)||composingEdge(e))return;
     if(e.key==='Enter'&&!e.isComposing&&e.target.matches('button[data-action],input[type="checkbox"],summary')&&(e.shiftKey||e.ctrlKey||e.metaKey||e.altKey)){
         e.preventDefault();cancelGestures();return;
     }
@@ -611,7 +625,7 @@ document.addEventListener('keydown',e=>{
 
 });
 document.addEventListener('keyup',e=>{
-    if(lockEdge(e,false)||composingEdge(e))return;
+    if(lockEdge(e,false)||computerKey(e,false)||composingEdge(e))return;
     if(e.key==='Enter'&&(e.metaKey||e.altKey||e.ctrlKey||e.shiftKey)){cancelGestures();return;}
     if(state&&observePractice(e,false))return;
     if(state&&(pointerKey(e,false)||playerKey(e,false)))return;
@@ -626,6 +640,7 @@ document.addEventListener('keyup',e=>{
 });
 window.addEventListener('blur',()=>{
     revokePageReception();dropSpeech();
+    if(computerPanel||micSheet)closeComputer();
     if(inputSession)stopInput('临时输入已清空。请在输入法中单独停录');
     holdStamp=null;clearTimeout(unlockTimer);endPicker();focusCycle++;contextVersion++;
     if(dom.dialog.open&&!$('#routineSteps')&&!$('#svcName')&&!$('#taskRef')&&!$('#promptTitle')&&!$('#takeBody'))dismiss();

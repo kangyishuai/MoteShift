@@ -8,9 +8,8 @@ function audioRoute(){
 }
 function mediaButtons(){
     const live=voiceStatus.phase!=='idle',mic=state.preferences.microphone;
-    const stop=live&&mic==='computer'&&voiceStatus.phase==='listening'?btn('finishAudio','完成','check','primary'):'';
     const wait=!live&&mic==='remote'&&state.capture&&!voiceStatus.destination?.bound?btn('standby','等下一句','','quiet',state.private?'disabled':''):'';
-    return stop+wait+btn(live?'cancelAudio':'record',live?'取消':state.capture?'准备听写':'音源未就绪',live?'stop':'voice',live?'danger':'primary',state.private||!state.capture?'disabled':'');
+    return wait+btn(live?'cancelAudio':'record',live?'取消':state.capture?'准备听写':'音源未就绪',live?'stop':'voice',live?'danger':'primary',state.private||!state.capture?'disabled':'');
 }
 function mediaRows(){
     if(!voiceStatus.rows?.length||state.private||state.locked)return '';
@@ -26,9 +25,16 @@ function mediaRows(){
                 btn(s.retaking?'cancelRetake':'discardAudio',s.retaking?'取消重说':s.text||s.error?'移除':'取消此段','close','quiet chip',data)+'</div></article>';
         }).join('')+'</section>';
 }
+let lastVoiceObservation=0n;
 function voiceEvent(event){
-    if(!state||state.private||state.locked)return;
+    if(!state||state.private||state.locked||!event)return false;
+    if(event.observation!=null){
+        const n=BigInt(event.observation);
+        if(n<=lastVoiceObservation)return false;
+        lastVoiceObservation=n;
+    }
     const previous=voiceStatus;voiceStatus=event;
+    reflectMic(event);
     if(previous.phase!==event.phase||previous.group!==event.group||previous.destination?.tag!==event.destination?.tag||
         JSON.stringify(previous.speech)!==JSON.stringify(event.speech))speechUpdate();
     checkDestination(previous.destination,event.destination,previous.phase!==event.phase);
@@ -43,6 +49,7 @@ function voiceEvent(event){
         $('#segments').hidden=!event.rows?.length;
     }
     if($('#battery'))$('#battery').textContent=batteryText();
+    return true;
 }
 function sourceSummary(kind){
     const p=state.preferences;
@@ -63,18 +70,29 @@ async function transferPrompt(kind,job){
     const scope=Math.min(order.indexOf(p.boundary),order.indexOf(current.boundary));
     const available=p.services.filter(s=>s.kind==='asr'&&order.indexOf(s.boundary)<=scope&&(retry||s.id===current.id));
     if(!available.includes(current))throw Error('所选服务超出当前处理范围');
+    const computer=!retry&&p.microphone==='computer';
     const source=p.microphone==='remote'?'遥控器':'电脑麦克风';
-    const action=retry?(slot?.deferred?'确认识别':'重新识别'):retake?'仅重说这段':'开始听写';
+    const action=computer?(retake?'准备重说':'准备按键录音'):retry?(slot?.deferred?'确认识别':'重新识别'):retake?'仅重说这段':'开始听写';
     const hint=retry&&slot?.deferred?'第 '+slot.order+' 段声音仍在这台电脑的内存中。确认后才发送给下方选定的服务。':retry?'只重试第 '+slot.order+' 段。可切到同范围或更小范围的服务。上一次可能已计费，请先核对。':
         source==='遥控器'?'请等准备完成，再按住遥控器语音键，说完松开。只在轻遥前台收音。':
-        '确认后开始使用电脑麦克风。说完点击完成，离开窗口将自动取消。';
-    let sources='';
-    if(!retry&&p.microphone==='computer'){
-        const list=await api('inputs');const items=list.items||[];
-        if(!items.length)throw Error('没有可核对的电脑麦克风');
-        sources=field('输入设备',select('inputDevice',Object.fromEntries(items.map(x=>[x.id,x.name])),items[0].id));
+        '先选择这次使用的电脑麦克风。确认后等待按键，不会立即录音。轻按 OK 开始，再轻按一次完成并送去识别。';
+    let sources='',menu=null;
+    const generation=++micSequence,frame=focusCycle;
+    const stale=()=>voiceStatus.destination?.tag!==assigned.tag||state.revision!==rev||contextVersion!==context||activeView!==view||state.private||state.locked||page!=='voice'||!document.hasFocus()||document.hidden;
+    if(computer){
+        if(micSheet||computerPanel||voiceStatus.phase!=='idle'||dom.dialog.open)throw Error('请先结束当前操作');
+        const start=performance.now();
+        menu=await api('inputs',{revision:rev});
+        if(!menu.list||!menu.items?.length)throw Error('没有可核对的电脑麦克风');
+        if(stale()||generation!==micSequence||frame!==focusCycle||dom.dialog.open){
+            await api('voice_unlist',{list:menu.list});return;
+        }
+        micSheet=menu.list;
+        sources=field('输入设备',select('inputDevice',{'':'请选择这次的麦克风',...Object.fromEntries(menu.items.map(x=>['m'+x.id,x.name]))},''));
+        micTimer=setTimeout(()=>{
+            if(micSheet===menu.list){closeComputer();dismiss();notify('麦克风选择已过期，请重新核对');}
+        },Math.max(0,90000-(performance.now()-start)));
     }
-    const stale=()=>voiceStatus.destination?.tag!==assigned.tag||state.revision!==rev||contextVersion!==context||activeView!==view||state.private||state.locked||page!=='voice';
     if(stale())return;
     const words=(p.dictionaries[p.dictionary]||[]).slice(0,100).map(t=>t.source);
     const destination=s=>{
@@ -90,9 +108,27 @@ async function transferPrompt(kind,job){
         '<div id="destination" class="stack">'+destination(current)+'</div>'+sources+
         '<p class="small">本次仅授权所选服务。收费由服务方决定。已交付的内容无法承诺召回。</p>',action,async()=>{
             if(stale()||($('#retryService')&&$('#retryService').value!==chosenService.id))throw Error('设置已变化，请重新确认');
-            const event=await api(kind,{revision:rev,confirmed:true,job,destination:assigned.tag,attempt:slot?.attempt,service:chosenService.id,input:$('#inputDevice')?.value,terms:!!$('#sendTerms')?.checked}).catch(async error=>{if(!state.private&&!state.locked)voiceEvent(await api('voice_state'));throw error;});
-            if(!stale())voiceEvent(event);
-        });
+            const mic=menu?.items.find(x=>'m'+x.id===$('#inputDevice')?.value);
+            if(computer&&(!mic||micSheet!==menu.list))throw Error('请选择本次使用的麦克风');
+            const terms=!!$('#sendTerms')?.checked;
+            const endpoint=computer?{input:mic.id,inputName:mic.name,list:menu.list,tap:true}:{};
+            const event=await api(kind,{revision:rev,confirmed:true,job,destination:assigned.tag,attempt:slot?.attempt,service:chosenService.id,...endpoint,terms}).catch(async error=>{
+                if(computer&&micSheet===menu.list){closeComputer();dismiss();}
+                if(!state.private&&!state.locked)voiceEvent(await api('voice_state'));throw error;
+            });
+            if(computer&&(stale()||!dom.dialog.open||micSheet!==menu.list||generation!==micSequence)){
+                if(event.job)await api('voice_cancel',{job:event.job}).catch(()=>{});return;
+            }
+            if(!stale()){
+                const accepted=voiceEvent(event);
+                if(computer){
+                    if(!accepted||event.computer?.step!=='armed'||event.computer.job!==event.job){
+                        closeComputer();dismiss();throw Error('准备结果已过期，请重新选择设备');
+                    }
+                    showComputer(event,chosenService,terms);
+                }
+            }
+        },false,computer?'mic':null);
     $('#retryService')?.addEventListener('change',e=>{
         const next=available.find(s=>s.id===e.target.value);
         if(next){chosenService=next;$('#destination').innerHTML=destination(next);}
@@ -126,7 +162,6 @@ function mediaActions(){return {
             '<p class="small">需要保持前台。失焦、休眠、断连、关闭或按 Esc 都会停止等待。不会主动唤醒遥控器，长时间保持蓝牙连接可能额外耗电。</p>',
             '前往轻面板',()=>api('standby_open',{confirmed:true,revision,seconds:Number($('#standbyDuration').value)}));
     },
-    finishAudio:async()=>voiceEvent(await api('voice_finish',{job:voiceStatus.job})),
     cancelAudio:async()=>voiceEvent(await api('voice_cancel',{job:voiceStatus.job})),
     retryAudio:b=>transferPrompt('voice_retry',b.dataset.key),
     cancelRetake:async b=>{

@@ -111,10 +111,14 @@ impl Gate {
                 self.invalidate(false, |p| p.job.starts_with("tts-") && r["job"] == p.job)
             }
             Some(
-                "speech_stop" | "voice_start" | "voice_retake" | "speak" | "peer_stop"
-                | "ime_begin" | "cable_start" | "standby_open" | "draft" | "undo_draft"
-                | "voice_adopt" | "voice_group_adopt" | "correct_apply" | "peer_adopt",
+                "speech_stop" | "voice_start" | "voice_begin" | "voice_retake" | "speak"
+                | "peer_stop" | "ime_begin" | "cable_start" | "standby_open" | "draft"
+                | "undo_draft" | "voice_adopt" | "voice_group_adopt" | "correct_apply"
+                | "peer_adopt",
             ) => self.revoke_speech(),
+            Some("voice_unlist") => {
+                self.invalidate(false, |p| p.service == "@microphone" && r["list"] == p.job)
+            }
             Some("ime_drop") => {
                 self.invalidate(false, |p| p.service == "@ime" && r["token"] == p.job)
             }
@@ -130,7 +134,10 @@ impl Gate {
             Some("voice_leave" | "destination_clear") => {
                 self.revoke_speech();
                 self.invalidate(false, |p| {
-                    matches!(p.service.as_str(), "@return-window" | "@ime")
+                    matches!(
+                        p.service.as_str(),
+                        "@return-window" | "@ime" | "@microphone"
+                    )
                 });
             }
             Some("voice_cancel" | "voice_discard" | "service_stop") => {

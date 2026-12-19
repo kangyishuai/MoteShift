@@ -106,7 +106,55 @@ fn standby(events: &[&str]) -> Result<Counts> {
     }
     Ok(counts)
 }
+fn computer(events: &[&str]) -> Result<Counts> {
+    use moteshift_core::tap::{Effect, Event, Take};
+    use std::time::{Duration, Instant};
+    let mut now = Instant::now();
+    let mut take = Take::arm(now);
+    let mut counts = Counts::from([
+        ("starts", 0),
+        ("drains", 0),
+        ("accepted", 0),
+        ("discarded", 0),
+    ]);
+    for name in events {
+        let event = match *name {
+            "begin" => Event::Begin,
+            "first_frame" => Event::Sample,
+            "finish" => Event::Finish,
+            "cancel" => Event::Cancel,
+            "payload" => Event::Audio,
+            "samples_until_89950ms" => {
+                for _ in 0..89 {
+                    now += Duration::from_secs(1);
+                    if take.apply(Event::Sample, now) != Effect::None {
+                        return Err("sample changed active take");
+                    }
+                }
+                now += Duration::from_millis(950);
+                continue;
+            }
+            "elapsed_100ms" => {
+                now += Duration::from_millis(100);
+                continue;
+            }
+            _ => return Err("unknown computer input event"),
+        };
+        match take.apply(event, now) {
+            Effect::Open => increment(&mut counts, "starts"),
+            Effect::Drain => increment(&mut counts, "drains"),
+            Effect::Accept => increment(&mut counts, "accepted"),
+            Effect::Discard => increment(&mut counts, "discarded"),
+            Effect::None => {}
+        }
+    }
+    Ok(counts)
+}
+
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
+    if setup == "computer_tap" {
+        return computer(events);
+    }
     if setup == "voice_wait" {
         return standby(events);
     }

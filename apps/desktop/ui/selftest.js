@@ -123,6 +123,24 @@ async function checkLocalView(){
     await Promise.resolve();
     check(imeClicks===0&&!pressed,'no-ime-click');
     dismiss();
+    const fakeSteps=voiceStatus;
+    const latest=lastVoiceObservation;
+    voiceEvent({phase:'idle',observation:String(latest+2n),label:'newest'});
+    voiceEvent({phase:'idle',observation:String(latest+1n),label:'earlier'});
+    check(voiceStatus.label==='newest','voice-order');
+    voiceStatus=fakeSteps;lastVoiceObservation=latest;
+    const pendingCount=calls.size;
+    const fillQueue=Array.from({length:32},(_,i)=>-i-1);
+    for(const id of fillQueue)calls.set(id,{});
+    try{
+        const a=native('voice_unlist',{list:'synthetic'}),b=native('voice_unlist',{list:'synthetic'});
+        check(a===b,'voice-cancel-dedup');await a;
+    }finally{for(const id of fillQueue)calls.delete(id);}
+    check(calls.size===pendingCount,'voice-cancel-retired');
+    check(micCaption('armed').includes('开始')&&micCaption('live').includes('完成'),'computer-steps');
+    for(const op of ['inputs','voice_begin','voice_finish']){
+        await denied(op,{revision:state.revision,confirmed:true,job:'never'});
+    }
     const sampleRoute=(await api('voice_state')).destination;
     const bindingInput={edit:state.edit,revision:state.revision,destination:sampleRoute.tag};
     await denied('ime_begin',bindingInput);
