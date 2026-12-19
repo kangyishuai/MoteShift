@@ -4,6 +4,7 @@
 #define UNICODE
 #define _UNICODE
 #include <windows.h>
+#include <roapi.h>
 #include <shellapi.h>
 #include <commdlg.h>
 #include <winrt/base.h>
@@ -40,8 +41,20 @@ JsonObject done() {
 void put(JsonObject const& dest, const wchar_t* field, std::wstring_view text) {
     dest.SetNamedValue(field,JsonValue::CreateStringValue(text));
 }
-struct WindowRef {HWND window;DWORD pid;DWORD thread;};
+struct WindowRef {HWND window;DWORD pid;DWORD thread;ULONGLONG until;};
 std::map<std::wstring,WindowRef> windows;
+HWINEVENTHOOK lifecycle=nullptr;
+void clearInventory(){
+    if(lifecycle)UnhookWinEvent(lifecycle);
+    lifecycle=nullptr;
+    windows.clear();
+}
+void CALLBACK destroyed(HWINEVENTHOOK watcher,DWORD,HWND hwnd,LONG object,LONG child,DWORD,DWORD){
+    if(lifecycle!=watcher || object!=OBJID_WINDOW || child!=0)return;
+    for(auto it=windows.begin();it!=windows.end();){
+        if(it->second.window==hwnd)it=windows.erase(it);else ++it;
+    }
+}
 unsigned long long serial=0;
 static BOOL CALLBACK enumerate(HWND hwnd,LPARAM opaque) {
     try {
@@ -62,7 +75,7 @@ static BOOL CALLBACK enumerate(HWND hwnd,LPARAM opaque) {
             if(ok) app=fs::path(full).stem().wstring();
         }
         std::wstring id=std::to_wstring(++serial);
-        windows.emplace(id,WindowRef{hwnd,pid,thread});
+        windows.emplace(id,WindowRef{hwnd,pid,thread,GetTickCount64()+30000});
         JsonObject row;
         put(row,L"id",id);put(row,L"app",app);put(row,L"bundle",app);
         put(row,L"title",title);
@@ -78,8 +91,9 @@ JsonObject focus(std::wstring const& key) {
     if(found==windows.end()) return error(L"窗口列表已刷新");
     auto ref=found->second;
     DWORD pid=0;
-    if(!IsWindow(ref.window)||GetWindowThreadProcessId(ref.window,&pid)!=ref.thread || pid!=ref.pid)
+    if(!lifecycle || GetTickCount64()>=ref.until || !IsWindow(ref.window)||GetWindowThreadProcessId(ref.window,&pid)!=ref.thread || pid!=ref.pid)
         return error(L"窗口已经变化，请重新选择");
+    clearInventory();
     if(IsIconic(ref.window)) ShowWindowAsync(ref.window,SW_RESTORE);
     if(!SetForegroundWindow(ref.window))return error(L"系统没有允许切换窗口");
     JsonObject out=done();
@@ -113,7 +127,7 @@ JsonObject fileDialog(JsonObject const& request,bool save) {
     dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=GetActiveWindow();
     dialog.lpstrFilter=L"JSON\0*.json\0\0";
     dialog.lpstrFile=name.data();dialog.nMaxFile=static_cast<DWORD>(name.size());dialog.lpstrDefExt=L"json";
-    dialog.Flags=OFN_NOCHANGEDIR|OFN_DONTADDTORECENT|OFN_PATHMUSTEXIST|OFN_NOFOLLOWLINKS|
+    dialog.Flags=OFN_NOCHANGEDIR|OFN_DONTADDTORECENT|OFN_PATHMUSTEXIST|OFN_NODEREFERENCELINKS|
         (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
     if(!(save?GetSaveFileNameW(&dialog):GetOpenFileNameW(&dialog))) {
         JsonObject cancelled;
@@ -205,10 +219,14 @@ JsonObject devices() {
 JsonObject dispatch(JsonObject const& request) {
     auto kind=request.GetNamedString(L"type");
     if(kind==L"ping") return done();
-    if(kind==L"invalidate"){windows.clear();return done();}
+    if(kind==L"invalidate"){clearInventory();return done();}
     if(kind==L"device")return devices();
     if(kind==L"windows") {
-        windows.clear();JsonArray items;
+        clearInventory();
+        lifecycle=SetWinEventHook(EVENT_OBJECT_DESTROY,EVENT_OBJECT_DESTROY,nullptr,destroyed,
+                                  0,0,WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS);
+        if(!lifecycle)return error(L"无法核对窗口生命周期");
+        JsonArray items;
         EnumWindows(enumerate,reinterpret_cast<LPARAM>(&items));
         JsonObject out;out.SetNamedValue(L"items",items);return out;
     }

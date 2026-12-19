@@ -114,6 +114,7 @@ impl Session {
         }
         match cmd {
             "snapshot" => self.snapshot(),
+            "leave_windows" => self.call(json!({"type":"invalidate"})),
             "device" | "windows" | "apps" => self.call(json!({"type":cmd})),
             "focus" => self.call(json!({"type":"focus","id":value(r,"id",128)?})),
             "launch" => {

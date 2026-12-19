@@ -110,6 +110,7 @@ function render(){
 }
 function go(key){
     if(!Object.hasOwn(pages,key))return;
+    if(page==='windows'&&key!=='windows'){api('leave_windows').catch(()=>{});}
     cancelGestures();
     dismiss();page=key;activeView++;
     if(page!=='windows')winList=[];
