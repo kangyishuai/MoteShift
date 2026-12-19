@@ -17,7 +17,7 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const native=(type,data={})=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
+    const urgent=['lock','private','emergency','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
     if(!['practice_stop','routine_stop','player_stop'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
     const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},120000);
     calls.set(id,{resolve,reject,timeout});
@@ -87,7 +87,8 @@ function row(action,ico,title,caption,extra='',style=''){
 }
 const empty=(name,title,description,actions='')=>'<div class="empty">'+tile(name)+'<h3>'+h(title)+'</h3><p>'+h(description)+'</p>'+actions+'</div>';
 const title=(name,sub,controls='')=>'<header><div><h1>'+h(name)+'</h1><p class="lead">'+h(sub)+'</p></div><div class="actions">'+controls+'</div></header>';
-function confirmDialog(name,body,accept,run,destructive=false){
+function confirmDialog(name,body,accept,run,destructive=false,owner=null){
+    if(inputSession&&inputSession!==owner)endInput();
     cancelGestures();if(!dom.dialog.open)lastFocus=document.activeElement;
     dialogCommit=run;
     dom.dialog.innerHTML='<div class="dialog-body"><div class="spread"><h2 id="dialogTitle">'+h(name)+'</h2>'+btn('dismiss','','close','square quiet','aria-label="关闭"')+'</div><div class="stack">'+body+'<p role="alert" class="badtext" id="modalError"></p></div><div class="actions end">'+btn('dismiss',accept?'取消':'关闭')+(accept?btn('accept',accept,'',destructive?'danger':'primary'):'')+'</div></div>';
@@ -95,11 +96,12 @@ function confirmDialog(name,body,accept,run,destructive=false){
     if(!dom.dialog.open)dom.dialog.showModal();
     newDialogFocus();
 }
-function dismiss(){if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
+function dismiss(){if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
+dom.dialog.addEventListener('cancel',()=>{if(inputSession)endInput();});
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
     focusCycle++;cancelGestures();
-    discardQuestions();dropRewrite();dropReport();stopVersionCheck();patchConfirmation=false;
+    endInput();discardQuestions();dropRewrite();dropReport();stopVersionCheck();patchConfirmation=false;
     if(linkConfirmation){const grant=linkConfirmation;linkConfirmation=null;api('cable_dismiss',{grant}).catch(()=>{});}
     routineEdit=null;
     if(routinePreview){routinePreview=null;api('routine_stop').catch(()=>{});}
@@ -142,6 +144,7 @@ function render(){
 }
 function go(key){
     if(!Object.hasOwn(pages,key))return;
+    if(inputSession)endInput();
     if(page==='cable')leaveCable();
     if(page==='pointer')leavePointer();
     if(page==='players')leavePlayers();
@@ -283,7 +286,7 @@ function voice(){
         '<div class="cols">'+field('本次工作流',select('flowSelect',workflowOptions,p.workflow))+field('处理范围',select('boundary',modeNames,p.boundary))+'</div>'+
         (state.private?'<div class="alert">隐私模式已打开。暂停收音、外发、复制和历史记录。</div>':'')+'</section>'+
         '<div id="segments" '+(voiceStatus.rows?.length?'':'hidden')+'>'+mediaRows()+'</div>'+
-        '<section class="panel stack"><div class="spread"><h2>编辑草稿</h2><span id="charCount" class="small">'+[...state.draft].length+' 字</span></div>'+
+        '<section class="panel stack"><div class="spread"><h2>编辑草稿</h2><div class="actions"><span id="charCount" class="small">'+[...state.draft].length+' 字</span>'+btn('startInput','用已有输入法','edit','chip',state.private?'disabled':'')+'</div></div>'+
         area('editor',state.draft,'可以在这里手动输入，或接收听写结果…','class="editor" aria-label="编辑草稿" maxlength="16000"')+
         '<p class="small" id="selectionSize"></p>'+
         '<div class="actions">'+(editable?btn('correct','词表纠错','star'):btn('rewrite',workflowOptions[p.workflow],'star','',state.private?'disabled':''))+
@@ -454,6 +457,7 @@ const actions={
     privacySettings:()=>{tab='privacy';go('settings');},
     forget:()=>confirmDialog('清空本机历史','<p>删除后无法从历史列表找回。</p>','清空历史',async()=>{await api('clear_history');notify('历史已清空');},true),
     correct:correctRange,
+    startInput,
     ...versionActions(),
     ...cableActions(),
     ...pointerActions(),
@@ -565,7 +569,7 @@ for(const op of ['copy','cut','dragstart'])document.addEventListener(op,e=>{
 document.addEventListener('contextmenu',e=>{if(state?.private||state?.locked)e.preventDefault();});
 document.addEventListener('keydown',e=>{
     if(!state)return;
-    if(lockEdge(e,true))return;
+    if(lockEdge(e,true)||composingEdge(e))return;
     if(e.key==='Enter'&&!e.isComposing&&e.target.matches('button[data-action],input[type="checkbox"],summary')&&(e.shiftKey||e.ctrlKey||e.metaKey||e.altKey)){
         e.preventDefault();cancelGestures();return;
     }
@@ -602,7 +606,7 @@ document.addEventListener('keydown',e=>{
 
 });
 document.addEventListener('keyup',e=>{
-    if(lockEdge(e,false))return;
+    if(lockEdge(e,false)||composingEdge(e))return;
     if(e.key==='Enter'&&(e.metaKey||e.altKey||e.ctrlKey||e.shiftKey)){cancelGestures();return;}
     if(state&&observePractice(e,false))return;
     if(state&&(pointerKey(e,false)||playerKey(e,false)||peerKey(e,false)))return;
@@ -616,6 +620,7 @@ document.addEventListener('keyup',e=>{
 
 });
 window.addEventListener('blur',()=>{
+    if(inputSession)stopInput('临时输入已清空。请在输入法中单独停录');
     holdStamp=null;clearTimeout(unlockTimer);endPicker();focusCycle++;contextVersion++;
     if(dom.dialog.open&&!$('#routineSteps')&&!$('#svcName')&&!$('#taskRef')&&!$('#promptTitle')&&!$('#takeBody'))dismiss();
     leaveLayer();keySource=null;keyScope='global';

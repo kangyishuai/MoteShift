@@ -50,7 +50,7 @@
 | C03 | 有限 | [电脑麦可点开始和完成](../../apps/desktop/src/media.rs) | 遥控器语音键开关模式未接入 | T08 |
 | C04 | 有限 | [明确选中电脑输入后录音](../../apps/desktop/src/media.rs) | 仅前台选择并确认，未用遥控器语音键直接触发电脑麦 | T02 T07 |
 | C05 | 有限 | [手选已安装的虚拟输出并确认](../../apps/desktop/src/cable.rs) | 不安装驱动，须用两款接收软件对照 | T11 T12 |
-| C06 | 未接入 | [仅支持向独立音频通道送音](../engineering/audio-link.md) | 尚未触发输入法，不假设松手不会发送 | T11 T12 |
+| C06 | 有限 | [已有输入法的本机临时区](../engineering/dictation.md) | 语音键由用户在原输入法触发，轻遥不模拟启停或保证外部软件不会发送 | T11 T12 |
 | C07 | 延后 | [使用外部本机识别接口](../engineering/dictation.md) | 不自带模型，体积和常驻成本另评 | T13 |
 | C08 | 有限 | [本机或内网识别、表单与返回字段映射](../../crates/moteshift/src/services.rs) | 目前整段 WAV 提交，实时流未接入，真实服务效果待验 | T13 T14 T30 |
 | C09 | 有限 | [受处理范围限制的外部识别服务](../../crates/moteshift/src/services.rs) | 未使用真实付费接口，凭据和出口待验 | T13 |

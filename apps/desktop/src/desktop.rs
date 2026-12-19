@@ -49,6 +49,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/destination.js"),
     "\n",
+    include_str!("../ui/ime.js"),
+    "\n",
     include_str!("../ui/media.js"),
     "\n",
     include_str!("../ui/peer.js"),
@@ -322,6 +324,7 @@ fn open_view(
                                 | "private"
                                 | "emergency"
                                 | "voice_cancel"
+                                | "ime_drop"
                                 | "diagnostic_drop"
                                 | "update_drop"
                                 | "destination_cancel"
@@ -1167,6 +1170,11 @@ pub fn launch() -> Result<()> {
                     if session.monitored&&let Some(icon)=menu.as_ref(){let _=icon.set_tooltip(Some("轻遥 · 本机"));}
                 }
                 // Passive refreshes and delayed acknowledgements cannot stop other work.
+                if cmd=="ime_drop"{
+                    media.dismiss_input(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
                 if cmd=="task_drop" {
                     inbox.discard_preview(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
@@ -1213,6 +1221,13 @@ pub fn launch() -> Result<()> {
                         }
                         proxy.send_event(Message::Menu("quit".into())).map_err(|_|"无法退出")?;
                         return Ok(Value::Null);
+                    }
+                    if cmd.starts_with("ime_") && (before||inbox.busy()||keys.deadline().is_some()||cancelled||service_epoch!=service_gate.epoch()){
+                        return Err("请回到轻遥前台，先结束双机连接、验键或助手任务");
+                    }
+                    if media.has_input()&&!cmd.starts_with("ime_")&&!matches!(cmd,
+                        "voice_state"|"snapshot"|"device"|"key_profile"|"shortcut_state"|"lock"|"private"|"emergency"|"draft"|"voice_leave"|"save"|"rollback"|"import_apply"|"task_abort"|"task_watch_end"|"task_watch_stop"|"task_watch_cancel"|"speech_stop"|"voice_cancel"|"voice_discard"|"service_stop"|"cable_stop"|"routine_stop"|"pointer_stop"|"player_stop"|"practice_stop"|"peer_stop"){
+                        return Err("请先关闭输入法临时区");
                     }
                     if cmd.starts_with("destination_") && cmd!="destination_cancel"&&
                         (before||inbox.busy()||keys.deadline().is_some()){
