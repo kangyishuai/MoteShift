@@ -26,6 +26,14 @@ async function checkLocalView(){
     check(!!$('#guide [data-key=pairing]')&&!$('#guide [data-key=practice]'),'guide-action');
     dismiss();
     await denied('help',{key:'pairing'});await denied('help',{key:'arbitrary'});
+    page='settings';tab='data';render();
+    check($('[data-action="updateOnline"]').disabled&&!$('[data-action="updateLocal"]').disabled,'manual-check');
+    for(const kind of ['online','local','other']){
+        await denied('update_prepare',{kind,revision:state.revision,current:state.version,version:'1.2.3',digest:'1'.repeat(64),choose:true});
+    }
+    await denied('update_confirm',{token:'none',confirmed:true});
+    await denied('pickUpdate');
+    await denied('update_choose',{choose:true,revision:state.revision,current:state.version,version:'1.2.3',digest:'1'.repeat(64)});
     check(state.nextLight===false,'default-resident');
     await denied('resident_save',{revision:state.revision,enabled:true});
     check((await api('resident_save',{confirmed:true,revision:state.revision,enabled:true})).nextLight===true,'next-resident');

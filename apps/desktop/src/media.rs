@@ -3,8 +3,10 @@ mod destination;
 mod diagnostics;
 mod gate;
 mod providers;
+mod updates;
 pub use gate::Gate;
 use gate::Permit;
+pub use updates::Checked;
 mod segments;
 mod standby;
 use crate::{selection::Scope, session::Session};
@@ -100,6 +102,7 @@ struct Segment {
 #[derive(Default)]
 pub struct Media {
     reports: diagnostics::Reports,
+    versions: updates::Versions,
     destination: destination::Destination,
     book: Book,
     preview: Option<Review>,
@@ -186,12 +189,14 @@ impl Media {
             .chain(self.preview.as_ref().map(|v| v.expires))
             .chain(self.destination.deadline())
             .chain(self.reports.deadline())
+            .chain(self.versions.deadline())
             .chain(self.battery.map(|(_, t)| t + Duration::from_secs(120)))
             .min()
     }
     pub fn expire(&mut self, session: &Session) {
         self.expire_destination(session);
         self.reports.expire(session, &self.gate);
+        self.versions.expire(session);
         if self
             .preview
             .as_ref()
@@ -277,6 +282,7 @@ impl Media {
     }
     pub fn stop(&mut self, session: &Session, clear: bool) {
         self.reports = diagnostics::Reports::default();
+        self.versions.stop();
         self.leave_destination(session);
         self.stop_probe(None);
         self.preview = None;

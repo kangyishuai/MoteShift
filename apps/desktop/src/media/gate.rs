@@ -71,6 +71,9 @@ impl Gate {
             Some("lock" | "private" | "emergency" | "rollback" | "import_apply" | "save") => {
                 self.revoke()
             }
+            Some("update_drop") => {
+                self.invalidate(false, |p| p.service == "@update" && r["token"] == p.job)
+            }
             Some("diagnostic_drop") => {
                 self.invalidate(false, |p| p.service == "@report" && r["token"] == p.job)
             }

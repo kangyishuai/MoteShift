@@ -281,6 +281,26 @@ JsonObject devices() {
 namespace {
 JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check) {
     auto kind=request.GetNamedString(L"type");
+    if(kind==L"pickUpdate"){
+        std::array<wchar_t,32768> name{};
+        OPENFILENAMEW dialog{};
+        dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=GetActiveWindow();
+        dialog.lpstrFilter=L"轻遥安装包\0*.msix;*.msi;*.exe\0\0";
+        dialog.lpstrFile=name.data();dialog.nMaxFile=static_cast<DWORD>(name.size());
+        dialog.lpstrTitle=L"只核对文件内容，不运行安装包";
+        dialog.Flags=OFN_NOCHANGEDIR|OFN_DONTADDTORECENT|OFN_PATHMUSTEXIST|OFN_NODEREFERENCELINKS|OFN_FILEMUSTEXIST;
+        JsonObject picked;
+        if(!GetOpenFileNameW(&dialog)){
+            if(CommDlgExtendedError()!=0)return error(L"无法选择安装包");
+            picked.SetNamedValue(L"cancelled",JsonValue::CreateBooleanValue(true));
+            return picked;
+        }
+        const fs::path path(name.data());
+        const auto disk=GetDriveTypeW(path.root_path().c_str());
+        if(disk!=DRIVE_FIXED&&disk!=DRIVE_REMOVABLE)return error(L"只核对本机文件");
+        put(picked,L"path",path.native());
+        return picked;
+    }
     if(kind==L"reportTest")return reportTest(request,check);
     if(kind==L"guardTest"){
         const auto first=check();const auto again=check();

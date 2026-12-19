@@ -17,7 +17,7 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const native=(type,data={})=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
+    const urgent=['lock','private','emergency','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
     if(!['practice_stop','routine_stop','player_stop'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
     const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},120000);
     calls.set(id,{resolve,reject,timeout});
@@ -44,6 +44,7 @@ window.moteReceive=payload=>{
         else call.resolve({data:payload.data,page:payload.page});
         return;
     }
+    if(payload.type==='checked'){checkReply(payload);return;}
     if(payload.type==='keyProfile'){applySource(payload.profile);return;}
     if(payload.type==='practice')practiceEvent(payload);
     if(payload.type==='cable'){cableEvent(payload);return;}
@@ -97,7 +98,7 @@ function dismiss(){if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
     focusCycle++;cancelGestures();
-    dropRewrite();dropReport();patchConfirmation=false;
+    dropRewrite();dropReport();stopVersionCheck();patchConfirmation=false;
     if(linkConfirmation){const grant=linkConfirmation;linkConfirmation=null;api('cable_dismiss',{grant}).catch(()=>{});}
     routineEdit=null;
     if(routinePreview){routinePreview=null;api('routine_stop').catch(()=>{});}
@@ -338,7 +339,7 @@ function settings(){
     }else{
         body='<section class="panel"><h2>配置与诊断</h2>'+row('backup','download','导出配置','包含词表、模板和可迁移键位，不含设备、凭据与历史')+
         row('import','folder','导入配置','预览后确认，不改变本机授权')+row('rollback','history','恢复上一版','保留最近一次可迁移设置的快照')+
-        row('diagnostics','info','诊断摘要',state.private?'隐私模式下暂停诊断':'查看收音、服务和草稿用时，预览后再保存',state.private?'disabled':'')+'</section>';
+        row('diagnostics','info','诊断摘要',state.private?'隐私模式下暂停诊断':'查看收音、服务和草稿用时，预览后再保存',state.private?'disabled':'')+'</section>'+versionPanel();
     }
     return title('设置','更改只对当前用户生效。')+'<div class="stack">'+menu+body+'</div>';
 }
@@ -452,6 +453,7 @@ const actions={
     privacySettings:()=>{tab='privacy';go('settings');},
     forget:()=>confirmDialog('清空本机历史','<p>删除后无法从历史列表找回。</p>','清空历史',async()=>{await api('clear_history');notify('历史已清空');},true),
     correct:correctRange,
+    ...versionActions(),
     ...cableActions(),
     ...pointerActions(),
     ...playerActions(),
