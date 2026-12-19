@@ -59,7 +59,7 @@
 |---|---|---|---|---|---|---|
 | D01 | 支持项目名、技术术语等热词。 | 增强 | **受限**　模型支持时发送项目词表，否则本机提示 | **受限**　按服务声明选择词表或本地候选 | [L13](https://developers.openai.com/api/docs/guides/speech-to-text) | 同名术语在两个项目不串词，禁外传时词表也不上传 |
 | D02 | 按规则替换固定文字或别名。 | 基础 | **原生**　确定性本地规则，设词边界 | **原生**　同一规则集，保留反斜杠及路径 | [L16](https://developers.openai.com/api/docs/guides/streaming-responses) | 重复替换、嵌套别名、代码围栏与英文大小写不改坏 |
-| D03 | 用 AI 整理口述，尽量保留数字、否定、代码和原意。 | 增强 | **外部**　仅授权时发送文本给整理模型 | **外部**　清理步骤可单独换模型或跳过 | [L16](https://developers.openai.com/api/docs/guides/streaming-responses) | 对照原文，数字、否定、参数、代码变化必须让人选，失败回原文 |
+| D03 | 用 AI 整理口述，尽量保留数字、否定、代码和原意。 | 增强 | **外部**　仅授权时发送文本给整理模型 | **外部**　清理步骤可单独换模型或跳过 | [L16](https://developers.openai.com/api/docs/guides/streaming-responses) | 只发送明确预览的选区，对照原文，数字、否定、参数、代码变化必须让人选，失败回原文 |
 | D04 | 按需保留、找回和复制转写记录。 | 基础 | **原生**　默认临时草稿，持久历史另开 | **原生**　本机保留期限与手工删除 | [L14](https://developer.apple.com/documentation/appkit/nspasteboard/changecount) [L15](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/docs/subsystems/voice-input.zh.md) | 退出、到期与清空能生效。敏感应用不留存，不把历史发到另一端 |
 | D05 | 能用语音发命令，普通听写不误执行。 | 增强 | **原生**　主动进入单次命令模式 | **原生**　本地有限意图列表，高风险再确认 | [L16](https://developers.openai.com/api/docs/guides/streaming-responses) | 普通听写中读出“删除文件”也只产生文字，口令预览必须完整匹配且单次确认 |
 | D06 | 未匹配的命令可交给指定 Agent，用户知道内容会发给谁。 | 增强 | **外部**　只有明确选中助手和会话后可转交 | **外部**　核对后端、目录、任务和正文 | [L17](https://learn.chatgpt.com/docs/app-server) [L18](https://code.claude.com/docs/en/voice-dictation) | 故意使用模糊口令和同名任务，取消后助手收到 0 条 |

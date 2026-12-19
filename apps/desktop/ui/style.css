@@ -280,3 +280,14 @@ select.point-speed{width:auto}
 .pad button:nth-child(3){grid-column:2;grid-row:2}
 .pad button:nth-child(4){grid-column:3;grid-row:2}
 .pad button:last-child{grid-column:2;grid-row:3}
+
+.dialog-body :is(button,select,input,summary){scroll-margin:.4rem}
+.dialog-body [data-action="dismiss"]:focus-visible{outline-color:var(--accent);background:var(--wash)}
+
+.comparison{display:grid;gap:.65rem}
+.comparison del,.comparison ins{padding:.04em .08em;border-radius:.2em;white-space:pre-wrap}
+.comparison del{background:var(--warn-bg);color:var(--warn)}
+.comparison ins{background:var(--soft);color:var(--accent2);text-decoration:none}
+
+select[data-picking="on"]{box-shadow:0 0 0 .3rem var(--soft);outline:3px solid var(--accent)}
+#unlockNote{max-width:28rem;line-height:1.8}

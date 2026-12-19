@@ -20,6 +20,8 @@ mod players;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod pointer;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod selection;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod session;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]

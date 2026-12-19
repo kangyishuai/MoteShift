@@ -66,15 +66,15 @@ function groupReview(button,adopt){
 }
 function segmentActions(){return {
     commandOnce:async()=>{
-        const edit=state.edit,text=state.draft,view=activeView;
-        const data=await api('command_preview',{text,edit});
-        if(view!==activeView||text!==state.draft||edit!==state.edit||data.edit!==edit||state.private||state.locked)return;
+        const span=editorSpan(),edit=span.edit,text=span.text,view=activeView;
+        const data=await api('command_preview',{span});
+        if(view!==activeView||!sameSpan(span)||data.edit!==edit||state.private||state.locked)return;
         const recognized=Object.hasOwn(pages,data.page);
         const body='<p class="limit">'+h(text)+'</p><p>'+(recognized?'这次只打开「'+h(pages[data.page])+'」。下次听写仍然只产生文字。':
             '没有匹配本机口令。可以前往助手页，手动选择要处理的会话。不会发送这段文字。')+'</p>'+
             '<p class="small">试试“打开设置”“切换窗口”或“查看待办”。</p>';
         confirmDialog('单次口令',body,recognized?'打开'+pages[data.page]:'前往助手页',()=>{
-            if(view!==activeView||edit!==state.edit||text!==state.draft||state.private||state.locked)throw Error('草稿已发生变化');
+            if(view!==activeView||!sameSpan(span)||state.private||state.locked)throw Error('草稿已发生变化');
             go(recognized?data.page:'agents');
         });
     },

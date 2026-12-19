@@ -91,13 +91,13 @@ function confirmDialog(name,body,accept,run,destructive=false){
     dom.dialog.innerHTML='<div class="dialog-body"><div class="spread"><h2 id="dialogTitle">'+h(name)+'</h2>'+btn('dismiss','','close','square quiet','aria-label="关闭"')+'</div><div class="stack">'+body+'<p role="alert" class="badtext" id="modalError"></p></div><div class="actions end">'+btn('dismiss',accept?'取消':'关闭')+(accept?btn('accept',accept,'',destructive?'danger':'primary'):'')+'</div></div>';
     dom.dialog.setAttribute('aria-labelledby','dialogTitle');
     if(!dom.dialog.open)dom.dialog.showModal();
-    const field=dom.dialog.querySelector('input,textarea,select');
-    if(field)field.focus();
+    newDialogFocus();
 }
 function dismiss(){if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
-    patchConfirmation=false;
+    focusCycle++;cancelGestures();
+    dropRewrite();patchConfirmation=false;
     if(linkConfirmation){const grant=linkConfirmation;linkConfirmation=null;api('cable_dismiss',{grant}).catch(()=>{});}
     routineEdit=null;
     if(routinePreview){routinePreview=null;api('routine_stop').catch(()=>{});}
@@ -111,7 +111,7 @@ function renderRail(){
     const link=key=>'<button class="nav" data-action="go" data-page="'+key+'" '+(page===key||page==='cable'&&key==='voice'||page==='players'&&key==='routines'||page==='pointer'&&key==='windows'?'aria-current="page"':'')+'>'+icon(key,19)+'<span>'+h(pages[key])+'</span>'+(key==='agents'&&state.blocked.length?'<span class="count">'+state.blocked.length+'</span>':'')+'</button>';
     dom.rail.innerHTML='<div class="brand">'+emblem()+'<div><strong>轻遥</strong><small>MoteShift</small></div></div>'+
         '<nav aria-label="工作区">'+['home','windows','voice','agents','routines'].map(link).join('')+'<div class="navlabel">设备</div>'+link('remote')+link('peer')+'</nav>'+
-        '<div class="rail-bottom">'+link('settings')+btn(state.locked?'unlock':'lock',state.locked?'解锁':'口袋锁','lock','nav')+
+        '<div class="rail-bottom">'+link('settings')+btn(state.locked?'unlock':'lock',state.locked?'解锁方法':'口袋锁','lock','nav')+
         '<div class="machine">'+icon('peer')+'<div><strong>'+h(hostName())+'</strong><small>'+(state.private?'隐私模式':h(peerSummary()))+'</small></div></div></div>';
 }
 function appearance(){
@@ -128,11 +128,14 @@ function cover(){
     render();
 }
 function render(){
+    endPicker();
+    const oldField=$('#editor'),previous=oldField?{value:oldField.value,start:oldField.selectionStart,end:oldField.selectionEnd}:null;
     cancelGestures();appearance();renderRail();
-    let inner=locking?empty('lock','正在请求停止','等待本机确认，请勿继续操作。'):state.locked?empty('lock','轻遥已锁定','自定义动作和录音已暂停。系统仍可能响应遥控器原键。',btn('unlock','解锁轻遥','lock','primary')):
+    let inner=locking?empty('lock','正在请求停止','等待本机确认，请勿继续操作。'):state.locked?empty('lock','轻遥已锁定','自定义动作和录音已暂停。系统仍可能响应遥控器原键。',lockedHelp()):
         ({home,remote,windows,agents,voice,settings,peer,routines,players,pointer,cable})[page]();
     dom.page.innerHTML='<div class="wrap">'+peerBanner()+layerMark()+inner+'</div>';
     if(!state.locked && page==='windows')renderWindows();
+    if(!state.locked&&page==='voice')restoreEditor(previous);
 }
 function go(key){
     if(!Object.hasOwn(pages,key))return;
@@ -260,6 +263,7 @@ function voice(){
         '<div id="segments" '+(voiceStatus.rows?.length?'':'hidden')+'>'+mediaRows()+'</div>'+
         '<section class="panel stack"><div class="spread"><h2>编辑草稿</h2><span id="charCount" class="small">'+[...state.draft].length+' 字</span></div>'+
         area('editor',state.draft,'可以在这里手动输入，或接收听写结果…','class="editor" aria-label="编辑草稿" maxlength="16000"')+
+        '<p class="small" id="selectionSize"></p>'+
         '<div class="actions">'+(editable?btn('correct','词表纠错','star'):btn('rewrite',workflowOptions[p.workflow],'star','',state.private?'disabled':''))+
         (state.readAloud&&!state.private?btn('read','朗读','play','quiet')+btn('stopRead','停读','stop','quiet'):'')+btn('remember','保存历史','history','quiet',state.private?'disabled':'')+
         '<span class="grow"></span>'+btn('commandOnce','作为口令','bolt','quiet',state.private?'disabled':'')+btn('undoDraft','撤回采用','back','quiet','id="undoDraft"'+(state.undo?'':' hidden disabled'))+btn('clear','清空','','quiet')+btn('copy','复制文字','copy','primary',state.private?'disabled':'')+'</div>'+
@@ -355,7 +359,7 @@ const actions={
     tab:b=>{tab=b.dataset.key;render();},
     key:b=>{chosen=b.dataset.key;if(page==='home')go('remote');else render();$('#page [data-key="'+chosen+'"]')?.focus({preventScroll:true});},
     ...keyActions(),lock:async()=>{locking=true;cover();try{state=await api('lock');}catch(e){notify('未确认停止，请使用托盘急停',true);return;}finally{locking=false;}go('home');},
-    unlock:()=>confirmDialog('解锁轻遥','<p>请确认遥控器已拿稳。解锁不会重放之前的按键或口述。</p>','确认解锁',async()=>{state=await api('unlock');render();}),
+    unlock:()=>notify('按住 OK 再松开，轻按左键。也可从托盘解除口袋锁。'),
     private:()=>confirmDialog(state.private?'退出隐私模式':'打开隐私模式','<p>切换模式会立即清空当前草稿，并取消正在进行的收音和识别。已交付的内容不能召回。</p>','清空并切换',async()=>{
         leaveLayer();keySource=null;keyScope='global';peerClear();clearTasks();contextVersion++;voiceStatus={phase:'idle'};state=await api('private',{enabled:!state.private});render();if(page==='agents')await loadBoard();
     },true),
@@ -412,25 +416,22 @@ const actions={
                 const data=await api('expand',{index,variables});if(opening===contextVersion&&dom.dialog.open&&!state.locked)await setDraft(data.text);
             });
     },
-    copy:async()=>{await api('copy',{text:state.draft});notify('已复制，未发送');},
+    copy:async()=>{const span=editorSpan();await api('copy',{span});notify(span.selected?'已复制选区，未发送':'已复制全文，未发送');},
     clear:()=>confirmDialog('清空当前草稿','<p>已保存的历史记录不受影响。</p>','清空',()=>setDraft('',true),true),
-    remember:async()=>{await api('remember',{text:state.draft,revision:state.revision});notify('已保存到本机历史');},
+    remember:async()=>{const span=editorSpan();await api('remember',{span});notify(span.selected?'已将选区保存到本机历史':'已将全文保存到本机历史');},
     history:async()=>{
+        const before=focusCycle,view=activeView;
         const rows=await api('history');
+        if(!document.hasFocus()||state.private||state.locked||locking||before!==focusCycle||view!==activeView||dom.dialog.open)return;
         const content=rows.length?'<div class="listbox">'+rows.map(([id,stamp,text],i)=>row('restoreText','note',new Date(stamp*1000).toLocaleString(),text.slice(0,80),'data-key="'+i+'"')).join('')+'</div>':
             '<p>暂无记录。可在设置的隐私页面选择保留期限。</p>';
         confirmDialog('本机历史',content+(rows.length?btn('forget','清空全部历史','trash','danger'):'')+btn('privacySettings','设置历史期限'),null,null);
-        actions.restoreText=async b=>{const row=rows[Number(b.dataset.key)];const restored=await api('restore_history',{id:row[0]});if(!dom.dialog.open||state.private||state.locked)return;dismiss();await setDraft(restored.text);};
+        const historyView=focusCycle;
+        actions.restoreText=async b=>{const row=rows[Number(b.dataset.key)];const restored=await api('restore_history',{id:row[0]});if(!dom.dialog.open||historyView!==focusCycle||view!==activeView||!document.hasFocus()||state.private||state.locked||!b.isConnected)return;dismiss();await setDraft(restored.text);};
     },
     privacySettings:()=>{tab='privacy';go('settings');},
     forget:()=>confirmDialog('清空本机历史','<p>删除后无法从历史列表找回。</p>','清空历史',async()=>{await api('clear_history');notify('历史已清空');},true),
-    correct:async()=>{
-        const initial=state.draft,view=activeView;
-        const a=await api('correct',{text:initial});
-        if(state.private||state.locked||state.draft!==initial||view!==activeView)return;
-        if(a.text===state.draft){notify('未发现可替换的词条');return;}
-        confirmDialog('核对词表修改','<p class="limit">'+h(a.text)+'</p>'+(a.risks.length?'<p class="alert">'+h(a.risks.join('、'))+'</p>':''),'采用修改',()=>setDraft(a.text,true));
-    },
+    correct:correctRange,
     ...cableActions(),
     ...pointerActions(),
     ...playerActions(),
@@ -451,7 +452,7 @@ document.addEventListener('input',e=>{
     if(e.target.id==='query')renderWindows();
     if(e.target.id==='editor'){
         const before=state.draft,edit=state.edit;
-        userEdit++;state.draft=e.target.value;
+        userEdit++;state.draft=e.target.value;selectionHint();
         if(edit)state.edit=String(BigInt(edit)+1n);
         $('#charCount').textContent=[...state.draft].length+' 字';
         state.undo=false;
@@ -494,7 +495,7 @@ function beginPress(key){
     const previous=pendingTap;
     const double=previous&&previous.key===key&&previous.button===document.activeElement&&performance.now()<=previous.until;
     cancelGestures();
-    pressed={button:document.activeElement,epoch:activeView,modal:dom.dialog.open,page,started:performance.now(),key,double};
+    pressed={cycle:focusCycle,button:document.activeElement,epoch:activeView,modal:dom.dialog.open,page,started:performance.now(),key,double};
 }
 function cancelGestures(){
     pressed=null;
@@ -539,6 +540,12 @@ for(const op of ['copy','cut','dragstart'])document.addEventListener(op,e=>{
 document.addEventListener('contextmenu',e=>{if(state?.private||state?.locked)e.preventDefault();});
 document.addEventListener('keydown',e=>{
     if(!state)return;
+    if(lockEdge(e,true))return;
+    if(e.key==='Enter'&&!e.isComposing&&e.target.matches('button[data-action],input[type="checkbox"],summary')&&(e.shiftKey||e.ctrlKey||e.metaKey||e.altKey)){
+        e.preventDefault();cancelGestures();return;
+    }
+    if(pickerKey(e))return;
+    if(e.key==='Tab'){fromPad=false;cancelGestures();}
     if(e.key==='Escape'&&page==='routines'&&runStatus?.active&&!dom.dialog.open){e.preventDefault();if(!e.repeat)actions.routineStop().catch(report);return;}
     if(e.key==='Escape'&&page==='peer'&&peerActive()&&!dom.dialog.open){
         e.preventDefault();if(!e.repeat)actions.peerStop().catch(report);return;
@@ -549,8 +556,9 @@ document.addEventListener('keydown',e=>{
     if(pointerKey(e,true)||playerKey(e,true)||peerKey(e,true))return;
     const logical=e.key==='Enter'?'ok':keyMap[e.code];
     if((pendingTap&&logical!==pendingTap.key)||(pressed&&pressed.key!==logical))cancelGestures();
-    if((e.ctrlKey||e.metaKey)&&e.key===','){e.preventDefault();go('settings');return;}
+    if(!dom.dialog.open&&(e.ctrlKey||e.metaKey)&&e.key===','){e.preventDefault();go('settings');return;}
     if(observePractice(e,true))return;
+    if(padFocus(e))return;
     if(e.target.matches('input,textarea,select,[contenteditable]')||e.isComposing||e.metaKey||e.ctrlKey||e.altKey||e.shiftKey){cancelGestures();return;}
     if(e.key==='Enter'){
         e.preventDefault();
@@ -566,32 +574,31 @@ document.addEventListener('keydown',e=>{
     }
 
     if(e.key==='Escape'){e.preventDefault();go('home');return;}
-    if(['ArrowDown','ArrowUp'].includes(e.key)){
-        const items=$$('#page button:not(:disabled)').filter(b=>b.getClientRects().length);
-        const index=items.indexOf(document.activeElement);
-        const next=index<0?0:(index+(e.key==='ArrowUp'?-1:1)+items.length)%items.length;
-        items[next]?.focus();e.preventDefault();
-    }
+
 });
 document.addEventListener('keyup',e=>{
+    if(lockEdge(e,false))return;
+    if(e.key==='Enter'&&(e.metaKey||e.altKey||e.ctrlKey||e.shiftKey)){cancelGestures();return;}
     if(state&&observePractice(e,false))return;
     if(state&&(pointerKey(e,false)||playerKey(e,false)||peerKey(e,false)))return;
     if(pressed && (keyMap[e.code]===pressed.key || (e.key==='Enter'&&pressed.key==='ok'))){
         const saved=pressed;pressed=null;e.preventDefault();
         if(!sameFocus(saved))return;
-        if(!dom.dialog.open&&!state.locked&&mapped(saved.key))resolveGesture(saved);
-        else if(saved.button.matches('button:not(:disabled)'))saved.button.click();
+        if(!dom.dialog.open&&!state.locked&&!saved.button.matches('select,input[type="checkbox"],summary')&&!saved.button.closest('#rail')&&mapped(saved.key))resolveGesture(saved);
+        else releaseControl(saved);
         return;
     }
 
 });
 window.addEventListener('blur',()=>{
+    holdStamp=null;clearTimeout(unlockTimer);endPicker();focusCycle++;contextVersion++;
+    if(dom.dialog.open&&!$('#routineSteps')&&!$('#svcName')&&!$('#taskRef')&&!$('#promptTitle')&&!$('#takeBody'))dismiss();
     leaveLayer();keySource=null;keyScope='global';
     peerPress=null;
     deckPress=null;pointPress=null;
     if(page==='pointer'&&dom.dialog.open)dismiss();
     if(page==='players'&&dom.dialog.open)dismiss();
-    if(linkConfirmation||patchConfirmation||routinePreview||peerReview||peerConfirm||peerActive()&&dom.dialog.open){peerConfirm='';dismiss();}
+    if(rewritePermit||linkConfirmation||patchConfirmation||routinePreview||peerReview||peerConfirm||peerActive()&&dom.dialog.open){peerConfirm='';dismiss();}
     cancelGestures();
     if(dom.dialog.open&&($('#practice')||taskPreview))dismiss();
     if(page==='agents'&&board?.items.some(t=>t.scope))abortTask();

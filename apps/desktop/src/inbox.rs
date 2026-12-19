@@ -226,6 +226,7 @@ impl Inbox {
                 | "rollback"
                 | "import_apply"
                 | "draft"
+                | "correct_apply"
                 | "task_abort"
                 | "voice_start"
                 | "voice_retake"

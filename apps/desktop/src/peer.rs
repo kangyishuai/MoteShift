@@ -553,7 +553,7 @@ impl Peer {
         }
         if matches!(
             kind,
-            "draft" | "voice_adopt" | "undo_draft" | "voice_group_adopt"
+            "draft" | "correct_apply" | "voice_adopt" | "undo_draft" | "voice_group_adopt"
         ) {
             self.pending = None;
         }
