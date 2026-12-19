@@ -294,7 +294,7 @@ fn nonempty(v: &Value) -> Result<&str> {
         .ok_or(FAILURE)
 }
 
-fn verify(link: &mut impl Rpc, task: &Task, sending: bool) -> Result<String> {
+fn metadata(link: &mut impl Rpc, task: &Task, expected: Option<&str>) -> Result<(String, Value)> {
     let reference = thread_id(&task.entry.reference)?;
     if task.entry.provider != "codex"
         || task.entry.instance != "local"
@@ -315,16 +315,30 @@ fn verify(link: &mut impl Rpc, task: &Task, sending: bool) -> Result<String> {
     {
         return Err(FAILURE);
     }
+    let scope = digest(&format!("codex\0{home}\0{reference}"));
+    if expected.is_some_and(|old| old != scope) {
+        return Err("宿主实例已改变，未读取会话");
+    }
     link.ready()?;
-    let snapshot = link.request(
+    let mut snapshot = link.request(
         2,
         "thread/read",
         json!({"threadId":reference,"includeTurns":false}),
     )?;
-    let thread = &snapshot["thread"];
+    let thread = snapshot.get_mut("thread").ok_or(FAILURE)?.take();
     if thread["id"] != reference {
         return Err("会话不匹配，停止操作");
     }
+    Ok((scope, thread))
+}
+
+fn verify(
+    link: &mut impl Rpc,
+    task: &Task,
+    sending: bool,
+    expected: Option<&str>,
+) -> Result<String> {
+    let (scope, thread) = metadata(link, task, expected)?;
     if sending {
         if thread["canAcceptDirectInput"] != true || thread["status"]["type"] != "active" {
             return Err("仅允许给正在运行的会话排队。空闲或未加载时请回原会话。");
@@ -336,7 +350,64 @@ fn verify(link: &mut impl Rpc, task: &Task, sending: bool) -> Result<String> {
             return Err("无法排除待答或审批，请回原会话处理");
         }
     }
-    Ok(digest(&format!("codex\0{home}\0{reference}")))
+    Ok(scope)
+}
+
+/// A read-only, point-in-time observation. No capabilities or message bodies.
+/// In particular, "idle" is not a terminal receipt for a previous operation.
+#[derive(Debug, serde::Serialize)]
+pub struct Runtime {
+    state: &'static str,
+    fingerprint: String,
+    pinned: bool,
+}
+
+fn runtime(
+    link: &mut impl Rpc,
+    task: &Task,
+    expected: Option<&str>,
+    gate: &Gate,
+) -> Result<Runtime> {
+    gate.check()?;
+    let (scope, thread) = metadata(link, task, expected)?;
+    gate.check()?;
+    let status = &thread["status"];
+    let flags = status.get("activeFlags");
+    let state = match status["type"].as_str() {
+        Some("active") => match flags.and_then(Value::as_array).map(Vec::as_slice) {
+            Some([]) => "running",
+            Some([a]) if a == "waitingOnUserInput" => "question",
+            Some([a]) if a == "waitingOnApproval" => "approval",
+            Some([a, b])
+                if (a == "waitingOnApproval" && b == "waitingOnUserInput")
+                    || (b == "waitingOnApproval" && a == "waitingOnUserInput") =>
+            {
+                "both"
+            }
+            _ => "unknown",
+        },
+        Some("notLoaded") if flags.is_none() => "unloaded",
+        Some("idle") if flags.is_none() => "idle",
+        Some("systemError") if flags.is_none() => "error",
+        _ => "unknown",
+    };
+    Ok(Runtime {
+        state,
+        fingerprint: scope.get(..12).ok_or(FAILURE)?.into(),
+        pinned: expected.is_some(),
+    })
+}
+
+/// Read exactly one explicitly approved local Codex thread. No resume, prompt,
+/// turn history, queue query, subscription, binding change or journal update.
+pub fn read_status(store: &Store, task: &Task, gate: &Gate) -> Result<Runtime> {
+    let expected = store.task_scope(task)?;
+    let mut link = Proxy::connect(gate)?;
+    let result = runtime(&mut link, task, expected.as_deref(), gate)?;
+    if store.task_scope(task)? != expected {
+        return Err(FAILURE);
+    }
+    Ok(result)
 }
 
 fn post(
@@ -356,7 +427,7 @@ fn post(
     if config != current || settings.boundary != crate::config::Boundary::Cloud {
         return Err("请核对处理范围");
     }
-    let scope = verify(link, task, true)?;
+    let scope = verify(link, task, true, Some(verified_scope))?;
     if scope != verified_scope {
         return Err("宿主实例已改变，未发出草稿");
     }
@@ -388,11 +459,11 @@ fn post(
 }
 
 /// Explicit user-requested identity probe. No prompt, no turns, no resume.
-pub fn inspect_local(task: &Task, gate: &Gate) -> Result<String> {
+pub fn inspect_local(task: &Task, gate: &Gate, pinned: Option<&str>) -> Result<String> {
     if !task.can_queue() {
         return Err(FAILURE);
     }
-    let scope = verify(&mut Proxy::connect(gate)?, task, true)?;
+    let scope = verify(&mut Proxy::connect(gate)?, task, true, pinned)?;
     gate.check()?;
     Ok(scope)
 }
@@ -419,7 +490,7 @@ pub fn queue_local(
 }
 
 fn proof(link: &mut impl Rpc, task: &Task, b: &Binding, gate: &Gate) -> Result<()> {
-    if verify(link, task, false)? != b.scope {
+    if verify(link, task, false, Some(&b.scope))? != b.scope {
         return Err(UNKNOWN);
     }
     let mut matches = 0;
@@ -542,6 +613,7 @@ mod tests {
         gate: Gate,
         cancel: bool,
         received: u32,
+        reads: usize,
         ack: bool,
         queue: Value,
         turns: Value,
@@ -555,6 +627,7 @@ mod tests {
                 gate: Gate::until(Instant::now() + Duration::from_secs(60)),
                 cancel: false,
                 received: 0,
+                reads: 0,
                 ack: true,
                 queue: json!({"data":[],"nextCursor":null}),
                 turns: json!({"data":[]}),
@@ -576,6 +649,8 @@ mod tests {
             match (id, method) {
                 (1, "initialize") => Ok(self.init.clone()),
                 (2, "thread/read") => {
+                    self.reads += 1;
+                    assert_eq!(params, json!({"threadId":A,"includeTurns":false}));
                     assert_eq!(params["includeTurns"], false);
                     Ok(json!({"thread":self.thread}))
                 }
@@ -603,6 +678,66 @@ mod tests {
                 _ => Err(FAILURE),
             }
         }
+    }
+
+    #[test]
+    fn a_runtime_snapshot_never_turns_into_an_operation_or_an_ack() -> Test {
+        let (_tmp, mut store, t) = setup()?;
+        let mut host = Mock::new();
+        let gate = host.gate.clone();
+        assert_eq!(store.task_scope(&t)?, None);
+        assert!(runtime(&mut host, &t, Some("another-home"), &gate).is_err());
+        assert_eq!(host.reads, 0);
+        let scope = digest(&format!("codex\0{}\0{A}", std::env::temp_dir().display()));
+        let op = store
+            .reserve_queue(&t, store.settings()?.0, scope.clone())?
+            .op;
+        assert_eq!(store.task_scope(&t)?, Some(scope.clone()));
+        host.thread["preview"] = json!("private-sample");
+        host.thread["name"] = json!("private-sample");
+        host.thread["modelProvider"] = json!("private-sample");
+        host.thread["path"] = json!("private-sample");
+        for (status, label) in [
+            (json!({"type":"idle"}), "idle"),
+            (json!({"type":"notLoaded"}), "unloaded"),
+            (json!({"type":"systemError"}), "error"),
+            (json!({"type":"active","activeFlags":[]}), "running"),
+            (
+                json!({"type":"active","activeFlags":["waitingOnApproval"]}),
+                "approval",
+            ),
+            (
+                json!({"type":"active","activeFlags":["waitingOnUserInput"]}),
+                "question",
+            ),
+            (
+                json!({"type":"active","activeFlags":["waitingOnUserInput","waitingOnApproval"]}),
+                "both",
+            ),
+            (
+                json!({"type":"idle","activeFlags":["waitingOnApproval"]}),
+                "unknown",
+            ),
+            (json!({"type":"active","activeFlags":["future"]}), "unknown"),
+            (json!({"type":"active"}), "unknown"),
+            (json!({"type":"done"}), "unknown"),
+        ] {
+            host.thread["status"] = status;
+            let result = runtime(&mut host, &t, Some(&scope), &gate)?;
+            assert!(result.pinned);
+            assert_eq!(result.state, label);
+            assert!(!serde_json::to_string(&result)?.contains("private-sample"));
+            assert!(store.journal()?.blocked(t.target()?));
+            assert_eq!(store.binding(&t)?.op, op);
+        }
+        assert_eq!(host.reads, 11);
+        assert_eq!(host.received, 0);
+        host.thread["id"] = json!("other");
+        assert!(runtime(&mut host, &t, None, &gate).is_err());
+        gate.cancel();
+        assert!(runtime(&mut host, &t, None, &gate).is_err());
+        assert_eq!(host.reads, 12);
+        Ok(())
     }
 
     #[test]

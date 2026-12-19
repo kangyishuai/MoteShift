@@ -623,7 +623,7 @@ window.addEventListener('blur',()=>{
     if(rewritePermit||linkConfirmation||patchConfirmation||routinePreview||peerReview||peerConfirm||peerActive()&&dom.dialog.open){peerConfirm='';dismiss();}
     cancelGestures();
     if(dom.dialog.open&&($('#practice')||taskPreview||watchReview))dismiss();
-    if(page==='agents'&&board?.items.some(t=>t.scope))abortTask();
+    if(page==='agents')abortTask();
     if(state?.private){clearRoutines();contextVersion++;dismiss();dom.dialog.replaceChildren();state.draft='';if($('#editor'))$('#editor').value='';api('private_clear').then(v=>{if(state.private)state.edit=v.edit;}).catch(()=>{});}
 });
 (async()=>{

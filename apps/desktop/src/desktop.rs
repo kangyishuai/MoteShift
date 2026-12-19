@@ -71,6 +71,7 @@ struct Interrupts {
     service_gate: crate::media::Gate,
     peer_stop: crate::peer::Interlock,
     status_stop: moteshift::activity::Shutoff,
+    assistant_stop: crate::inbox::Abort,
 }
 
 enum Message {
@@ -157,6 +158,7 @@ fn open_view(
         service_gate,
         peer_stop,
         status_stop,
+        assistant_stop,
     } = interrupts;
     let mut builder = WindowBuilder::new()
         .with_title("轻遥  ·  MoteShift")
@@ -298,6 +300,7 @@ fn open_view(
             if request.body().len() <= 524288
                 && let Ok(r) = serde_json::from_str::<Value>(request.body())
             {
+                assistant_stop.incoming(&r);
                 status_stop.incoming(&r);
                 service_gate.incoming(&r);
                 peer_stop.incoming(&r);
@@ -376,12 +379,14 @@ fn tray(proxy: Arc<EventLoopProxy<Message>>, interrupts: Interrupts) -> Result<T
         service_gate,
         peer_stop,
         status_stop,
+        assistant_stop,
     } = interrupts;
     install_menu(move |id| {
         peer_stop.revoke();
         barrier.cancel();
         audio_guard.revoke();
         if matches!(id.as_str(), "emergency" | "lock" | "quit") {
+            assistant_stop.stop();
             status_stop.revoke();
             service_gate.revoke();
         }
@@ -605,6 +610,7 @@ pub fn launch() -> Result<()> {
     let mut inbox = crate::inbox::Inbox::default();
     let interrupts = Interrupts {
         status_stop: inbox.shutoff.clone(),
+        assistant_stop: inbox.abort.clone(),
         barrier: barrier.clone(),
         audio_guard: audio_guard.clone(),
         service_gate: service_gate.clone(),
@@ -613,6 +619,7 @@ pub fn launch() -> Result<()> {
     let power_route = peer.cancel.clone();
     let stop_services = service_gate.clone();
     let stop_status = inbox.shutoff.clone();
+    let stop_assistant = inbox.abort.clone();
     let stop_actions = barrier.clone();
     moteshift_platform::listen(move |event| {
         let received = Instant::now();
@@ -620,6 +627,7 @@ pub fn launch() -> Result<()> {
             && event.contains("powerPause")
             && serde_json::from_str::<Value>(&event).is_ok_and(|r| r["type"] == "powerPause")
         {
+            stop_assistant.stop();
             stop_status.revoke();
             power_route.revoke();
             stop_services.revoke();
@@ -660,8 +668,10 @@ pub fn launch() -> Result<()> {
         let hot_route = peer.cancel.clone();
         let service_stop = service_gate.clone();
         let stop_status = inbox.shutoff.clone();
+        let stop_assistant = inbox.abort.clone();
         keys.listen(move |e| {
             if e.is_emergency() {
+                stop_assistant.stop();
                 stop_status.revoke();
                 hot_route.revoke();
                 service_stop.revoke();
@@ -709,7 +719,11 @@ pub fn launch() -> Result<()> {
         let Some(session) = owned_session.as_mut() else {
             return;
         };
-        inbox.expire(session);
+        if let Event::WindowEvent{window_id,event:WindowEvent::Focused(false)|WindowEvent::CloseRequested,..}=&event
+            && view.as_ref().is_some_and(|v|v.window.id()==*window_id){
+            // Revoke before any cleanup which might have to wait on the OS.
+            inbox.abort.stop();
+        }
         if let Event::WindowEvent{window_id,event:WindowEvent::Destroyed,..}=&event{
             let reused=view.as_ref().is_some_and(|v|v.window.id()==*window_id&&v.window.live())||
                 panel.as_ref().is_some_and(|p|p.id()==*window_id&&p.live());
@@ -717,7 +731,9 @@ pub fn launch() -> Result<()> {
                 if testing{eprintln!("Hidden view: retired ID reused, current view preserved");}
                 return;
             }
+            if view.as_ref().is_some_and(|v|v.window.id()==*window_id){inbox.abort.stop();}
         }
+        inbox.expire(session);
         if testing && Instant::now() >= deadline {
             eprintln!("Desktop view self-test timed out");
             *flow = ControlFlow::ExitWithCode(1);
@@ -884,11 +900,12 @@ pub fn launch() -> Result<()> {
                     let sender=proxy.clone();
                     let stop_peer=peer.cancel.clone();
                     let stop_status=inbox.shutoff.clone();
+                    let stop_assistant=inbox.abort.clone();
                     let stop=service_gate.clone();
                     let revoke=audio_guard.clone();
                     let cancel=barrier.clone();
                     if resident::ready(move|accepted|{
-                        if !accepted{stop_status.revoke();stop_peer.revoke();stop.revoke();revoke.revoke();cancel.cancel();}
+                        if !accepted{stop_assistant.stop();stop_status.revoke();stop_peer.revoke();stop.revoke();revoke.revoke();cancel.cancel();}
                         let _=sender.send_event(Message::Supervisor(accepted));
                     }).is_err(){*flow=ControlFlow::ExitWithCode(1);}
                     return;
@@ -1176,6 +1193,9 @@ pub fn launch() -> Result<()> {
                     }
                     if matches!(cmd,"task_watch_help"|"task_watch_start") && (cancelled||service_epoch!=service_gate.epoch()){
                         return Err("本次状态接收已取消");
+                    }
+                    if matches!(cmd,"task_prepare"|"task_confirm")&&(cancelled||service_epoch!=service_gate.epoch()){
+                        return Err("本次助手操作已取消");
                     }
                     if cmd=="desktop_quit"{
                         if testing||session.locked||request["confirmed"]!=true||session.revision!=request["revision"]||
