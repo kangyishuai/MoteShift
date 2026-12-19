@@ -2,7 +2,7 @@
 //! submission journal, task database, credentials, network or assistant APIs.
 //! A hint is never evidence that an operation succeeded or may be repeated.
 use crate::{
-    storage::{Result, local_ref},
+    storage::{Exclusive, Result, local_ref},
     tasks::{Task, digest, thread_id},
 };
 use rusqlite::{Connection, OpenFlags, params};
@@ -203,7 +203,16 @@ fn held(path: &Path) -> bool {
     };
     // Readers must not mistake a concurrent reader of an abandoned lock for
     // the live workspace. Only the owner requests an exclusive lock.
-    matches!(guard.try_lock_shared(), Err(TryLockError::WouldBlock))
+    match guard.try_lock_shared() {
+        Ok(()) => {
+            // The shared probe is finished even if another descriptor
+            // temporarily keeps the underlying open file alive.
+            let _ = guard.unlock();
+            false
+        }
+        Err(TryLockError::WouldBlock) => true,
+        Err(_) => false,
+    }
 }
 
 /// Receive at most one bounded event on a local noninteractive command's stdin.
@@ -251,15 +260,20 @@ pub fn ingest(dir: &Path, provider: &str, input: impl Read) -> Result<()> {
 struct Receiver {
     id: String,
     approval: String,
-    file: Mutex<Option<File>>,
+    file: Mutex<Option<Exclusive>>,
+    stopped: std::sync::Once,
 }
 impl Receiver {
     fn live(&self) -> bool {
         self.file.lock().is_ok_and(|f| f.is_some())
     }
     fn stop(&self) {
-        let guard = self.file.lock().unwrap_or_else(|e| e.into_inner()).take();
-        drop(guard);
+        // Concurrent stops must return only after the same release finishes.
+        // Do not hold the receiver map or the file slot mutex during unlock.
+        self.stopped.call_once(|| {
+            let guard = self.file.lock().unwrap_or_else(|e| e.into_inner()).take();
+            drop(guard);
+        });
     }
 }
 #[derive(Default)]
@@ -357,7 +371,7 @@ pub struct Watch {
     retired: Vec<String>,
     retry: Option<Instant>,
     high_water: Cell<u64>,
-    _owner: File,
+    _owner: Exclusive,
 }
 impl Watch {
     /// Only called after explicit local opt-in and acquisition of the app's
@@ -378,7 +392,7 @@ impl Watch {
             .write(true)
             .open(lock)
             .map_err(|_| FAIL)?;
-        owner.try_lock().map_err(|_| FAIL)?;
+        let owner = Exclusive::acquire(owner).map_err(|_| FAIL)?;
         let db = database(dir, true)?;
         let old = db
             .prepare("SELECT generation FROM signal LIMIT 16")
@@ -457,16 +471,19 @@ impl Watch {
         let now = self.trusted_time()?;
         let until = now.checked_add(PERIOD.as_micros() as u64).ok_or(FAIL)?;
         let file = File::create_new(&path).map_err(|_| FAIL)?;
-        if file.try_lock().is_err() {
-            drop(file);
-            let _ = fs::remove_file(&path);
-            return Err(FAIL);
-        }
+        let file = match Exclusive::acquire(file) {
+            Ok(lock) => lock,
+            Err(_) => {
+                let _ = fs::remove_file(&path);
+                return Err(FAIL);
+            }
+        };
         let lease = Lease {
             receiver: Arc::new(Receiver {
                 id: task.id.clone(),
                 approval: approval.into(),
                 file: Mutex::new(Some(file)),
+                stopped: std::sync::Once::new(),
             }),
             path,
             route,
@@ -766,6 +783,65 @@ mod tests {
             let again = Store::open(dir)?;
             assert_eq!(again.binding(&bound)?.op, op);
             assert!(again.journal()?.blocked(op.target));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn stopping_revokes_the_channel_even_with_a_second_handle() -> Result<()> {
+        fixture(|dir| {
+            let t = task("claude", "sample-local");
+            let mut w = Watch::open(dir)?;
+            w.start(&t)?;
+            advance()?;
+            let lease = w.grants.get(&t.id).ok_or(FAIL)?;
+            // A second descriptor shares the same underlying open file.
+            let other = lease
+                .receiver
+                .file
+                .lock()
+                .map_err(|_| FAIL)?
+                .as_ref()
+                .ok_or(FAIL)?
+                .try_clone()
+                .map_err(|_| FAIL)?;
+            let path = lease.path.clone();
+            assert!(held(&path));
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|threads| {
+                for _ in 0..2 {
+                    threads.spawn(|| {
+                        start.wait();
+                        lease.receiver.stop();
+                        assert!(!held(&path));
+                    });
+                }
+            });
+            assert!(
+                !held(&path),
+                "inactive receiver still appears to be accepting events"
+            );
+            assert!(ingest(dir, "claude", NOTE).is_err());
+            drop(other);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn closing_workspace_revokes_ownership_even_with_a_second_handle() -> Result<()> {
+        fixture(|dir| {
+            let w = Watch::open(dir)?;
+            let other = w._owner.try_clone().map_err(|_| FAIL)?;
+            assert!(held(&dir.join(GUARD)));
+            drop(w);
+            assert!(
+                !held(&dir.join(GUARD)),
+                "closed workspace still reports a live owner"
+            );
+            let new = Watch::open(dir)?;
+            drop(other);
+            assert!(held(&dir.join(GUARD)));
+            drop(new);
             Ok(())
         })
     }

@@ -12,6 +12,29 @@ const BROKEN: &str = "本地数据不可用。保留原文件，停止自动提�
 const BUSY: &str = "数据已被更新，请重新加载";
 const PERSIST: &str = "保存失败，未执行后续操作";
 
+/// Own a lock on one independently opened file. Closing only this
+/// descriptor may leave the lock live through a temporary duplicate.
+pub struct Exclusive(std::fs::File);
+impl Exclusive {
+    /// Do not wait for a different owner. Only a successful acquisition
+    /// can construct a guard, so a failed attempt never unlocks a peer.
+    pub fn acquire(file: std::fs::File) -> std::result::Result<Self, std::fs::TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+    #[cfg(test)]
+    pub(crate) fn try_clone(&self) -> std::io::Result<std::fs::File> {
+        self.0.try_clone()
+    }
+}
+impl Drop for Exclusive {
+    fn drop(&mut self) {
+        // Normal shutdown releases the lock before File closes. An OS
+        // cleanup failure cannot authorize a replacement owner.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Uses SQLite's write transaction as the single-writer boundary.
 pub struct Store {
     pub(crate) db: Connection,
