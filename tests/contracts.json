@@ -880,6 +880,63 @@
         "wake": 0,
         "append": 0
       }
+    },
+    {
+      "id": "interrupt-lost",
+      "rule": "agent",
+      "scenario": "T24",
+      "context": "停止原轮次后回执丢失，不能再次停止，重启不自动重发",
+      "setup": "turn_checked",
+      "events": [
+        "interrupt_a",
+        "host_received",
+        "ack_lost",
+        "interrupt_a",
+        "restart",
+        "reconnect",
+        "try_submit_b"
+      ],
+      "expect": {
+        "interrupt_requests": 1,
+        "blocked_sessions": 1,
+        "new_submit": 0,
+        "retries": 0,
+        "wake": 0,
+        "append": 0
+      }
+    },
+    {
+      "id": "no-interrupt-during-hold",
+      "rule": "agent",
+      "scenario": "T21",
+      "context": "发出新任务后回执未知，禁止中断不确定的对象",
+      "setup": "turn_checked",
+      "events": [
+        "submit_a",
+        "ack_lost",
+        "interrupt_a"
+      ],
+      "expect": {
+        "interrupt_requests": 0,
+        "blocked_sessions": 1,
+        "host_receipts": 1
+      }
+    },
+    {
+      "id": "cancel-admission-only",
+      "rule": "agent",
+      "scenario": "T21",
+      "context": "宿主在接收时核对编号，稍后执行时不保证仍是这一轮",
+      "setup": "admission_only",
+      "events": [
+        "request_stop"
+      ],
+      "expect": {
+        "cancel_b": 0,
+        "kill_process": 0,
+        "session_cancel": 0,
+        "host_handoff": 1
+      }
     }
   ]
 }

@@ -173,6 +173,7 @@ impl Switch {
         }
         let dir = dir.to_path_buf();
         let rev = session.revision;
+        let origin = Origin::new(&task, session.view, rev);
         std::thread::Builder::new()
             .name("opencode-choice".into())
             .spawn(move || {
@@ -186,7 +187,7 @@ impl Switch {
                         &gate,
                     )
                 });
-                send(Completion::Done(result));
+                send(Completion::Done(origin, result));
             })
             .map_err(|_| "无法启动会话核对")?;
         Ok(())

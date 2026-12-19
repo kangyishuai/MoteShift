@@ -319,6 +319,37 @@ impl Store {
         result
     }
 
+    /// Only immediately after closing a never-claimed local writer.
+    /// A reloaded link cannot roll back an earlier host association.
+    pub(crate) fn abandon_codex(
+        &mut self,
+        task: &crate::tasks::Task,
+        b: &crate::tasks::Binding,
+    ) -> Result<()> {
+        if self.uncertain
+            || !task.can_queue()
+            || task.target()? != b.op.target
+            || b.receipt.is_some()
+        {
+            return Err(BROKEN);
+        }
+        let result = self.reconcile_tx(
+            b.op,
+            Evidence::NotReceived,
+            Some(b),
+            None,
+            b.created.then_some((task, b.scope.as_str())),
+        );
+        match result {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(BROKEN),
+            Err(e) => {
+                self.uncertain = true;
+                Err(e)
+            }
+        }
+    }
+
     fn reconcile_tx(
         &mut self,
         op: Operation,
@@ -370,9 +401,9 @@ impl Store {
         if let Some((task, scope)) = created {
             let n = txn
                 .execute(
-                    "UPDATE tasks SET scope=NULL WHERE id=? AND scope=? AND provider='opencode'
+                    "UPDATE tasks SET scope=NULL WHERE id=? AND scope=? AND provider=?
                    AND reference=? AND instance='local'",
-                    params![task.id, scope, task.entry.reference],
+                    params![task.id, scope, task.entry.provider, task.entry.reference],
                 )
                 .map_err(|_| PERSIST)?;
             if n != 1 {

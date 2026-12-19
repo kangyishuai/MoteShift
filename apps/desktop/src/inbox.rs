@@ -69,6 +69,20 @@ struct Seen {
     runtime: codex::Runtime,
 }
 
+struct LastTurn {
+    origin: Origin,
+    info: codex::Turn,
+    until: Instant,
+}
+impl LastTurn {
+    fn valid(&self, s: &Session) -> bool {
+        !s.private_context()
+            && s.view == self.origin.view
+            && s.revision == self.origin.config
+            && Instant::now() < self.until
+    }
+}
+
 struct Permit {
     task: Task,
     models: Option<models::Read>,
@@ -98,18 +112,42 @@ pub struct Inbox {
     pub abort: Abort,
     recent: BTreeMap<String, Seen>,
     catalog: Option<models::Snapshot>,
+    turn: Option<LastTurn>,
     enrollment: Option<Enrollment>,
     watch: Option<Watch>,
     permit: Option<Permit>,
     running: Option<Gate>,
+    muted: bool,
     probe: Option<(String, u64, String, Instant)>,
 }
 
+pub struct Origin {
+    id: String,
+    revision: u64,
+    view: u64,
+    config: u64,
+}
+impl Origin {
+    fn new(t: &Task, view: u64, config: u64) -> Self {
+        Self {
+            id: t.id.clone(),
+            revision: t.revision,
+            view,
+            config,
+        }
+    }
+    fn current(&self, s: &Session) -> bool {
+        self.view == s.view
+            && self.config == s.revision
+            && s.store.task(&self.id, self.revision).is_ok()
+    }
+}
 pub enum Completion {
-    Done(Result<&'static str>),
+    Done(Origin, Result<&'static str>),
     Inspected(String, u64, Instant, Result<String>),
     Observed(String, u64, Instant, Result<codex::Runtime>),
     Models(Result<Box<models::Snapshot>>),
+    Turn(Origin, Instant, Result<codex::Turn>),
 }
 
 fn navigation(task: &Task, bound: bool, mac: bool) -> Value {
@@ -145,11 +183,13 @@ impl Inbox {
     pub fn invalidate(&mut self) {
         self.abort.stop();
         self.recent.clear();
+        self.turn = None;
         self.catalog = None;
         self.enrollment = None;
         self.permit = None;
         self.probe = None;
         if let Some(job) = &self.running {
+            self.muted = true;
             job.cancel();
         }
     }
@@ -179,6 +219,9 @@ impl Inbox {
     }
 
     pub fn expire(&mut self, session: &Session) {
+        if self.turn.as_ref().is_some_and(|w| !w.valid(session)) {
+            self.turn = None;
+        }
         if self.catalog.as_ref().is_some_and(|m| !m.valid(session)) {
             self.catalog = None;
         }
@@ -223,6 +266,7 @@ impl Inbox {
             .and_then(Watch::deadline)
             .into_iter()
             .chain(self.permit.as_ref().map(|p| p.expires))
+            .chain(self.turn.as_ref().map(|w| w.until))
             .chain(self.catalog.as_ref().map(|m| m.expires))
             .chain(self.probe.as_ref().map(|v| v.3))
             .chain(self.recent.values().map(|v| v.at + Duration::from_secs(60)))
@@ -242,10 +286,38 @@ impl Inbox {
         Ok(json!(updates))
     }
 
-    pub fn receive(&mut self, complete: Completion) -> &'static str {
+    // The worker already updated the ledger. An unrelated view may refresh
+    // its counts but must never display that worker's old notification.
+    pub fn receive_in(&mut self, s: &Session, complete: Completion) -> Option<&'static str> {
+        let muted = std::mem::take(&mut self.muted);
+        if muted
+            || self.running.is_none()
+            || s.private_context()
+            || matches!(&complete, Completion::Done(origin,_) | Completion::Turn(origin,_,_) if !origin.current(s))
+        {
+            self.running = None;
+            return None;
+        }
+        Some(self.receive(complete))
+    }
+    fn receive(&mut self, complete: Completion) -> &'static str {
         // One worker at a time, including during cancellation.
         let gate = self.running.take();
         match complete {
+            Completion::Turn(origin, until, result) if gate.as_ref().is_some_and(Gate::valid) => {
+                match result {
+                    Ok(info) if until > Instant::now() => {
+                        self.turn = Some(LastTurn {
+                            origin,
+                            info,
+                            until,
+                        });
+                        "已读取最近一轮，打开原任务可查看。停止和答复请在原助手操作。"
+                    }
+                    Ok(_) => "轮次信息已失效。",
+                    Err(e) => e,
+                }
+            }
             Completion::Models(result) if gate.as_ref().is_some_and(Gate::valid) => match result {
                 Ok(data) if Instant::now() < data.expires => {
                     self.catalog = Some(*data);
@@ -254,7 +326,7 @@ impl Inbox {
                 Ok(_) => "模型列表已过期，请重新读取",
                 Err(reason) => reason,
             },
-            Completion::Done(outcome) => outcome.unwrap_or_else(|reason| reason),
+            Completion::Done(_, outcome) => outcome.unwrap_or_else(|reason| reason),
             Completion::Observed(id, revision, at, Ok(runtime))
                 if gate.as_ref().is_some_and(Gate::valid)
                     && at.elapsed() < Duration::from_secs(60) =>
@@ -332,6 +404,13 @@ impl Inbox {
                 value["catalog"] = sheet.summary();
             }
             value["pinned"] = json!(pinned.contains(&task.id));
+            if let Some(w) = &self.turn
+                && w.valid(session)
+                && task.id == w.origin.id
+                && task.revision == w.origin.revision
+            {
+                value["turn"] = json!({"info":w.info,"remaining":w.until.saturating_duration_since(Instant::now()).as_millis() as u64});
+            }
             value["canQueue"] = json!(task.can_queue());
             if self.scope(&task).is_some()
                 && let Some((_, _, _, expires)) = &self.probe
@@ -376,7 +455,7 @@ impl Inbox {
         };
         let blocked = session.store.journal()?.blocked(task.target()?);
         let body = match action {
-            "status" | "models" | "switch_model" => String::new(),
+            "status" | "models" | "switch_model" | "turn" => String::new(),
             "probe"
                 if !blocked
                     && task.can_queue()
@@ -410,6 +489,7 @@ impl Inbox {
         let preview = json!({"token":nonce,"target":task,"body":body,"scope":scope.get(..12),
                 "models":models.as_ref().map(models::Read::summary),"change":switch.as_ref().map(|c|c.summary()),
                 "remaining":expires.saturating_duration_since(Instant::now()).as_millis() as u64});
+        self.turn = None;
         let gate = self.abort.issue(expires)?;
         self.permit = Some(Permit {
             task,
@@ -490,6 +570,21 @@ impl Inbox {
             .spawn(move || {
                 // Age from the start of the worker, never from UI delivery.
                 let at = Instant::now();
+                if permit.action == "turn" {
+                    let result = Store::open(&dir).and_then(|db| {
+                        if db.task_scope(&task)? != pinned {
+                            return Err("任务实例已改变");
+                        }
+                        codex::read_turn(&db, &task, permit.config, &authority)
+                    });
+                    let until = permit.expires.min(at + Duration::from_secs(40));
+                    send(Completion::Turn(
+                        Origin::new(&task, permit.view, permit.config),
+                        until,
+                        result,
+                    ));
+                    return;
+                }
                 if permit.action == "status" {
                     let result = Store::open(&dir).and_then(|db| {
                         if db.settings()?.0 != permit.config || db.task_scope(&task)? != pinned {
@@ -524,7 +619,10 @@ impl Inbox {
                         Err("未知助手操作")
                     }
                 })();
-                send(Completion::Done(outcome));
+                send(Completion::Done(
+                    Origin::new(&task, permit.view, permit.config),
+                    outcome,
+                ));
             })
             .map_err(|_| "无法开始核对")?;
         self.running = Some(gate);
@@ -679,13 +777,13 @@ impl Inbox {
                 )?;
             }
             "task_add" => {
-                self.permit = None;
+                self.invalidate();
                 let data: Entry =
                     serde_json::from_value(r["task"].clone()).map_err(|_| "请核对任务信息")?;
                 session.store.bind_task(data, now()?)?;
             }
             "task_mark" => {
-                self.permit = None;
+                self.invalidate();
                 let (id, rev) = args(r)?;
                 session
                     .store
@@ -693,7 +791,7 @@ impl Inbox {
                 self.stop_watch(id);
             }
             "task_remove" => {
-                self.permit = None;
+                self.invalidate();
                 let (id, rev) = args(r)?;
                 session.store.unbind_task(id, rev)?;
                 self.stop_watch(id);
@@ -778,6 +876,48 @@ mod tests {
             assert!(!g.valid());
         }
         Ok(())
+    }
+
+    #[test]
+    fn old_notifications_stay_silent_and_leave_the_ledger_intact() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("mote-message-{}", local_ref()?));
+        let mut s = Session::new(Store::open(&dir)?, true)?;
+        let id = s.store.bind_task(
+            Entry {
+                provider: "codex".into(),
+                instance: "local".into(),
+                reference: "11111111-1111-4111-8111-111111111111".into(),
+                title: "same".into(),
+                project: "sample".into(),
+                state: "running".into(),
+            },
+            1,
+        )?;
+        let t = s.store.task(&id, 1)?;
+        let mut inbox = Inbox::default();
+        for mode in ["current", "closed", "blurred", "config", "revision"] {
+            inbox.running = Some(
+                inbox
+                    .abort
+                    .issue(Instant::now() + Duration::from_secs(10))?,
+            );
+            let reply = Completion::Done(Origin::new(&t, s.view, s.revision), Ok("test"));
+            match mode {
+                "closed" => s.end_view(),
+                "blurred" => inbox.invalidate(),
+                "config" => s.revision += 1,
+                "revision" => s.store.mark_task(&id, 1, "idle", 2)?,
+                _ => {}
+            }
+            assert_eq!(
+                inbox.receive_in(&s, reply),
+                (mode == "current").then_some("test")
+            );
+            assert!(inbox.running.is_none() && !inbox.muted);
+            assert_eq!(s.store.journal()?.blocked_count(), 0);
+        }
+        drop(s);
+        std::fs::remove_dir_all(dir).map_err(|_| "cleanup")
     }
 
     #[test]
@@ -965,6 +1105,7 @@ mod tests {
         for kind in [
             "task_open",
             "task_confirm",
+            "task_interrupt",
             "task_probe",
             "task_prepare",
             "task_settle",

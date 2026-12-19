@@ -87,6 +87,9 @@ class ScopeTests(unittest.TestCase):
             result = items[name]["expect"]
             self.assertEqual((result["model_requests"], result["new_submit"], result["blocked_sessions"]),
                              (expected, 0, 1))
+        self.assertEqual(items["cancel-admission-only"]["expect"]["host_handoff"], 1)
+        self.assertEqual(items["interrupt-lost"]["expect"]["interrupt_requests"], 1)
+        self.assertEqual(items["no-interrupt-during-hold"]["expect"]["interrupt_requests"], 0)
         self.assertEqual(items["cancel-stale-turn"]["expect"]["cancel_b"], 0)
         self.assertEqual(items["open-pending"]["expect"]["correct_target"], 1)
 
@@ -128,6 +131,8 @@ class ScopeTests(unittest.TestCase):
             ("panel-isolated", "events", ["release", "physical_ok", "open_panel"]),
             ("cancel-during-drain", "events", ["cancel", "release", "late_final"]),
             ("cancel-stale-turn", "events", ["stop_a_requested", "stop_a_arrives"]),
+            ("interrupt-lost", "setup", "shared_session"),
+            ("cancel-admission-only", "setup", "turn_checked"),
             ("direct-only", "expect", {"target_enter": True, "custom_key": 0, "panel": 0}),
         ):
             with self.subTest(case=name):

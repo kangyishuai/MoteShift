@@ -50,6 +50,19 @@ const taskKey=t=>({id:t.id,revision:t.revision});
 const taskLabel=t=>[agentNames[t.provider],t.project||'本机',t.reference.slice(-8)].join(' · ');
 const runtimeStates={running:'正在运行',question:'等待答复',approval:'等待审批',both:'等待答复和审批',idle:'当前空闲',unloaded:'尚未加载',error:'宿主异常',unknown:'未知状态'};
 let runtimeTimer,prepareSeq=0;
+const turnStates={running:'进行中',completed:'已完成',failed:'已失败',interrupted:'已中断'};
+function turnView(t,detail=false){
+    const sample=t.turn,d=sample?.info;
+    if(!d||t.provider!=='codex'||!Object.hasOwn(turnStates,d.state)||!Number.isFinite(sample.until)||performance.now()>=sample.until)return '';
+    const attr=' data-turn="'+h(t.id)+'"';
+    const label='最近一轮 · 查询时'+turnStates[d.state];
+    if(!detail)return '<small class="activity"'+attr+'>'+h(label)+'</small>';
+    const stamp=seconds=>new Date(seconds*1000).toLocaleString();
+    return '<div class="panel inset"'+attr+'><b>'+h(label)+'</b>'+
+        '<p class="small">开始 '+h(stamp(d.start))+(d.end?' · 结束 '+h(stamp(d.end)):'')+'</p>'+
+        '<p class="small" dir="ltr">'+h(d.id)+'</p><small>实例与会话 '+h(d.fingerprint)+' · 最多保留 40 秒</small>'+
+        '<p class="small">这条信息不能用作回执。请回原助手核对后再答复或中断。</p></div>';
+}
 function runtimeText(t,detail=false){
     const sample=t.runtime,info=sample?.info;
     if(!info||t.provider!=='codex'||!Number.isFinite(sample.until)||performance.now()>=sample.until)return '';
@@ -66,6 +79,12 @@ function expireRuntimes(){
     const now=performance.now();
     let delay=Infinity;
     for(const task of board?.items||[]){
+        if(task.turn){
+            if(task.turn.until<=now){
+                delete task.turn;
+                for(const n of $$('[data-turn]'))if(n.dataset.turn===task.id)n.textContent='轮次查询已过期';
+            }else delay=Math.min(delay,task.turn.until-now);
+        }
         if(!task.runtime)continue;
         if(task.runtime.until<=now){
             delete task.runtime;
@@ -82,9 +101,9 @@ function clearTasks(){
 function abortTask(){
     boardVersion++;prepareSeq++;hintRequest++;clearTimeout(catalogExpiry);clearTimeout(probeTimer);clearTimeout(runtimeTimer);
     taskPreview=null;
-    if(board)for(const task of board.items){delete task.scope;delete task.runtime;delete task.catalog;}
+    if(board)for(const task of board.items){delete task.scope;delete task.runtime;delete task.turn;delete task.catalog;}
     for(const n of $$("[data-model]"))n.textContent="";
-    for(const n of $$('[data-runtime]'))n.textContent='';
+    for(const n of $$('[data-runtime],[data-turn]'))n.textContent='';
     api('task_abort').then(loadBoard).catch(()=>{});
 }
 async function loadBoard(){
@@ -96,6 +115,15 @@ async function loadBoard(){
     for(const node of $$('#dialog [data-runtime]')){
         const fresh=list.items.find(t=>t.id===node.dataset.runtime);
         if(!fresh?.runtime)node.textContent='查询已过期';
+    }
+    for(const task of list.items)if(task.turn){
+        const left=task.turn.remaining;
+        if(!Number.isFinite(left)||left<=0||left>40000)delete task.turn;
+        else task.turn.until=began+left;
+    }
+    for(const node of $$('#dialog [data-turn]')){
+        const t=list.items.find(t=>t.id===node.dataset.turn);
+        if(!t?.turn||!turnView(t))node.textContent='轮次查询已过期';
     }
     board=list;
     catalogTimer(list,began);
@@ -115,18 +143,18 @@ function taskRows(){
     if(state.private)return '<p class="small">隐私模式下隐藏任务。</p>';
     if(!board)return '<p class="small" role="status">正在读取本机登记…</p>';
     const waiting=board.items.filter(t=>['approval','question'].includes(t.state));
-    const top=board.sending?'<div class="spread"><span class="small" role="status">正在核对助手。停止不会中断助手正在执行的任务。</span>'+btn('taskStop','请求停止','stop','danger')+'</div>':
+    const top=board.sending?'<div class="spread"><span class="small" role="status">正在核对助手。停止不会中断助手正在执行的任务。</span>'+btn('taskStop','停止等待','stop','danger')+'</div>':
         '<div class="spread"><h2>我的任务 · '+board.items.length+'</h2>'+
         '<div class="actions">'+(waiting.length?btn('taskFirst','最早待办','history'):'')+btn('taskNew','登记任务','plus','primary')+'</div></div>';
     if(!board.items.length)return top+'<p class="small">把常用会话放在这里。只保存你填的名称、编号和标记，不扫描聊天记录。</p>';
     const watching=board.items.some(t=>t.watching);
-    const queried=board.items.some(t=>t.runtime);
+    const queried=board.items.some(t=>t.runtime||t.turn);
     const stop=watching?btn('taskWatchEnd','停止全部接收','stop','chip','id="stopHints"'):'';
     const rows=board.items.map((t,i)=>{
         const hint=t.pending?(t.pending.queued?'已入队，未结束':'回执未知'):((watching||queried)&&t.state!=='unknown'?'手动 · ':'')+taskStates[t.state];
         return '<button type="button" class="row" data-action="taskShow" data-id="'+h(t.id)+'" data-index="'+i+'" data-revision="'+t.revision+'" '+(board.sending?'disabled':'')+'>'+
             tile(t.pending?'lock':t.state==='approval'?'warn':t.state==='question'?'agents':'note','violet')+
-            '<span class="body"><b>'+h(t.title)+'</b><small>'+h(taskLabel(t))+'</small>'+(t.catalog?'<small class="activity" data-model="'+h(t.id)+'">已选 · '+h(modelLabel(t.catalog.models.selected))+'</small>':'')+runtimeLine(t)+activityLine(t)+'</span>'+
+            '<span class="body"><b>'+h(t.title)+'</b><small>'+h(taskLabel(t))+'</small>'+(t.catalog?'<small class="activity" data-model="'+h(t.id)+'">已选 · '+h(modelLabel(t.catalog.models.selected))+'</small>':'')+runtimeLine(t)+turnView(t)+activityLine(t)+'</span>'+
             badge(hint,t.pending||t.state==='approval'?'warn':'')+icon('right',16)+'</button>';
     }).join('');
     const help=watching||queried?'左侧为状态提示，右侧保留本机标记或回执。请回宿主核实。':'待答复和待审批按等待时间排列。点开任务可接收状态提示。';
@@ -159,7 +187,7 @@ function showTask(i){
     if(!t||state.locked||state.private||board.sending)return;
     const attributes='data-index="'+i+'" data-id="'+h(t.id)+'" data-revision="'+t.revision+'"';
     const canLink=t.provider==='codex'&&state.platform==='macos'&&!t.pinned;
-    let body=identity(t)+runtimeLine(t,true)+field('本机标记',select('markState',taskStates,t.state));
+    let body=identity(t)+runtimeLine(t,true)+turnView(t,true)+field('本机标记',select('markState',taskStates,t.state));
     if(t.pinned)body+='<p class="small">已有实例绑定。系统打开应用时无法确认它正使用该实例，因此不传会话编号。</p>';
     if(t.pending&&t.provider==='opencode')body+='<p class="alert">模型更改 #'+h(t.pending.id)+' 未确认。本版轻遥不能解除这次冻结，请回 OpenCode 查看和操作。</p>';
     else if(t.pending)body+='<p class="alert">操作 #'+h(t.pending.id)+(t.pending.queued?' 已入队，尚未确认结束。':' 回执未知。')+' 核对原操作后才能再次投递。</p>';
@@ -170,6 +198,7 @@ function showTask(i){
     }
     body+='<div class="actions">'+btn('taskOpen',canLink?'打开会话链接':'打开应用','arrow','',attributes+(installed[t.provider]?'':' disabled'))+
         (board.queue&&t.provider==='codex'?btn('taskLive','查当前状态','info','',attributes):'')+
+        (board.queue&&t.provider==='codex'?btn('taskTurn','查看最近一轮','history','',attributes):'')+
         (board.queue&&t.provider==='codex'&&t.pending?btn('taskCheck','查原回执','refresh','',attributes):'')+
         (board.queue&&!t.pending&&t.canQueue&&state.draft.trim()&&state.preferences.boundary==='cloud'?btn(t.scope?'taskQueue':'taskProbe',t.scope?'核对草稿':'检查会话','note','',attributes):'')+
         (t.pending?'':btn('taskRemove','移除登记','trash','quiet',attributes))+'</div>';
@@ -202,14 +231,15 @@ async function prepareTask(b,action,extra={},target=null){
     if(!Number.isFinite(left)||left<=0){
         taskPreview=null;await api('task_drop',{token:preview.token});throw Error('确认时间不足，请重新读取');
     }
-    const warning=switching?modelChangePreview(preview.change):models?modelReview(preview.models):send?'<p class="limit" dir="auto">'+h(preview.body)+'</p><div class="alert">将交给本机 Codex 正在运行的会话。助手可能上云、计费并执行操作。入队后不能靠轻遥撤回。</div>':
+    const turn=action==='turn';
+    const warning=turn?'<p>向本机 Codex 请求这个会话最近一轮的编号、状态和时间。不请求消息列表。基本信息可能附带预览，轻遥不展示或保存预览。</p><p>只读一次。答复和中断仍需回原助手确认。</p>':switching?modelChangePreview(preview.change):models?modelReview(preview.models):send?'<p class="limit" dir="auto">'+h(preview.body)+'</p><div class="alert">将交给本机 Codex 正在运行的会话。助手可能上云、计费并执行操作。入队后不能靠轻遥撤回。</div>':
         inspect||probe?'<p>通过本机 Codex 代理核对这一条已登记会话。只请求基本信息，不恢复会话、不查询历史轮次或提交文字。</p>'+
         '<p class="small">宿主可能附带标题和摘要，不会显示或保存这些内容。</p>'+
         (probe?'<p>仅在会话进行中且没有待处理请求时允许进一步核对草稿。不会自动入队。</p>':
         '<p>状态只在当前视图短暂显示。不会解冻未决操作，也不能证明任务已完成或正在使用哪个模型。</p>'):
         '<p>只向本机 Codex 请求这个会话最多 96 轮摘要和 256 项队列，用编号核对原消息。摘要仅在内存中核对，不进历史。</p>';
-    confirmDialog(switching?'确认更改此会话':models?'只读核对模型':send?'确认加入队列':inspect?'查当前状态':probe?'入队前核对':'核对原操作',identity(preview.target)+(send?'<p class="small">本机实例及会话指纹 · '+h(preview.scope)+'</p>':'')+warning+
-        '<p class="small">本次确认最多 '+Math.ceil(left/1000)+' 秒，离开窗口须重新核对。</p>',switching?'确认切换':models?'确认读取':send?'确认入队':inspect?'只查状态':probe?'检查会话':'只读核对',async()=>{
+    confirmDialog(turn?'读取最近一轮':switching?'确认更改此会话':models?'只读核对模型':send?'确认加入队列':inspect?'查当前状态':probe?'入队前核对':'核对原操作',identity(preview.target)+(send?'<p class="small">本机实例及会话指纹 · '+h(preview.scope)+'</p>':'')+warning+
+        '<p class="small">本次确认最多 '+Math.ceil(left/1000)+' 秒，离开窗口须重新核对。</p>',turn?'只查轮次':switching?'确认切换':models?'确认读取':send?'确认入队':inspect?'只查状态':probe?'检查会话':'只读核对',async()=>{
             if(taskPreview!==preview.token||ctx!==contextVersion||state.private||state.locked||!document.hasFocus())throw Error('已过期，请重新核对');
             const response=api('task_confirm',{token:preview.token,reference:t.reference,models:preview.models,change:preview.change,confirmed:true,action});
             taskPreview=null;
@@ -272,7 +302,7 @@ function taskActions(){
                 await api('task_remove',taskKey(t));await loadBoard();
             },true);
         },
-        taskLive:b=>prepareTask(b,'status'),taskProbe:b=>prepareTask(b,'probe'),
+        taskTurn:b=>prepareTask(b,'turn'),taskLive:b=>prepareTask(b,'status'),taskProbe:b=>prepareTask(b,'probe'),
         taskQueue:b=>prepareTask(b,'queue'),taskCheck:b=>prepareTask(b,'check'),
         taskStop:async()=>{boardVersion++;hintRequest++;await api('task_abort');notify('已请求停止。交付状态以回执为准。');await loadBoard();}
     };

@@ -23,13 +23,25 @@ fn request() -> Request {
 
 #[test]
 fn late_stop_does_not_stop_new_turn() {
-    let a = request();
+    for kind in [RequestKind::Question, RequestKind::Authorization] {
+        let other = Request { kind, ..request() };
+        for capability in [Control::TurnChecked, Control::Exclusive] {
+            assert_eq!(stop(other, other, capability, 40), None);
+        }
+    }
+    let a = Request {
+        kind: RequestKind::Turn,
+        ..request()
+    };
+    assert!(!a.can_answer(a, 40));
     let b = Request {
         turn: a.turn + 1,
         ..a
     };
     assert_eq!(stop(a, b, Control::TurnChecked, 40), None);
     assert_eq!(stop(a, a, Control::SharedSession, 40), None);
+    assert_eq!(stop(a, a, Control::AdmissionOnly, 40), None);
+    assert_eq!(stop(a, a, Control::Exclusive, 40), Some(a.turn));
     assert_eq!(stop(a, a, Control::TurnChecked, 40), Some(a.turn));
     assert_eq!(stop(a, a, Control::TurnChecked, a.expires_ms), None);
 }
@@ -146,19 +158,23 @@ fn busy_and_idle_delivery_do_not_substitute_for_one_another() {
             Some(Intent::Steer),
             Some(Intent::Start),
             Some(Intent::Configure),
+            Some(Intent::Interrupt),
         ] {
             for supported in [
                 Intent::Queue,
                 Intent::Steer,
                 Intent::Start,
                 Intent::Configure,
+                Intent::Interrupt,
             ] {
                 let mut journal = Journal::default();
                 let op = journal.reserve(session(5), busy, intent, &[supported], |_| true);
                 let compatible = matches!(
                     (busy, intent),
-                    (true, Some(Intent::Queue | Intent::Steer))
-                        | (false, Some(Intent::Start))
+                    (
+                        true,
+                        Some(Intent::Queue | Intent::Steer | Intent::Interrupt)
+                    ) | (false, Some(Intent::Start))
                         | (_, Some(Intent::Configure))
                 );
                 assert_eq!(op.is_some(), compatible && intent == Some(supported));

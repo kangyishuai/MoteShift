@@ -1,5 +1,7 @@
 //! Minimal, explicitly invoked Codex proxy adapter. No user prompt is passed
 //! via process arguments. No automatic resume, creation, approval or retry.
+mod message;
+mod turn;
 use crate::{
     storage::{Result, Store},
     tasks::{Binding, Task, digest, thread_id},
@@ -9,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicU8, Ordering},
@@ -18,6 +20,7 @@ use std::{
     time::Duration,
     time::Instant,
 };
+pub use turn::{Turn, read_turn};
 
 const FAILURE: &str = "未能确认 Codex 代理，请核对本机运行实例和协议版本";
 const UNKNOWN: &str = "回执未知，请在原宿主核对。不会自动重试。";
@@ -95,7 +98,7 @@ fn pump(
         {
             return;
         }
-        let Ok(message) = serde_json::from_slice::<Value>(&line) else {
+        let Some(message) = message::parse(&line) else {
             return;
         };
         // No server-initiated request can receive a fabricated approval.
@@ -161,7 +164,13 @@ impl Gate {
         !self.no_follow_up.load(Ordering::Acquire) && self.check().is_ok()
     }
     pub(crate) fn claim(&self) -> Result<()> {
+        self.claim_before(self.expires)
+    }
+    fn claim_before(&self, deadline: Instant) -> Result<()> {
         self.check()?;
+        if Instant::now() >= deadline || self.no_follow_up.load(Ordering::Acquire) {
+            return Err(CANCELLED);
+        }
         self.phase
             .compare_exchange(WAIT, SENT, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| CANCELLED)?;
@@ -177,16 +186,13 @@ struct Frame {
     done: mpsc::Sender<Result<()>>,
 }
 
-fn write_pipe(mut input: ChildStdin, rx: mpsc::Receiver<Frame>) {
+fn write_pipe(mut input: impl Write, rx: mpsc::Receiver<Frame>) {
     for frame in rx {
         let result = (|| {
-            if Instant::now() >= frame.deadline {
-                return Err(FAILURE);
-            }
             if frame.effect {
-                frame.gate.claim()?;
-            } else {
-                frame.gate.check()?;
+                frame.gate.claim_before(frame.deadline)?;
+            } else if Instant::now() >= frame.deadline || !frame.gate.can_read() {
+                return Err(CANCELLED);
             }
             input
                 .write_all(&frame.bytes)
@@ -283,9 +289,15 @@ impl Proxy {
 impl Rpc for Proxy {
     fn request(&mut self, id: u32, method: &str, params: Value) -> Result<Value> {
         let deadline = self.end.min(Instant::now() + Duration::from_secs(7));
+        // Unknown or admission-only controls must not travel as reads.
+        let effect = match method {
+            "initialize" | "thread/read" | "thread/turns/list" | "thread/queue/list" => false,
+            "thread/queue/add" => true,
+            _ => return Err(FAILURE),
+        };
         self.send(
             json!({"id":id,"method":method,"params":params}),
-            method == "thread/queue/add",
+            effect,
             deadline,
         )?;
         let reply = self.wait(&self.messages, deadline)?;
@@ -303,6 +315,19 @@ fn nonempty(v: &Value) -> Result<&str> {
     v.as_str()
         .filter(|x| !x.trim().is_empty() && x.len() <= 1024 && !x.chars().any(char::is_control))
         .ok_or(FAILURE)
+}
+
+// Some protocol versions omit this redundant identifier. If provided,
+// the enclosing request must agree with it at every attribution boundary.
+fn check_owner(value: &Value, task: &Task) -> Result<()> {
+    if !value.is_object()
+        || value
+            .get("threadId")
+            .is_some_and(|id| *id != task.entry.reference)
+    {
+        return Err(UNKNOWN);
+    }
+    Ok(())
 }
 
 fn metadata(link: &mut impl Rpc, task: &Task, expected: Option<&str>) -> Result<(String, Value)> {
@@ -336,7 +361,9 @@ fn metadata(link: &mut impl Rpc, task: &Task, expected: Option<&str>) -> Result<
         "thread/read",
         json!({"threadId":reference,"includeTurns":false}),
     )?;
+    check_owner(&snapshot, task).map_err(|_| FAILURE)?;
     let thread = snapshot.get_mut("thread").ok_or(FAILURE)?.take();
+    check_owner(&thread, task).map_err(|_| FAILURE)?;
     if thread["id"] != reference {
         return Err("会话不匹配，停止操作");
     }
@@ -453,11 +480,14 @@ fn post(
     if gate.cancel() {
         // Only if our pipe writer provably never took the frame. No host
         // claim, timeout, local button or later connection can assert this.
-        db.accept(&b, Evidence::NotReceived, None)?;
+        db.abandon_codex(task, &b)?;
         return Err(CANCELLED);
     }
     let response = ack.map_err(|_| UNKNOWN)?;
+    check_owner(&response, task)?;
     let item = &response["queuedSubmission"];
+    check_owner(item, task)?;
+    check_owner(&item["input"][0], task)?;
     if item["clientUserMessageId"] != b.ticket
         || !item["input"]
             .as_array()
@@ -508,16 +538,19 @@ fn proof(link: &mut impl Rpc, task: &Task, b: &Binding, gate: &Gate) -> Result<(
     let mut cursor = Value::Null;
     let mut complete = false;
     let mut seen = std::collections::BTreeSet::new();
+    let mut cursors = std::collections::BTreeSet::new();
     for page in 0..8 {
         gate.check()?;
         let turns=link.request(3+page,"thread/turns/list",json!({
             "threadId":task.entry.reference,"limit":12,"cursor":cursor,"sortDirection":"desc","itemsView":"summary","deferImages":true
         }))?;
+        check_owner(&turns, task)?;
         let data = turns["data"]
             .as_array()
             .filter(|a| a.len() <= 12)
             .ok_or(UNKNOWN)?;
         for turn in data {
+            check_owner(turn, task)?;
             let id = nonempty(&turn["id"])?;
             if !seen.insert(id.to_string())
                 || !matches!(turn["itemsView"].as_str(), Some("summary" | "full"))
@@ -526,6 +559,10 @@ fn proof(link: &mut impl Rpc, task: &Task, b: &Binding, gate: &Gate) -> Result<(
             }
             for item in turn["items"].as_array().ok_or(UNKNOWN)? {
                 if item["type"] == "userMessage" && item["clientId"] == b.ticket {
+                    check_owner(item, task)?;
+                    if item.get("turnId").is_some_and(|v| v != id) {
+                        return Err(UNKNOWN);
+                    }
                     nonempty(&item["id"])?;
                     if !matches!(
                         turn["status"].as_str(),
@@ -543,12 +580,16 @@ fn proof(link: &mut impl Rpc, task: &Task, b: &Binding, gate: &Gate) -> Result<(
             complete = true;
             break;
         }
-        nonempty(&cursor)?;
+        if !cursors.insert(nonempty(&cursor)?.to_owned()) {
+            return Err(UNKNOWN);
+        }
     }
     if !complete || matches != 1 {
         return Err(UNKNOWN);
     }
     cursor = Value::Null;
+    cursors.clear();
+    seen.clear();
     for page in 0..4 {
         gate.check()?;
         let queue = link.request(
@@ -556,13 +597,17 @@ fn proof(link: &mut impl Rpc, task: &Task, b: &Binding, gate: &Gate) -> Result<(
             "thread/queue/list",
             json!({"threadId":task.entry.reference,"cursor":cursor,"limit":64}),
         )?;
+        check_owner(&queue, task)?;
         for row in queue["data"]
             .as_array()
             .filter(|a| a.len() <= 64)
             .ok_or(UNKNOWN)?
         {
-            if nonempty(&row["clientUserMessageId"])? == b.ticket
-                || b.receipt.as_ref() == Some(&digest(nonempty(&row["id"])?))
+            check_owner(row, task)?;
+            let row_id = nonempty(&row["id"])?;
+            if !seen.insert(row_id.to_owned())
+                || nonempty(&row["clientUserMessageId"])? == b.ticket
+                || b.receipt.as_ref() == Some(&digest(row_id))
             {
                 return Err(UNKNOWN);
             }
@@ -571,7 +616,9 @@ fn proof(link: &mut impl Rpc, task: &Task, b: &Binding, gate: &Gate) -> Result<(
         if cursor.is_null() {
             return gate.check();
         }
-        nonempty(&cursor)?;
+        if !cursors.insert(nonempty(&cursor)?.to_owned()) {
+            return Err(UNKNOWN);
+        }
     }
     Err(UNKNOWN)
 }
@@ -626,6 +673,7 @@ mod tests {
         received: u32,
         reads: usize,
         ack: bool,
+        foreign: bool,
         queue: Value,
         turns: Value,
     }
@@ -640,6 +688,7 @@ mod tests {
                 received: 0,
                 reads: 0,
                 ack: true,
+                foreign: false,
                 queue: json!({"data":[],"nextCursor":null}),
                 turns: json!({"data":[]}),
             }
@@ -679,7 +728,7 @@ mod tests {
                         json!("wrong")
                     };
                     Ok(
-                        json!({"queuedSubmission":{"id":"response","clientUserMessageId":ticket,"input":params["input"]}}),
+                        json!({"queuedSubmission":{"id":"response","threadId":if self.foreign {B}else{A},"clientUserMessageId":ticket,"input":params["input"]}}),
                     )
                 }
                 (3, "thread/turns/list") => Ok(self.turns.clone()),
@@ -805,7 +854,61 @@ mod tests {
             assert!(host.run(&mut db, &t).is_err());
             assert_eq!(host.received, 0);
             assert_eq!(db.journal()?.blocked_count(), 0);
+            assert!(db.task_scope(&t)?.is_none());
         }
+        // An older association must outlive a rejected new send.
+        let scope = digest(&format!("codex\0{}\0{A}", std::env::temp_dir().display()));
+        let bound = db.reserve_queue(&t, 2, scope.clone())?;
+        assert!(bound.created);
+        db.accept(&bound, Evidence::Terminal, None)?;
+        let mut host = Mock::new();
+        host.cancel = true;
+        assert!(host.run(&mut db, &t).is_err());
+        assert_eq!(db.task_scope(&t)?, Some(scope));
+        assert_eq!(db.journal()?.blocked_count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn conflicting_session_markers_never_accept_a_matching_ticket() -> Test {
+        let (tmp, mut db, t) = setup()?;
+        let mut host = Mock::new();
+        host.foreign = true;
+        assert!(host.run(&mut db, &t).is_err());
+        let bound = db.binding(&t)?;
+        assert!(bound.receipt.is_none());
+        let mut reader = Mock::new();
+        let g = reader.gate.clone();
+        let row = json!({"threadId":A,"id":"round","itemsView":"summary","status":"completed","startedAt":5,"completedAt":20,
+            "items":[{"type":"userMessage","id":"entry","threadId":A,"turnId":"round","clientId":bound.ticket}]});
+        let history = json!({"threadId":A,"nextCursor":null,"data":[row]});
+        let queue = json!({"threadId":A,"nextCursor":null,"data":[{"id":"something","threadId":A,"clientUserMessageId":"another"}]});
+        for (is_queue, path) in [
+            (false, "/threadId"),
+            (false, "/data/0/threadId"),
+            (false, "/data/0/items/0/threadId"),
+            (false, "/data/0/items/0/turnId"),
+            (true, "/threadId"),
+            (true, "/data/0/threadId"),
+        ] {
+            reader.turns = history.clone();
+            reader.queue = queue.clone();
+            let v = if is_queue {
+                &mut reader.queue
+            } else {
+                &mut reader.turns
+            };
+            *v.pointer_mut(path).ok_or(FAILURE)? = json!(B);
+            assert!(proof(&mut reader, &t, &bound, &g).is_err());
+            assert!(Store::open(&tmp.0)?.journal()?.blocked(t.target()?));
+        }
+        reader.turns = history;
+        reader.queue = json!({"threadId":B,"data":[],"nextCursor":null});
+        assert!(proof(&mut reader, &t, &bound, &g).is_err());
+        assert!(db.journal()?.blocked(t.target()?));
+        reader.queue = queue;
+        proof(&mut reader, &t, &bound, &g)?;
+        assert!(db.journal()?.blocked(t.target()?));
         Ok(())
     }
 
@@ -906,6 +1009,47 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_response_does_not_reach_the_adapter() {
+        let gate = Mock::new().gate;
+        let (tx, rx) = mpsc::sync_channel(1);
+        pump(
+            br#"{"id":5,"result":{"data":[{"status":"active","status":"completed"}]}}
+"#
+            .as_slice(),
+            tx,
+            gate.clone(),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        assert!(rx.try_recv().is_err() && !gate.valid());
+    }
+
+    #[test]
+    fn writer_rechecks_the_shorter_cutoff_after_dequeue() -> Test {
+        for stale in [true, false] {
+            let gate = Mock::new().gate;
+            let (done, ack) = mpsc::channel();
+            let (tx, rx) = mpsc::sync_channel(1);
+            let deadline = if stale { Instant::now() } else { gate.expires };
+            tx.send(Frame {
+                bytes: b"one".to_vec(),
+                gate: gate.clone(),
+                effect: true,
+                deadline,
+                done,
+            })
+            .map_err(|_| FAILURE)?;
+            drop(tx);
+            let mut bytes = Vec::new();
+            write_pipe(&mut bytes, rx);
+            assert_eq!(ack.recv()?.is_err(), stale);
+            assert_eq!(bytes.is_empty(), stale);
+            assert_eq!(gate.cancel(), stale);
+            assert!(gate.claim().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn unresponsive_pipe_fixture() {
         if std::env::var_os("MOTE_TEST_HOLD_PIPE").is_some() {
             std::thread::sleep(Duration::from_secs(10));
@@ -936,6 +1080,9 @@ mod tests {
             closing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             end: start + Duration::from_millis(350),
         };
+        assert!(proxy.request(3, "turn/interrupt", json!({})).is_err());
+        assert!(proxy.request(3, "unknown", json!({})).is_err());
+        assert!(gate.valid());
         assert!(
             proxy
                 .request(

@@ -50,4 +50,4 @@ T07、T11、T12、T16、T30、T34 分别验证正常完成、四种打断、取�
 
 高影响动作先可靠写入待核对状态再发送。宿主已收而结果尚未落盘就崩溃，重启按未知处理。状态只保留匿名本地引用和操作状态，不含正文或凭据。进程重启或配置回滚不能重置未决操作。隐私策略不允许安全记账时只允许回宿主处理。查询本身若会唤醒任务也不得调用。
 
-只有宿主能在执行时校验轮次，或受管通道保证从核对至执行期间不会换轮，才开放停止本轮。仅在发送前先读一次任务不能消除竞态。会话级取消且可能存在其他写入者时只跳转。T19、T21、T22、T23、T24、T25 分别验证报错但已入队、同名会话、请求过期、迟到取消与身份核对。停止 A 的指令不能影响 B。参见 [DSH 的队列及取消语义](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/acp/acp/README.md#L70-L84)和 [OpenCode 的会话级中断](https://github.com/anomalyco/opencode/blob/a605fb9c3003f71dabad3964bd5bd28013ede8a7/packages/protocol/src/groups/session.ts#L850-L870)。
+只有宿主能在执行时校验轮次，或受管通道保证从核对至执行期间不会换轮，才开放停止本轮。仅在发送前先读一次任务，或宿主收到指令时核对编号却无法保证生效时仍是该轮，都不能消除竞态。会话级取消且可能存在其他写入者时只跳转。T19、T21、T22、T23、T24、T25 分别验证报错但已入队、同名会话、请求过期、迟到取消与身份核对。停止 A 的指令不能影响 B。参见 [DSH 的队列及取消语义](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/acp/acp/README.md#L70-L84)和 [OpenCode 的会话级中断](https://github.com/anomalyco/opencode/blob/a605fb9c3003f71dabad3964bd5bd28013ede8a7/packages/protocol/src/groups/session.ts#L850-L870)。

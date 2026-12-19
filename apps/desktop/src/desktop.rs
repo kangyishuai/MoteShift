@@ -1332,7 +1332,7 @@ pub fn launch() -> Result<()> {
                 }
             }
             Event::UserEvent(Message::Inbox(reply)) => {
-                let message = inbox.receive(reply);
+                let message = inbox.receive_in(session,reply);
                 if !session.locked && !session.no_retention() {
                     tell(&view, json!({"type":"tasksRefresh","message":message}));
                 }
