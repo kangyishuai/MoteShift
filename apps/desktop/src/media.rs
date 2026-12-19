@@ -2,6 +2,7 @@
 mod destination;
 mod diagnostics;
 mod gate;
+mod ime;
 mod providers;
 mod updates;
 pub use gate::Gate;
@@ -102,6 +103,7 @@ struct Segment {
 #[derive(Default)]
 pub struct Media {
     reports: diagnostics::Reports,
+    input: Option<ime::Input>,
     versions: updates::Versions,
     destination: destination::Destination,
     book: Book,
@@ -190,6 +192,7 @@ impl Media {
                 }
             })
             .chain(self.preview.as_ref().map(|v| v.expires))
+            .chain(self.input.as_ref().map(|v| v.until))
             .chain(self.destination.deadline())
             .chain(self.reports.deadline())
             .chain(self.versions.deadline())
@@ -197,6 +200,13 @@ impl Media {
             .min()
     }
     pub fn expire(&mut self, session: &Session) {
+        if self
+            .input
+            .as_ref()
+            .is_some_and(|v| !v.valid(session, self.destination_number()))
+        {
+            self.input = None;
+        }
         self.expire_destination(session);
         self.reports.expire(session, &self.gate);
         self.versions.expire(session);
@@ -250,6 +260,7 @@ impl Media {
 
     pub fn needs_foreground(&self) -> bool {
         self.capture.is_some()
+            || self.has_input()
             || self.preview.is_some()
             || !self.workers.is_empty()
             || self.slots.iter().any(|s| s.sample.is_some())
@@ -284,6 +295,7 @@ impl Media {
         }
     }
     pub fn stop(&mut self, session: &Session, clear: bool) {
+        self.input = None;
         self.reports = diagnostics::Reports::default();
         self.versions.stop();
         self.leave_destination(session);
@@ -648,6 +660,20 @@ impl Media {
     ) -> Result<Option<Value>> {
         let cmd = r["type"].as_str().unwrap_or("");
         self.expire(session);
+        if cmd.starts_with("ime_") {
+            return self.manual_input(session, r).map(Some);
+        }
+        if !matches!(
+            cmd,
+            "voice_state"
+                | "snapshot"
+                | "device"
+                | "draft_painted"
+                | "diagnostic_drop"
+                | "rewrite_drop"
+        ) {
+            self.input = None;
+        }
         if matches!(
             cmd,
             "diagnostic_preview" | "diagnostic_export" | "diagnostic_drop" | "draft_painted"

@@ -62,6 +62,22 @@ impl Gate {
         }
     }
 
+    // Serialize one in-memory change with cancellation. Never call native
+    // APIs or perform I/O in this closure.
+    pub(super) fn commit_local<T>(
+        &self,
+        permit: &Permit,
+        apply: impl FnOnce() -> moteshift::storage::Result<T>,
+    ) -> moteshift::storage::Result<T> {
+        let _lock = self.0.lock().map_err(|_| "已停止本机操作")?;
+        if permit.stopped() {
+            return Err("已停止本机操作");
+        }
+        let result = apply();
+        permit.stop();
+        result
+    }
+
     pub fn revoke(&self) {
         self.invalidate(true, |_| true);
     }
@@ -70,6 +86,9 @@ impl Gate {
         match r["type"].as_str() {
             Some("lock" | "private" | "emergency" | "rollback" | "import_apply" | "save") => {
                 self.revoke()
+            }
+            Some("ime_drop") => {
+                self.invalidate(false, |p| p.service == "@ime" && r["token"] == p.job)
             }
             Some("update_drop") => {
                 self.invalidate(false, |p| p.service == "@update" && r["token"] == p.job)
@@ -80,9 +99,9 @@ impl Gate {
             Some("destination_cancel") => self.invalidate(false, |p| {
                 p.service == "@return-window" && r["token"] == p.job
             }),
-            Some("voice_leave" | "destination_clear") => {
-                self.invalidate(false, |p| p.service == "@return-window")
-            }
+            Some("voice_leave" | "destination_clear") => self.invalidate(false, |p| {
+                matches!(p.service.as_str(), "@return-window" | "@ime")
+            }),
             Some("voice_cancel" | "voice_discard" | "service_stop") => {
                 self.invalidate(false, |p| r["job"] == p.job)
             }
