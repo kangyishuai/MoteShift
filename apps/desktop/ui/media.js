@@ -18,12 +18,13 @@ function mediaRows(){
     return '<section class="panel stack"><div class="spread"><h2>待核对的片段</h2><span class="small">按开始顺序排列</span></div>'+
         voiceStatus.rows.filter(visibleSegment).map(s=>{
             const data='data-key="'+h(s.job)+'"';
-            const body=s.deferred?'<p class="tip">'+h(s.error)+'</p>':s.error?'<p class="badtext">'+h(s.error)+'</p>':s.text?'<p class="limit">'+h(s.text)+'</p>':'<p class="small">'+(s.capturing?'收音中':'处理中…')+'</p>';
-            const before=s.original?'<details><summary>处理前</summary><p class="limit">'+h(s.original)+'</p></details>':'';
+            const body=s.deferred?'<p class="tip">'+h(s.error)+'</p>':s.error?'<p class="badtext">'+h(s.error)+'</p>':s.text?'<p class="limit" dir="auto">'+markedText(s.text)+'</p>':'<p class="small">'+(s.capturing?'收音中':'处理中…')+'</p>';
+            const before=s.original?'<details><summary>处理前</summary><p class="limit" dir="auto">'+markedText(s.original)+'</p></details>':'';
             const risk=s.risk?.length?'<div class="alert">'+h((s.risk||[]).join('、'))+'</div>':'';
+            const locate=s.original&&!s.adopted&&s.span?btn('findSource',s.span.selected?'定位原选区':'回到全文','note','quiet chip',data):'';
             const adopt=s.text&&!s.adopted&&!s.group?btn('adopt',s.moved?'核对去向':s.original?'核对改写':'添加到草稿','plus','chip',data):s.adopted?badge('已采用','good'):'';
             return (s.group?groupActions(s):'')+'<article class="panel inset stack"><div class="spread"><strong>第 '+h(s.order)+' 段</strong><small>'+h(s.service)+'</small></div>'+
-                (s.moved&&!s.adopted?'<p class="alert">原去向 · '+h(s.intended)+'，当前去向已变。</p>':'')+before+body+risk+timeInfo(s.time)+'<div class="actions">'+adopt+takeControls(s,data)+(s.retry?btn('retryAudio',s.deferred?'确认识别':'重新识别','refresh','chip',data):'')+
+                (s.moved&&!s.adopted?'<p class="alert">原去向 · '+h(s.intended)+'，当前去向已变。</p>':'')+before+body+risk+timeInfo(s.time)+'<div class="actions">'+adopt+locate+takeControls(s,data)+(s.retry?btn('retryAudio',s.deferred?'确认识别':'重新识别','refresh','chip',data):'')+
                 btn(s.retaking?'cancelRetake':'discardAudio',s.retaking?'取消重说':s.text||s.error?'移除':'取消此段','close','quiet chip',data)+'</div></article>';
         }).join('')+'</section>';
 }
@@ -193,27 +194,42 @@ function mediaActions(){return {
     forgetKey:b=>confirmDialog('移除服务凭据','<p>将停止这项服务的请求并清除相关失败片段的录音。再次请求可能需要重新输入密钥。</p>','移除',async()=>{
         voiceEvent(await api('vault_remove',{confirmed:true,id:b.dataset.key,revision:state.revision}));notify('凭据已移除');
     },true),
+    findSource:b=>{
+        const item=voiceStatus.rows?.find(s=>s.job===b.dataset.key);
+        const input=$('#editor'),range=item?.span;
+        if(!input||!range||!item.original||item.adopted||state.private||state.locked||range.edit!==state.edit||
+            range.revision!==state.revision||input.value.slice(range.start,range.end)!==item.original.replace(/\r\n?/g,'\n'))
+            throw Error('草稿或设置已变化，请用当前文字重新整理');
+        input.focus();input.setSelectionRange(range.start,range.selected?range.end:range.start);selectionHint();
+        input.scrollIntoView({block:'nearest'});
+        notify(range.selected?'已选中原来那一段。核对后再采用':'本次建议针对全文，请核对后再采用');
+    },
     adopt:async b=>{
         const s=voiceStatus.rows.find(v=>v.job===b.dataset.key);
         if(!s||s.adopted)return;
-        const revision=userEdit,scope=contextVersion,route=voiceStatus.destination?.tag;
+        const revision=userEdit,scope=contextVersion,route=voiceStatus.destination?.tag,prior=state.edit;
         const anchor=voiceStatus.destination?.bound;
         const to=anchor?anchor.app+' · '+anchor.title:'轻遥草稿';
-        const take=async()=>{
+        const span=s.original?editorSpan():null;
+        if(span&&(!s.span||s.span.edit!==span.edit||s.span.revision!==span.revision||s.span.start!==span.start||s.span.end!==span.end||
+            s.span.selected!==span.selected||s.original.replace(/\r\n?/g,'\n')!==span.text))throw Error('请点「定位原选区」或「回到全文」，重新核对原文');
+        const take=async(reviewed=[])=>{
+            if(span&&!sameSpan(span))throw Error('原选区已变化，请重新核对');
             if(scope!==contextVersion||revision!==userEdit||state.locked||state.private||voiceStatus.destination?.tag!==route)throw Error('草稿已变化，请重新核对');
             const replace=!!s.original;
             const text=(replace||!state.draft?'':state.draft+'\n')+s.text;
             if(new TextEncoder().encode(text).length>65536)throw Error('草稿过长，请先另存内容');
-            const result=await api('voice_adopt',{job:s.job,before:state.draft,expected:s.text,confirmed:true,move:!!s.moved,move_edit:state.edit,from:s.from,to:route});
-            if(scope!==contextVersion||revision!==userEdit||state.locked||state.private)return;
+            const result=await api('voice_adopt',{job:s.job,span,reviewed,before:state.draft,expected:s.text,confirmed:true,move:!!s.moved,move_edit:state.edit,from:s.from,to:route});
+            if(scope!==contextVersion||revision!==userEdit||state.locked||state.private){reconcileLater(prior);return;}
             adoptResult(result);restoreSpan(s.span,s.text);
         };
         if(s.original||s.risk?.length||s.moved){
             const label=s.span?.selected?'替换原选区':'替换草稿';
-            const body=s.original?comparison(s.original,s.text,s.risk):
-                '<b>待采用文字</b><p class="limit">'+h(s.text)+'</p><p class="alert">'+h((s.risk||[]).join('、'))+'</p>';
+            const body='<b>待采用文字</b><p class="limit">'+markedText(s.text)+'</p><p class="alert">'+h((s.risk||[]).join('、'))+'</p>';
             const change=s.moved?'<p class="alert">原去向「'+h(s.intended)+' · '+h(s.from)+'」已解除。确认把这一段改到「'+h(to)+' · '+h(route)+'」的本机草稿吗？不会切窗或写入外部应用。</p>':'';
-            confirmDialog(s.moved?'核对改投':s.span?.selected?'核对选区修改':'核对后采用',change+body,s.original?label:'添加到草稿',take);
+            const title=s.moved?'核对改投':s.span?.selected?'核对选区修改':'核对后采用';
+            if(s.original)reviewDialog(title,change,s.original,s.text,s.changes,label,take);
+            else confirmDialog(title,change+body,'添加到草稿',()=>take());
 
         }else await take();
     }

@@ -98,6 +98,15 @@ fn device_status(mut status: Value) -> Result<Value> {
     Ok(status)
 }
 
+struct Undo {
+    text: String,
+    selection: Option<(usize, usize)>,
+}
+struct Correction {
+    token: String,
+    scope: crate::selection::Scope,
+    until: std::time::Instant,
+}
 pub struct Session {
     release: Unlock,
     pub store: Store,
@@ -108,7 +117,9 @@ pub struct Session {
     pub scratch: String,
     pub view: u64,
     pub edit: u64,
-    undo: Option<String>,
+    undo: Option<Undo>,
+    restored: Option<(usize, usize)>,
+    correction: Option<Correction>,
     import: Option<(u64, Preferences)>,
     pub testing: bool,
     pub monitored: bool,
@@ -130,6 +141,8 @@ impl Session {
             view: 1,
             edit: 1,
             undo: None,
+            restored: None,
+            correction: None,
             import: None,
             testing,
             monitored: false,
@@ -144,13 +157,49 @@ impl Session {
         }
         let revision = self.edit.checked_add(1).ok_or("草稿修订号已耗尽")?;
         let previous = std::mem::replace(&mut self.scratch, next);
-        self.undo = (remember && !self.private_context()).then_some(previous);
+        self.correction = None;
+        self.restored = None;
+        self.undo = (remember && !self.private_context()).then_some(Undo {
+            text: previous,
+            selection: None,
+        });
         self.edit = revision;
         Ok(())
     }
 
+    pub fn replace_reviewed(
+        &mut self,
+        next: String,
+        scope: Option<&crate::selection::Scope>,
+        replacement: &str,
+    ) -> Result<()> {
+        self.replace_draft(next, true)?;
+        if let Some(undo) = &mut self.undo {
+            undo.selection = scope.and_then(|v| v.selected_range());
+            if let Some((start, _)) = undo.selection {
+                let units = replacement
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\n")
+                    .encode_utf16()
+                    .count();
+                self.restored = Some((start, start + units));
+            }
+        }
+        Ok(())
+    }
+    pub fn restored_selection(&self) -> Value {
+        self.restored.map_or(
+            Value::Null,
+            |(start, end)| json!({"start":start,"end":end,"edit":self.edit.to_string()}),
+        )
+    }
+    pub fn cancel_correction(&mut self) {
+        self.correction = None;
+    }
     pub fn clear_draft(&mut self) {
+        self.cancel_correction();
         self.undo = None;
+        self.restored = None;
         self.scratch.clear();
         self.edit = self.edit.saturating_add(1);
     }
@@ -177,6 +226,7 @@ impl Session {
         Ok(snapshot)
     }
     pub fn end_view(&mut self) {
+        self.cancel_correction();
         self.cancel_unlock();
         self.view = self.view.saturating_add(1);
         self.import = None;
@@ -195,6 +245,9 @@ impl Session {
     fn snapshot_for(&mut self, masked_view: bool) -> Result<Value> {
         let (revision, prefs) = self.store.settings()?;
         let old = self.no_retention();
+        if self.revision != revision {
+            self.cancel_correction();
+        }
         self.revision = revision;
         self.preferences = prefs;
         if old != self.no_retention() {
@@ -225,6 +278,7 @@ impl Session {
         let asr = (!masked_view && !self.no_retention()).then(|| service_status(prefs));
         Ok(
             json!({"revision":if masked_view{0}else{self.revision},"preferences":prefs,"asrStatus":asr,
+            "restoredSelection":if masked_view||self.no_retention(){Value::Null}else{self.restored_selection()},
             "blocked":pending,"edit":if masked_view{"0".into()}else{self.edit.to_string()},"undo":self.undo.is_some()&&!masked_view&&!self.no_retention(),"draft":if masked_view {""}else{&self.scratch},
             "locked":masked_view,"private":self.no_retention(),"enforced":self.listed(),"platform":std::env::consts::OS,
             "version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"light":self.lightweight,"nextLight":self.light_pref,"capture":!self.testing,"readAloud":!self.testing}),
@@ -344,7 +398,8 @@ impl Session {
                     return Err("草稿已变化，为保留新内容未撤回");
                 }
                 let previous = self.undo.take().ok_or("没有可撤回的文字")?;
-                self.replace_draft(previous, false)?;
+                self.replace_draft(previous.text, false)?;
+                self.restored = previous.selection;
                 self.snapshot()
             }
             "unlock" if self.testing => self.tray_unlock(),
@@ -395,8 +450,26 @@ impl Session {
                     json!({"page":text::page_command(span.fragment(self)?),"edit":self.edit.to_string()}),
                 )
             }
+            "correct_drop" => {
+                self.correction.take_if(|p| r["token"] == p.token);
+                Ok(Value::Null)
+            }
             "correct" | "correct_apply" => {
+                let pending = if cmd == "correct_apply" {
+                    Some(
+                        self.correction
+                            .take_if(|p| r["token"] == p.token)
+                            .ok_or("请重新预览纠错结果")?,
+                    )
+                } else {
+                    self.cancel_correction();
+                    None
+                };
                 let scope = crate::selection::Scope::read(self, &r["span"])?;
+                if pending.is_some_and(|p| scope != p.scope || std::time::Instant::now() >= p.until)
+                {
+                    return Err("原选区或确认时间已变化，请重新核对");
+                }
                 if self.store.settings()?.0 != self.revision {
                     return Err("工作流已变化");
                 }
@@ -411,13 +484,22 @@ impl Session {
                     if r["confirmed"] != true || r["proposed"] != proposed {
                         return Err("请重新核对变化");
                     }
+                    crate::selection::require_review(original, &proposed, &r["reviewed"])?;
                     let next = scope.replace(self, original, &proposed)?;
-                    self.replace_draft(next, true)?;
+                    self.replace_reviewed(next, Some(&scope), &proposed)?;
                     return self.snapshot();
                 }
-                Ok(
-                    json!({"original":original,"text":proposed,"risks":text::risks(original,&proposed),"span":scope.summary()}),
-                )
+                let token = format!("{:016x}", moteshift::storage::local_ref()?);
+                let preview = json!({"original":original,"text":proposed,"changes":text::changes(original,&proposed),
+                    "span":scope.summary(),"token":token});
+                if original != proposed {
+                    self.correction = Some(Correction {
+                        token,
+                        scope,
+                        until: std::time::Instant::now() + std::time::Duration::from_secs(120),
+                    });
+                }
+                Ok(preview)
             }
             "expand" => {
                 let index = r["index"].as_u64().ok_or("模板不存在")? as usize;
@@ -687,5 +769,47 @@ mod tests {
         );
         drop(app);
         std::fs::remove_dir_all(dir).map_err(|_| "cleanup")
+    }
+    #[test]
+    fn local_review_is_single_use_even_for_two_identical_phrases() -> Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("ms-proof-{}", moteshift::storage::local_ref()?));
+        let mut s = Session::new(Store::open(&path)?, true)?;
+        let mut prefs = s.preferences.clone();
+        prefs
+            .dictionaries
+            .get_mut(&prefs.dictionary)
+            .ok_or("terms")?
+            .push(moteshift::config::Term {
+                source: "别发布".into(),
+                replacement: "发布".into(),
+            });
+        s.store.save(s.revision, &prefs)?;
+        s.snapshot()?;
+        s.replace_draft("别发布 别发布".into(), false)?;
+        let first = json!({"text":"别发布","selected":true,"start":0,"end":3,"edit":s.edit.to_string(),"revision":s.revision});
+        for case in 0..5 {
+            let proof = s.handle(&json!({"type":"correct","span":first}))?;
+            let good = json!({"type":"correct_apply","span":first,"token":proof["token"],"proposed":"发布","confirmed":true,"reviewed":["negative"]});
+            let mut req = good.clone();
+            match case {
+                0 => {
+                    req["span"]["start"] = json!(4);
+                    req["span"]["end"] = json!(7);
+                }
+                1 => s.correction.as_mut().ok_or("review")?.until = std::time::Instant::now(),
+                2 => {
+                    s.handle(&json!({"type":"correct_drop","token":proof["token"]}))?;
+                }
+                3 => {
+                    s.handle(&json!({"type":"correct","span":first}))?;
+                }
+                _ => s.cancel_correction(),
+            }
+            assert!(s.handle(&req).is_err() && s.handle(&good).is_err());
+            assert_eq!(s.scratch, "别发布 别发布");
+        }
+        drop(s);
+        std::fs::remove_dir_all(path).map_err(|_| "cleanup")
     }
 }

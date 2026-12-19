@@ -276,11 +276,11 @@ kbd{white-space:nowrap}
 .routine-path span{border-radius:8px;background:var(--wash);padding:.35rem .6rem;font-size:.9rem;color:var(--accent2)}
 @media(max-width:46rem){.stepEditor .line{flex-wrap:wrap}.stepEditor .line>select{flex:1 1 8rem}}
 
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
-@media(max-height:30rem){dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic) .dialog-body{display:block;max-height:none}}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
+@media(max-height:30rem){dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview) .dialog-body{display:block;max-height:none}}
 
 #deckKeys{cursor:pointer}
 #deckKeys:focus{outline:3px solid var(--ring);background:var(--wash)}
@@ -355,3 +355,28 @@ dialog:has(.window-slot){max-width:min(96vw,42rem)}
 .live-sheet{border-style:dashed;overflow-wrap:anywhere}
 .live-sheet .limit{white-space:pre-wrap;max-height:9em;overflow:auto;user-select:none}
 #liveControls small{flex:1;min-width:min(12em,100%)}
+
+dialog:has(#textReview){max-width:min(94vw,43rem)}
+#textReview{display:grid;gap:.72rem;min-width:0;overflow-wrap:anywhere}
+.comparison{grid-template-columns:repeat(2,minmax(0,1fr))}
+.comparison>div{background:var(--wash);padding:.82rem 1rem;border-radius:.8rem}
+.comparison>div+div{background:var(--soft)}
+.comparison .limit{margin:.4rem 0 0;line-height:1.65}
+.comparison ins{font-weight:650;text-decoration:underline;text-underline-offset:.18rem}
+#reviewCount{color:var(--sub);font-size:.86rem}
+.review-change{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.72rem;border:1px solid var(--line2);padding:.82rem .95rem;border-radius:.8rem;cursor:pointer}
+.review-change input{margin:.12rem 0 0}
+.review-change:has(input:checked){border-color:var(--accent);background:var(--soft)}
+.review-change>span{display:grid;gap:.33rem;min-width:0;color:var(--ink)}
+.review-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.2rem .72rem}
+.review-example{display:flex;flex-wrap:wrap;align-items:baseline;gap:.25rem .5rem}
+.review-example:only-child{grid-column:1/-1}
+.review-example bdi{flex:1 1 6rem;white-space:pre-wrap;min-width:0}
+.invisible-char{color:var(--warn);background:var(--warn-bg);font-size:.82em;border:1px dashed currentColor;border-radius:.26em;padding:0 .13em}
+@media(max-width:40rem){.comparison,.review-pair{grid-template-columns:minmax(0,1fr)}}
+
+#reviewVersions{align-items:start;overflow:auto;max-height:min(34vh,17rem);overscroll-behavior:contain}
+#reviewVersions .limit{max-height:none;overflow:visible}
+#reviewPaging [aria-disabled=true]{opacity:.55}
+#reviewPage{font-size:.88rem;color:var(--sub)}
+@media(min-width:40.01rem){#reviewVersions>.review-short{position:sticky;top:0}}

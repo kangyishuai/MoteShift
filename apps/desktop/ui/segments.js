@@ -37,6 +37,7 @@ function adoptResult(result){
     voiceEvent(result.state);
     userEdit++;
     state.draft=result.text;state.edit=result.edit;state.undo=result.undo;
+    state.restoredSelection=result.restoredSelection||null;
     render();
     const view=activeView,ctx=contextVersion,revision=userEdit;
     if(result.paint)requestAnimationFrame(()=>requestAnimationFrame(()=>{
@@ -48,11 +49,14 @@ function adoptResult(result){
 function editTake(b,undo=false){
     const s=voiceStatus.rows.find(t=>t.job===b.dataset.key);
     if(!s||s.adopted)return;
-    const body=undo?'<p>仅恢复第 '+s.order+' 段的上一版文字。</p>':field('第 '+s.order+' 段',area('takeBody',s.text||'','输入这段文字','maxlength="16384"'))+
+    const body=undo?'<p>仅恢复第 '+s.order+' 段的上一版文字。</p>':field('第 '+s.order+' 段',area('takeBody','','输入这段文字','maxlength="16384"'))+
         '<p class="small">只改这一段，不会重新请求服务。提交前可继续核对。</p>';
     confirmDialog(undo?'恢复上一版':'修订文字',body,undo?'恢复':'保留修订',async()=>{
-        voiceEvent(await api(undo?'voice_undo':'voice_edit',{job:s.job,before:s.text??null,text:undo?null:$('#takeBody').value}));
+        const text=undo?null:$('#takeBody').value;
+        if(!undo&&s.text&&s.text.replace(/\r\n?/g,'\n')===text)return;
+        voiceEvent(await api(undo?'voice_undo':'voice_edit',{job:s.job,before:s.text??null,text}));
     });
+    if(!undo)$('#takeBody').value=s.text||'';
 }
 function groupReview(button,adopt){
     const group=button.dataset.group,rows=groupRows(group);
@@ -93,10 +97,15 @@ function segmentActions(){return {
     retake:b=>transferPrompt('voice_retake',b.dataset.key),
     mergeGroup:b=>groupReview(b,true),splitGroup:b=>groupReview(b,false),
     undoDraft:async()=>{
-        const before=state.draft,edit=state.edit;
+        const before=state.draft,edit=state.edit,ctx=contextVersion;
         const result=await api('undo_draft',{before,edit});
         if(state.draft===before&&state.edit===edit&&!state.private&&!state.locked){
-            state=result;userEdit++;render();notify('已撤回轻遥上一次放入的文字');
+            if(ctx!==contextVersion){reconcileLater(edit);return;}
+            state=result;userEdit++;
+            rememberedRange=result.restoredSelection||null;
+            render();
+            if(page==='voice'&&rememberedRange)restoreSelection(rememberedRange);
+            notify(rememberedRange?'已撤回并恢复原选区':'已撤回轻遥上一次放入的文字');
         }
     }
 };}

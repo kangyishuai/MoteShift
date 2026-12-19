@@ -63,8 +63,8 @@
 | 需求 | 标记 | 当前入口或限制 | 仍要核对 | 场景 |
 |---|---|---|---|---|
 | D01 | 接入 | [当前词表按次选择随录音传输](../../apps/desktop/src/media/providers.rs) | 验证具体服务是否应用热词 | T15 T18 |
-| D02 | 接入 | [词表预览和不连锁替换](../../crates/moteshift/src/text.rs) | 复查混合语言、路径和代码边界 | T15 T18 |
-| D03 | 有限 | [用户确认后调用整理服务并显示差异风险](../../crates/moteshift/src/text.rs) | 不能保证语义保真，实际模型效果待验 | T15 T17 |
+| D02 | 接入 | [逐次预览和不连锁替换](../../crates/moteshift/src/text.rs) | 复查混合语言、路径和代码边界 | T15 T17 T18 |
+| D03 | 有限 | [逐类核对改写前后的关键变化](../../crates/moteshift/src/text/review.rs) | 不能保证语义保真，实际模型效果待验 | T15 T17 |
 | D04 | 接入 | [手动保存、按期清除、恢复和复制](../../crates/moteshift/src/storage.rs) | 历史默认关闭，新增隐私限制后复查清除 | T34 |
 | D05 | 有限 | [仅把当前文字明确当作一次本地口令](../../apps/desktop/ui/segments.js) | 不持续监听，不自动执行任意命令 | T12 |
 | D06 | 有限 | [未命中时引导用户进入助手页](../../apps/desktop/ui/segments.js) | 要自行选择会话并按宿主能力重新确认 | T20 |
@@ -111,7 +111,7 @@
 | H01 | 接入 | [前台练习只看计数与预演](../../crates/moteshift-core/src/practice.rs) | 系统原键仍可能生效 | T03 T28 |
 | H02 | 有限 | [失焦、掉线、撤权、超时停止相关路径](../../apps/desktop/src/desktop.rs) | 真实两端中止与恢复后不重放待验 | T06 T29 T32 |
 | H03 | 接入 | [封存旧批、选段复核和手动复制返回](../../apps/desktop/src/media/destination.rs) | 外部窗口仅请求置顶，核实焦点变化 | T09 |
-| H04 | 有限 | [条件撤回轻遥内最近一次采用](../../apps/desktop/src/session.rs) | 不撤回外部应用或用户之后的编辑 | T07 |
+| H04 | 有限 | [撤回最近一次采用，恢复原选区](../../apps/desktop/src/session.rs) | 不撤回外部应用或用户之后的编辑 | T07 T17 |
 | H05 | 接入 | [预览目标与正文，确认一次有效](../../apps/desktop/src/inbox.rs) | 对照伪造目标、过期、失焦和回执缺失 | T22 T23 T24 T33 |
 | H06 | 接入 | [口袋锁、托盘与分步解锁](../../apps/desktop/src/session.rs) | 复核真机连续按键和三十分钟误触 | T05 |
 
@@ -125,7 +125,7 @@
 | I04 | 有限 | [方向键本机处理和仅传草稿](../engineering/link.md) | UU 直通需人工核对，无自动模式检测，未证明远控链路全程隔离 | T28 |
 | I05 | 接入 | [整段失败后短暂保留音频，手动核对重试](../../apps/desktop/src/media/providers.rs) | 不自动换云服务，未知外部接收不能召回 | T10 T16 T30 |
 | I06 | 有限 | [应用清单、手动隐私与失焦停止并清理](../../apps/desktop/src/session.rs) | 无法识别的远程内容仍须人工限制 | T16 T27 T30 T34 |
-| I07 | 接入 | [对代码词、数字和否定等差异提示](../../crates/moteshift/src/text.rs) | 不保证识别纠错覆盖所有术语 | T17 |
+| I07 | 接入 | [分项核对代码词、数字和否定等变化](../../apps/desktop/ui/review.js) | 不保证识别纠错覆盖所有术语 | T17 |
 | I08 | 接入 | [按段改写、重说、撤销和补齐](../../apps/desktop/src/media/segments.rs) | 复核交错完成、原尝试迟到、隐私清除 | T10 T18 |
 | I09 | 有限 | [分列连接、服务自报及本机刷新间隔](../../apps/desktop/src/media/diagnostics.rs) | 不推断纯网络耗时和外部应用显示 | T35 T37 |
 | I10 | 有限 | [登记待办、定位、按等待时间排序](../../apps/desktop/ui/tasks.js) | 仅打开应用与精确深链分列，百次实机验证待做 | T25 |
