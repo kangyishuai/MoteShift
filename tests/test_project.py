@@ -73,6 +73,34 @@ class ScopeTests(unittest.TestCase):
                 bad["cases"][0]["expect"]["submit"] = -1
             self.assertTrue(checks.check_cases(bad, known), key)
 
+    def test_reject_changed_safety_expectations(self):
+        cases = json.loads(self.files[checks.CASES])
+        known = set(checks.table(self.files[checks.SCENARIOS], r"T\d\d", 5))
+        for case in cases["cases"]:
+            for key, value in list(case["expect"].items()):
+                with self.subTest(case=case["id"], key=key):
+                    case["expect"][key] = 1 - value
+                    self.assertTrue(checks.check_cases(cases, known))
+                    case["expect"][key] = value
+
+    def test_reject_reordered_events_and_wrong_scenarios(self):
+        cases = json.loads(self.files[checks.CASES])
+        known = set(checks.table(self.files[checks.SCENARIOS], r"T\d\d", 5))
+        items = {case["id"]: case for case in cases["cases"]}
+        for name, key, changed in (
+            ("batch-late", "events", items["batch-early"]["events"]),
+            ("prompt-queued-error", "scenario", "T01"),
+            ("panel-isolated", "events", ["release", "physical_ok", "open_panel"]),
+            ("cancel-during-drain", "events", ["cancel", "release", "late_final"]),
+            ("cancel-stale-turn", "events", ["stop_a_requested", "stop_a_arrives"]),
+            ("direct-only", "expect", {"target_enter": True, "custom_key": 0, "panel": 0}),
+        ):
+            with self.subTest(case=name):
+                old = items[name][key]
+                items[name][key] = changed
+                self.assertTrue(checks.check_cases(cases, known))
+                items[name][key] = old
+
 
 class RepositoryTests(unittest.TestCase):
     def test_private_data(self):

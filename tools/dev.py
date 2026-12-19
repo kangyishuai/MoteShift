@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import history
 import project_checks
 import release
 
@@ -53,11 +54,16 @@ def rust() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task", choices=["doctor", "verify", "staged", "test", "rust", "check",
-                                        "source-check", "release-check"])
+                                        "history-check", "pre-push", "source-check", "release-check"])
     parser.add_argument("--manifest", type=Path, help="local evidence manifest for release-check")
     args = parser.parse_args()
     try:
         task = args.task
+        if task == "history-check":
+            history.check()
+        if task == "pre-push":
+            history.check(sys.stdin)
+            task = "check"
         if task == "doctor":
             print("Python", sys.version.split()[0])
             env = environment()

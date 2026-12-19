@@ -12,13 +12,13 @@
 
 ## 清单约定
 
-顶层只含 `version`、`commit`（40 位小写提交号）与 `artifacts`。后者必须同时包含 `macos-arm64` 与 `windows-x64`。每个目标都是以下三个字段的对象。
+顶层只含 `version`、`commit`（40 位小写提交号）与 `artifacts`。各层级禁止重复字段。版本数字不带多余前导零，准备版本及其预发布号均不可用。`artifacts` 必须同时包含 `macos-arm64` 与 `windows-x64`。每个目标都是以下三个字段的对象。
 
 | 字段 | 要求 |
 |---|---|
 | name | 同目录下的普通文件，名称如 `MoteShift-1.2.3-rc.1-macos-arm64.dmg`。Mac 使用 dmg 或 pkg，Windows 使用 msix、msi 或 exe |
 | sha256 | 最终文件的 64 位小写十六进制摘要，不能以临时包代替 |
-| evidence | 按 hardware、upgrade、rollback、privacy、signature、permissions 给出逐项证据编号。如 `EV-20261219-MAC-01`。编号指向本地独立记录，模板见[验证记录](../verification/evidence-template.md) |
+| evidence | 按 hardware、upgrade、rollback、privacy、signature、permissions 逐项给出独立编号，如 `EV-20261219-MAC-01`。日期须有效，两端 12 个编号不得重复。同一报告可分章节编号。模板见[验证记录](../verification/evidence-template.md) |
 
 由另一位复核者对照原始证据和签名日志，检查提交、版本和附件一致。保密证据只给脱敏结论。不通过的版本禁止发布。没有真机结果的目标不能写成已支持。
 

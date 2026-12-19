@@ -3,7 +3,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: ['**']
   workflow_dispatch:
 
 permissions:
@@ -31,6 +31,7 @@ jobs:
       - name: Inspect workflows, secrets and source export
         run: |
           bash tools/ci-audit.sh
+          python3 -B tools/dev.py history-check
           python3 -B tools/dev.py source-check
   check:
     name: Check (${{ matrix.os }})

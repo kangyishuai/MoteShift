@@ -1,11 +1,12 @@
 """Release preflight is a packaging check, not proof of authenticity or sign-off."""
 
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from tools.release import CHECKS, file_hash, validate
+from tools.release import CHECKS, file_hash, unique_keys, validate
 
 
 class ReleaseTests(unittest.TestCase):
@@ -22,7 +23,7 @@ class ReleaseTests(unittest.TestCase):
             self.data["artifacts"][target] = {
                 "name": path.name,
                 "sha256": file_hash(path),
-                "evidence": {key: "EV-20261219-DEMO" for key in CHECKS},
+                "evidence": {key: f"EV-20261219-{target.upper()}-{key.upper()}" for key in CHECKS},
             }
 
     def test_rehearsal(self):
@@ -38,6 +39,30 @@ class ReleaseTests(unittest.TestCase):
         path.write_bytes(b"replaced after signing")
         with self.assertRaisesRegex(ValueError, "mismatched"):
             validate(self.data, self.base, self.version, self.head)
+
+    def test_empty_artifact_even_with_updated_hash(self):
+        artifact = self.data["artifacts"]["macos-arm64"]
+        path = self.base / artifact["name"]
+        path.write_bytes(b"")
+        artifact["sha256"] = file_hash(path)
+        with self.assertRaisesRegex(ValueError, "empty"):
+            validate(self.data, self.base, self.version, self.head)
+
+    def test_invalid_version_before_package_check(self):
+        for value in ("0.0.0-rc.1", "01.2.3", "1.2.3-rc.01", "1.2.3+local", "１.2.3", "1.2"):
+            with self.subTest(version=value), self.assertRaisesRegex(ValueError, "preparation version"):
+                validate(self.data, self.base, value, self.head)
+
+    def test_duplicate_manifest_key(self):
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            json.loads('{"artifacts":{"signature":1,"signature":2}}', object_pairs_hook=unique_keys)
+
+    def test_reject_reused_or_impossible_evidence(self):
+        data = self.data["artifacts"]
+        for ref in (data["windows-x64"]["evidence"]["hardware"], "EV-20260230-MAC", "EV-20261219----"):
+            with self.subTest(reference=ref), self.assertRaisesRegex(ValueError, "evidence"):
+                data["macos-arm64"]["evidence"]["privacy"] = ref
+                validate(self.data, self.base, self.version, self.head)
 
     def test_reject_incomplete_evidence(self):
         for change in ("missing-platform", "missing-label", "fake-label", "path", "commit"):
