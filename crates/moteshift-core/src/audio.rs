@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 /// One segment of a single connection. IDs must increase within the epoch.
 #[derive(Clone, Copy, Eq, PartialEq, Debug, Ord, PartialOrd)]
+#[cfg_attr(test, derive(Hash))]
 pub struct Stream {
     /// Connection generation.
     pub epoch: u64,
@@ -14,6 +15,7 @@ pub struct Stream {
 }
 
 /// A 20 ms block. The queue accepts at most 160 ms on either side.
+#[cfg_attr(test, derive(Clone, Eq, PartialEq, Hash))]
 pub struct Frame {
     /// Recording of origin.
     pub stream: Stream,
@@ -26,6 +28,7 @@ pub struct Frame {
 const CAPACITY: usize = 8;
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone, Eq, PartialEq, Hash))]
 struct Queue {
     data: VecDeque<Frame>,
     next: u64,
@@ -48,6 +51,7 @@ impl Queue {
 /// Explicit gesture selection. A second notification for one physical press
 /// must reuse its stream and must not toggle a second time.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(test, derive(Hash))]
 pub enum Mode {
     /// Hold down, release to finish.
     Hold,
@@ -57,6 +61,7 @@ pub enum Mode {
 
 /// Capture, ordered drain, final recognition or terminal state.
 #[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(test, derive(Hash))]
 pub enum State {
     /// No pending callbacks apply.
     #[default]
@@ -71,6 +76,7 @@ pub enum State {
 
 /// Sender for one recording path. No fallback to a second microphone.
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone, Eq, PartialEq, Hash))]
 pub struct Sender {
     active: Option<(Stream, Mode)>,
     high_water: Option<Stream>,
@@ -233,6 +239,7 @@ impl Sender {
 
 /// Independent receiving boundary for one connection. A lost cancellation
 /// cannot extend authority beyond the last valid lease.
+#[cfg_attr(test, derive(Clone, Eq, PartialEq, Hash))]
 pub struct Receiver {
     lease: Lease,
     stream: Option<Stream>,

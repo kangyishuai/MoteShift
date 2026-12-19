@@ -9,6 +9,7 @@ static NEXT_BATCH: AtomicU64 = AtomicU64::new(1);
 
 /// Immutable binding, including changes inside a single window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(test, derive(Hash))]
 pub struct Target {
     /// Paired machine.
     pub machine: u64,
@@ -62,10 +63,12 @@ pub enum Mode {
 
 /// Stable within a Book, never recycled after removal.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
+#[cfg_attr(test, derive(Hash))]
 pub struct BatchId(u64);
 
 /// A callback is valid only for this exact segment, revision and attempt.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[cfg_attr(test, derive(Hash))]
 pub struct Ticket {
     batch: BatchId,
     index: usize,
@@ -80,6 +83,7 @@ impl Ticket {
     }
 }
 
+#[cfg_attr(test, derive(Clone, Eq, PartialEq, Hash))]
 enum State {
     Pending,
     Failed,
@@ -87,12 +91,14 @@ enum State {
     Omitted,
 }
 
+#[cfg_attr(test, derive(Clone, Eq, PartialEq, Hash))]
 struct Segment {
     ticket: Ticket,
     state: State,
     previous: Option<String>,
 }
 
+#[cfg_attr(test, derive(Clone, Eq, PartialEq, Hash))]
 struct Batch {
     bound: Target,
     segments: Vec<Segment>,
@@ -125,10 +131,28 @@ pub enum WriteResult {
 /// In-memory M0 limit of 16 batches, 32 segments per batch, 16 KiB per result.
 /// On saturation the caller must resolve or discard a draft, never silently evict.
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone, Eq, PartialEq, Hash))]
 pub struct Book {
     retired_grant: u64,
     open: Option<BatchId>,
     batches: BTreeMap<BatchId, Batch>,
+}
+
+impl Batch {
+    fn available(&self) -> bool {
+        self.finished && !self.consumed && !self.sealed
+    }
+    fn ordered(segments: &[Segment]) -> Option<Vec<&str>> {
+        let words = segments
+            .iter()
+            .filter(|s| !matches!(s.state, State::Omitted))
+            .map(|s| match &s.state {
+                State::Ready(body) => Some(body.as_str()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (!words.is_empty()).then_some(words)
+    }
 }
 
 impl Book {
@@ -341,41 +365,36 @@ impl Book {
 
     /// Only a finished and complete unconsumed batch can become a write candidate.
     pub fn ready(&self, id: BatchId) -> Option<Vec<&str>> {
-        let b = self.batches.get(&id)?;
-        if !b.finished || b.consumed || b.sealed {
+        let batch = self.batches.get(&id)?;
+        if !batch.available() {
             return None;
         }
-        let words = b
-            .segments
-            .iter()
-            .filter(|s| !matches!(s.state, State::Omitted))
-            .map(|s| self.preview(s.ticket))
-            .collect::<Option<Vec<_>>>()?;
-        (!words.is_empty()).then_some(words)
+        Batch::ordered(&batch.segments)
     }
 
     /// Apply inside a conditional adapter, never using a preceding focus check as
-    /// permission. An uncertain receipt consumes the write just like success.
+    /// permission. Before entering the callback the batch becomes consumed.
+    /// Only an explicit refusal without side effects can restore eligibility.
+    /// Unknown results and unwinding after handoff leave it consumed.
     pub fn write(
         &mut self,
         id: BatchId,
         writer: Writer,
         apply: impl FnOnce(Target, &[&str]) -> WriteResult,
     ) -> WriteResult {
-        let Some(batch) = self.batches.get(&id) else {
+        let Some(batch) = self.batches.get_mut(&id) else {
             return WriteResult::Refused;
         };
-        if writer != Writer::Conditional || batch.bound.assistant.is_some() {
+        if writer != Writer::Conditional || batch.bound.assistant.is_some() || !batch.available() {
             return WriteResult::Refused;
         }
-        let Some(words) = self.ready(id) else {
+        let Some(words) = Batch::ordered(&batch.segments) else {
             return WriteResult::Refused;
         };
+        batch.consumed = true;
         let result = apply(batch.bound, &words);
-        if result != WriteResult::Refused
-            && let Some(b) = self.batches.get_mut(&id)
-        {
-            b.consumed = true;
+        if result == WriteResult::Refused {
+            batch.consumed = false;
         }
         result
     }

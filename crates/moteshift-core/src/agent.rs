@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Opaque local references. The connection epoch is deliberately not part of this key.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(test, derive(Hash))]
 pub struct Conversation {
     /// Paired machine, not its display name.
     pub device: u64,
@@ -102,6 +103,7 @@ pub enum Intent {
 
 /// Identifies a single operation independently of the current connection.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(test, derive(Hash))]
 pub struct Operation {
     /// Original destination.
     pub target: Conversation,
@@ -111,6 +113,7 @@ pub struct Operation {
 
 /// Evidence must be verified by the host adapter and refer to the original operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(test, derive(Hash))]
 pub enum Evidence {
     /// Includes empty lists, ambiguous errors and interrupted recovery.
     Unknown,
@@ -124,6 +127,7 @@ pub enum Evidence {
 
 /// Minimal pending journal. It never stores payloads or credentials.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(test, derive(Hash))]
 pub struct Journal {
     high_water: u64,
     pending: BTreeMap<Operation, Evidence>,
