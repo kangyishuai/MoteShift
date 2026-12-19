@@ -25,11 +25,9 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     let mut observed = Counts::from([
         ("panel", 0),
         ("background_enter", 0),
-        ("local_enter", 0),
         ("remote_enter", 0),
         ("submit", 0),
         ("target_enter", 0),
-        ("custom_key", 0),
     ]);
     let mut intended_panel = setup == "panel_open";
     for event in events {

@@ -41,6 +41,14 @@ class ReplayTests(unittest.TestCase):
             with self.subTest(events=events), self.assertRaises(ValueError):
                 replay.stimulus([{"rule": "panel", "setup": "native", "events": events}])
 
+    def test_absent_interfaces_never_earn_a_zero(self):
+        item = {"id": "handoff", "scenario": "T23", "expect": {"approve": 0, "host_handoff": 1}}
+        row = replay.compare([item], "1 runs=1000 host_handoff=1")[0]
+        self.assertEqual(row["unmeasured"], ["approve"])
+        self.assertNotIn("approve", row["observed"])
+        with self.assertRaises(ValueError):
+            replay.compare([item], "1 runs=1000 host_handoff=1 approve=1")
+
 
 if __name__ == "__main__":
     unittest.main()

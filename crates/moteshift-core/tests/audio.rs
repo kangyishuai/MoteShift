@@ -171,3 +171,42 @@ fn cancellation_overtaking_capture_never_opens_the_old_microphone() {
     assert!(!sender.cancel(SOURCE));
     assert_eq!(sender.state(), State::Recording);
 }
+#[test]
+fn release_and_busy_rejection_retire_the_delayed_start() {
+    let mut first = Sender::default();
+    assert!(!first.finish(SOURCE, Mode::Hold));
+    assert!(!first.start(SOURCE, Mode::Hold));
+    let mut busy = loaded();
+    assert!(!busy.start(NEXT, Mode::Hold));
+    assert!(busy.cancel(SOURCE));
+    assert!(!busy.start(NEXT, Mode::Hold));
+}
+#[test]
+fn three_recordings_finish_out_of_order_with_the_same_live_sender() {
+    let mut sender = Sender::default();
+    let mut rx = Receiver::new(SOURCE.epoch);
+    let mut pending = vec![];
+    for segment in 1..=3 {
+        let stream = Stream { segment, ..SOURCE };
+        assert!(sender.start(stream, Mode::Hold));
+        assert!(rx.open(stream, segment, 200));
+        assert!(sender.capture(Frame { stream, ..frame(0) }));
+        assert!(sender.finish(stream, Mode::Hold));
+        let Some(f) = sender.upload(stream) else {
+            panic!("upload")
+        };
+        assert!(rx.receive(f, segment));
+        assert!(!rx.finish(stream, 1, segment));
+        assert!(rx.deliver(segment).is_some());
+        assert!(rx.finish(stream, 1, segment));
+        let Some(detached) = sender.detach(stream) else {
+            panic!("detach")
+        };
+        pending.push((stream, detached));
+    }
+    for index in [1, 2, 0] {
+        let (id, job) = &mut pending[index];
+        assert!(job.accept_final(*id));
+        assert!(!job.accept_final(*id));
+    }
+}

@@ -59,3 +59,23 @@ fn main() -> std::result::Result<(), String> {
     }
     Ok(())
 }
+#[cfg(test)]
+mod tests {
+    use super::replay;
+    #[test]
+    fn a_pending_entry_is_not_a_fresh_delivery_permit() -> Result<(), &'static str> {
+        let result = replay("agent idle persist_pending reconnect_new_epoch submit_a")?;
+        assert_eq!(result["host_receipts"], 0);
+        assert_eq!(result["blocked_sessions"], 1);
+        let ok = replay("agent idle persist_pending submit_a host_received")?;
+        assert_eq!(ok["host_receipts"], 1);
+        Ok(())
+    }
+    #[test]
+    fn receiver_releases_after_the_final_frame() -> Result<(), &'static str> {
+        let result = replay("audio buffered release flush final start_next frame_next")?;
+        assert_eq!(result["next_delivery"], 1);
+        assert_eq!(result["mixed_frame"], 0);
+        Ok(())
+    }
+}

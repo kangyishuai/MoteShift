@@ -69,30 +69,40 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
         ("append", 0),
         ("wake", 0),
         ("new_submit", 0),
+        ("host_receipts", 0),
         ("other_allowed", 0),
         ("waking_query", 0),
         ("cancel_b", 0),
-        ("kill_process", 0),
         ("session_cancel", 0),
         ("host_handoff", 0),
         ("correct_target", 0),
-        ("reply", 0),
-        ("approve", 0),
-        ("interrupt", 0),
     ]);
     let mut store = Store::default();
     let mut current = Some(QUESTION);
     let mut sent_stop = None;
     let mut reserved = None;
+    let mut explicit_reservation = false;
     let mut delivered = false;
     for event in events {
         match *event {
-            "persist_pending" => reserved = store.begin(HERE, Intent::Start),
+            "persist_pending" => {
+                explicit_reservation = true;
+                reserved = store.begin(HERE, Intent::Start).zip(current);
+            }
             "submit_a" => {
-                let recorded = reserved.take().or_else(|| store.begin(HERE, Intent::Start));
-                if recorded.is_none() || store.disk.1.is_empty() {
-                    return Err("send without record");
+                let permit = if explicit_reservation {
+                    reserved.take()
+                } else {
+                    store.begin(HERE, Intent::Start).zip(current)
+                };
+                let Some((op, bound)) = permit else { continue };
+                if current != Some(bound)
+                    || op.target != bound.target
+                    || !store.disk.1.iter().any(|(o, _)| *o == op)
+                {
+                    continue;
                 }
+                increment(&mut results, "host_receipts");
                 if delivered {
                     increment(&mut results, "retries");
                 }
@@ -141,6 +151,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 reserved = None;
             }
             "reconnect" | "online" | "reconnect_new_epoch" => {
+                reserved = None;
                 current = Some(Request {
                     epoch: 2,
                     ..QUESTION

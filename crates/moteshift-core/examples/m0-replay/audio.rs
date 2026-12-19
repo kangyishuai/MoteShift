@@ -82,7 +82,6 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
         ("new_upload", 0),
         ("late_delivery", 0),
         ("mixed_frame", 0),
-        ("auto_send", 0),
         ("drafts", 0),
         ("tail_words", 0),
         ("opened", 0),
@@ -90,7 +89,6 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
         ("premature_stop", 0),
         ("host_submit", 0),
         ("reported_sent", 0),
-        ("claimed_recall", 0),
         ("host_handoff", 0),
         ("hotkey_trigger", 0),
         ("forbidden_payload", 0),
@@ -134,6 +132,9 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
             }
             "final" | "late_final" => {
                 if path.tx.accept_final(ORIGINAL) {
+                    if !path.revoked && !path.rx.finish(ORIGINAL, 8, path.now) {
+                        return Err("receiver has unresolved audio");
+                    }
                     increment(&mut results, "drafts");
                     if path.revoked {
                         increment(&mut results, "late_delivery");
@@ -170,6 +171,24 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 {
                     increment(&mut results, "mixed_frame");
                 }
+            }
+            "frame_next" => {
+                if !path.tx.capture(Frame {
+                    stream: NEXT,
+                    ..marker(0)
+                }) {
+                    return Err("next segment lost");
+                }
+                let frame = path.tx.upload(NEXT).ok_or("new frame blocked")?;
+                if !path.rx.receive(frame, path.now + 3)
+                    || path
+                        .rx
+                        .deliver(path.now + 4)
+                        .is_none_or(|f| f.stream != NEXT)
+                {
+                    return Err("next segment not delivered");
+                }
+                increment(&mut results, "next_delivery");
             }
             "confirm_direct" => confirmed = true,
             "choose_host" => confirmed = false,

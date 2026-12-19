@@ -195,3 +195,34 @@ fn full_book_keeps_the_first_draft_and_refuses_excess_instead_of_evicting() {
     assert!(book.discard(first.batch()));
     assert!(book.begin(target(), Mode::Single).is_some());
 }
+#[test]
+fn callbacks_cannot_cross_book_lifetimes() {
+    let mut a = Book::default();
+    let old = record(&mut a, target());
+    let mut b = Book::default();
+    let current = record(
+        &mut b,
+        Target {
+            machine: 2,
+            ..target()
+        },
+    );
+    assert!(!b.complete(old, "old destination"));
+    assert!(!b.discard(old.batch()));
+    assert!(b.complete(current, "new destination"));
+}
+#[test]
+fn undo_take_changes_ticket_and_ignores_in_flight_completion() {
+    let mut book = Book::default();
+    let old = record(&mut book, target());
+    assert!(book.complete(old, "original"));
+    let Some(inflight) = book.rerecord(old) else {
+        panic!("rerecord")
+    };
+    let Some(active) = book.undo_take(inflight) else {
+        panic!("undo")
+    };
+    assert_eq!(book.preview(active), Some("original"));
+    assert!(!book.complete(inflight, "overwritten"));
+    assert!(book.undo_take(active).is_none());
+}
