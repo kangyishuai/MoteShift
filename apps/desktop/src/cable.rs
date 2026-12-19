@@ -1,5 +1,6 @@
 //! Local virtual-input route. Only one approved remote microphone, no
 //! computer microphone fallback, no recognizer, audio files or WebView audio.
+mod network;
 mod output;
 use crate::session::Session;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -47,7 +48,9 @@ struct State {
     start: Instant,
     latest: AtomicU64,
     heartbeat: AtomicU64,
-    queue: crossbeam_queue::ArrayQueue<Frame>,
+    ui_until: AtomicU64,
+    queue: crossbeam_queue::ArrayQueue<(Instant, Frame)>,
+    gate: std::sync::OnceLock<moteshift::link::Switch>,
     count: AtomicUsize,
     consumed: AtomicUsize,
     stopped: AtomicBool,
@@ -63,7 +66,9 @@ impl Pipe {
             start: Instant::now(),
             latest: AtomicU64::new(0),
             heartbeat: AtomicU64::new(0),
+            ui_until: AtomicU64::new(u64::MAX),
             queue: crossbeam_queue::ArrayQueue::new(8),
+            gate: std::sync::OnceLock::new(),
             count: AtomicUsize::new(0),
             consumed: AtomicUsize::new(0),
             stopped: AtomicBool::new(false),
@@ -74,9 +79,34 @@ impl Pipe {
     }
     fn cancel(&self) {
         self.0.stopped.store(true, Ordering::Release);
+        if let Some(signal) = self.0.gate.get() {
+            signal.stop();
+        }
     }
     fn alive(&self) -> bool {
         !self.0.stopped.load(Ordering::Acquire)
+    }
+    fn permitted(&self) -> bool {
+        self.alive()
+            && (self.0.start.elapsed().as_millis() as u64) < self.0.ui_until.load(Ordering::Acquire)
+    }
+    fn renew_at(&self, now: u64) -> bool {
+        if !self.alive()
+            || self
+                .0
+                .ui_until
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |until| {
+                    (until > now).then_some(now + 300)
+                })
+                .is_err()
+        {
+            self.cancel();
+            return false;
+        }
+        self.alive()
+    }
+    fn renew(&self) -> bool {
+        self.renew_at(self.0.start.elapsed().as_millis() as u64)
     }
     fn present(&self) -> bool {
         let elapsed = self.0.start.elapsed().as_millis() as u64;
@@ -95,9 +125,19 @@ impl Pipe {
             self.0.tail.load(Ordering::Acquire) || self.0.finished.load(Ordering::Acquire);
         let max_wait = if closing && empty { 16500 } else { 300 };
         self.alive()
+            && elapsed < self.0.ui_until.load(Ordering::Acquire)
             && ticking
-            && elapsed < 165000
+            && elapsed < 260000
             && (last == 0 || elapsed.saturating_sub(last) < max_wait)
+    }
+    fn waiting_ack(&self) -> bool {
+        self.permitted()
+            && self.0.finished.load(Ordering::Acquire)
+            && self.0.count.load(Ordering::Acquire) == self.0.consumed.load(Ordering::Acquire)
+            && self.0.queue.is_empty()
+            && (self.0.start.elapsed().as_millis() as u64)
+                .saturating_sub(self.0.heartbeat.load(Ordering::Acquire))
+                < 1300
     }
     fn push(&self, seq: usize, frame: Frame) -> Result<()> {
         if !self.present()
@@ -109,7 +149,7 @@ impl Pipe {
                 .count
                 .compare_exchange(seq, seq + 1, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
-            || self.0.queue.push(frame).is_err()
+            || self.0.queue.push((Instant::now(), frame)).is_err()
         {
             self.cancel();
             return Err(BAD);
@@ -226,7 +266,8 @@ struct Live {
     job: String,
     target: String,
     pipe: Pipe,
-    output: output::Output,
+    output: Option<output::Output>,
+    remote: Option<network::Remote>,
     until: Instant,
     check: Instant,
     revision: u64,
@@ -240,6 +281,7 @@ pub struct Cable {
     nonce: Option<String>,
     armed_until: Option<Instant>,
     current: Option<Live>,
+    network: Option<network::Offer>,
     status: String,
     delivered: usize,
 }
@@ -261,6 +303,9 @@ impl Cable {
             .as_ref()
             .map(|c| c.check.min(c.until))
             .or(self.armed_until)
+            .into_iter()
+            .chain(self.network.as_ref().and_then(network::Offer::deadline))
+            .min()
     }
     pub fn state(&self) -> Value {
         let items = self
@@ -272,7 +317,7 @@ impl Cable {
         let sent = current
             .map(|v| v.pipe.0.consumed.load(Ordering::Acquire))
             .unwrap_or(self.delivered);
-        json!({"type":"cable","items":items,"token":self.nonce,"status":self.status,"active":self.active(),
+        json!({"type":"cable","items":items,"token":self.nonce,"network":self.network.as_ref().map(network::Offer::describe),"grant":self.network.as_ref().and_then(network::Offer::grant),"status":self.status,"active":self.active(),
             "job":current.map(|v|&v.job),"target":current.map(|v|&v.target),"phase":current.map(|v|&v.phase),
             "level":current.map(|v|v.volume),"ms":sent*15})
     }
@@ -281,11 +326,14 @@ impl Cable {
         self.feed.revoke();
         let _ = self.feed.set(None);
         self.choices.clear();
+        self.network = None;
         self.nonce = None;
         self.armed_until = None;
         if let Some(live) = self.current.take() {
             self.delivered = live.pipe.0.consumed.load(Ordering::Acquire);
-            let _ = s.call(json!({"type":"voice_cancel","job":live.job}));
+            if live.remote.as_ref().is_none_or(|r| r.transmitting()) {
+                let _ = s.call(json!({"type":"voice_cancel","job":live.job}));
+            }
             drop(live);
         }
         if !active {
@@ -305,10 +353,24 @@ impl Cable {
             || current.revision != s.revision
             || !s.store.settings().is_ok_and(|(v, _)| v == s.revision)
             || current.until <= Instant::now()
-            || !current.output.present()
+            || current.output.as_ref().is_some_and(|v| !v.present())
             || !current.pipe.alive()
         {
             return self.stop(s, BAD);
+        }
+        if !current.pipe.renew() {
+            return self.stop(s, BAD);
+        }
+        if let Some(remote) = current.remote.as_ref() {
+            if (remote.active() || !remote.transmitting())
+                && !remote.completed()
+                && !current.pipe.present()
+                && !(remote.transmitting() && current.pipe.waiting_ack())
+            {
+                return self.stop(s, BAD);
+            }
+            current.check = Instant::now() + Duration::from_millis(60);
+            return self.check_remote(s);
         }
         if current.pipe.completed() {
             return self.stop(s, "声音已交给所选虚拟设备。请在接收软件确认效果。");
@@ -336,11 +398,20 @@ impl Cable {
     pub fn handle(&mut self, s: &Session, r: &Value, busy: bool) -> Result<Option<Value>> {
         let generation = self.feed.1.load(Ordering::Acquire);
         let kind = r["type"].as_str().unwrap_or("");
+        if kind == "cable_dismiss" {
+            if let Some(offer) = &mut self.network {
+                offer.dismiss(r["grant"].as_str());
+            }
+            return Ok(Some(self.state()));
+        }
         if kind == "cable_stop" {
             self.stop(s, IDLE);
             return Ok(Some(self.state()));
         }
-        if !matches!(kind, "cable_list" | "cable_start") {
+        if !matches!(
+            kind,
+            "cable_list" | "cable_start" | "cable_network" | "cable_plan" | "cable_link"
+        ) {
             return Ok(None);
         }
         if busy
@@ -352,7 +423,11 @@ impl Cable {
         {
             return Err(OFF);
         }
+        if matches!(kind, "cable_network" | "cable_plan" | "cable_link") {
+            return self.network_request(s, kind, r, generation).map(Some);
+        }
         if kind == "cable_list" {
+            self.stop(s, IDLE);
             self.choices.clear();
             for item in output::list()? {
                 self.choices.push((token()?, item));
@@ -367,7 +442,8 @@ impl Cable {
             .into();
             return Ok(Some(self.state()));
         }
-        if self.armed_until.is_none_or(|t| Instant::now() >= t)
+        if self.network.is_some()
+            || self.armed_until.is_none_or(|t| Instant::now() >= t)
             || self.nonce.is_none()
             || r["token"] != json!(self.nonce)
         {
@@ -396,12 +472,17 @@ impl Cable {
             self.feed.set(None)?;
             return Err(BAD);
         }
+        if !pipe.renew() {
+            self.feed.set(None)?;
+            return Err(BAD);
+        }
         self.current = Some(Live {
             job: job.clone(),
             target: choice.label.clone(),
             pipe,
-            output,
-            until: Instant::now() + Duration::from_secs(165),
+            output: Some(output),
+            remote: None,
+            until: Instant::now() + Duration::from_secs(190),
             check: Instant::now() + Duration::from_millis(120),
             revision: s.revision,
             phase: "connecting".into(),
@@ -477,6 +558,17 @@ mod tests {
         assert!(pipe.fresh(5000, 10));
         assert!(!pipe.fresh(5500, 10));
         Ok(())
+    }
+    #[test]
+    fn healthy_audio_and_network_do_not_renew_a_lost_foreground_grant() {
+        let p = Pipe::new();
+        assert!(p.renew_at(1));
+        p.0.heartbeat.store(300, Ordering::Release);
+        assert!(p.fresh(300, 299));
+        assert!(!p.fresh(301, 300));
+        assert!(!p.renew_at(301));
+        assert!(!p.renew_at(302));
+        assert!(!p.alive());
     }
     #[test]
     fn full_buffer_bad_size_or_wrong_tail_fails_closed() -> Result<()> {

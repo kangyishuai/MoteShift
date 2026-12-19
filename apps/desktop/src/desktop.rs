@@ -618,9 +618,9 @@ pub fn launch() -> Result<()> {
                 if !cmd.starts_with("cable_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state") &&
                     let Some(report)=cable.stop(session,"当前操作已变化，停止转接"){tell(&view,report);}
                 let result = (|| {
-                    if matches!(cmd,"cable_start"|"cable_list") && cancelled{return Err("转接已取消");}
+                    if matches!(cmd,"cable_start"|"cable_list"|"cable_plan"|"cable_network"|"cable_link") && cancelled{return Err("转接已取消");}
                     if let Some(value)=cable.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy())?{
-                        if cmd=="cable_start"{media.close_group();}
+                        if matches!(cmd,"cable_start"|"cable_link"){media.close_group();}
                         return Ok(value);
                     }
                     if let Some(value)=pointer.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy())?{return Ok(value);}

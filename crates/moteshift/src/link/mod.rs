@@ -10,6 +10,7 @@ pub use identity::{Card, Identity, Pair};
 pub use route::{
     Acknowledgement, Command, Direction, Grants, Incoming, Receipt, Receiver, Selection, Sender,
 };
+pub use wire::sound;
 pub use wire::{
     Candidate, Channel, Inbound, Listener, Prepared, Switch, answer, exchange, receive,
 };
