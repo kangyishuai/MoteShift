@@ -15,6 +15,8 @@ use ureq::unversioned::{
     transport::{ConnectionDetails, Connector, DefaultConnector},
 };
 use zeroize::Zeroizing;
+mod change;
+pub use change::Change;
 
 const INVALID: &str = "请核对本机 OpenCode V2 的地址、会话编号和协议版本";
 const CHANGED: &str = "服务实例、工作目录或会话已变化，请回 OpenCode 核对";
@@ -128,14 +130,45 @@ struct List {
 
 /// Only whitelisted labels and counts are serializable. Project identity
 /// and directory never become browser state or application telemetry.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct Catalog {
+    #[serde(skip)]
+    lease: std::time::Instant,
+    #[serde(skip)]
+    auth: PasswordWitness,
+    #[serde(skip)]
+    link: Instance,
     #[serde(skip)]
     scope: String,
     fingerprint: String,
     selected: Option<Model>,
     choices: Vec<Model>,
     omitted: usize,
+}
+
+// Compare the two explicit credential choices in memory only. Do not
+// retain the password, a reusable digest, or any credential in the journal.
+struct PasswordWitness(Option<(ring::hmac::Key, ring::hmac::Tag)>);
+impl PasswordWitness {
+    fn capture(password: Option<&str>) -> Result<Self> {
+        let Some(value) = password else {
+            return Ok(Self(None));
+        };
+        let key =
+            ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &ring::rand::SystemRandom::new())
+                .map_err(|_| INVALID)?;
+        let tag = ring::hmac::sign(&key, value.as_bytes());
+        Ok(Self(Some((key, tag))))
+    }
+    fn matches(&self, password: Option<&str>) -> bool {
+        match (&self.0, password) {
+            (None, None) => true,
+            (Some((key, tag)), Some(value)) => {
+                ring::hmac::verify(key, value.as_bytes(), tag.as_ref()).is_ok()
+            }
+            _ => false,
+        }
+    }
 }
 
 // A short-lived, private HTTP pool with a single permitted connection.
@@ -159,6 +192,7 @@ impl Connector for OneConnection {
     }
 }
 
+#[derive(Clone)]
 struct Instance {
     origin: String,
     prefix: String,
@@ -166,14 +200,17 @@ struct Instance {
     agent: ureq::Agent,
 }
 impl Instance {
-    fn from_task(service: &Service, t: &Task, pin: Option<&str>) -> Result<Self> {
-        let reference = session_id(t)?.to_string();
-        let origin = origin(service)?;
-        let prefix = digest(&format!(
+    fn binding(service: &Service, reference: &str, origin: &str) -> String {
+        digest(&format!(
             "opencode-v2\0{}\0{origin}\0{reference}",
             service.id
         ))[..32]
-            .to_string();
+            .to_string()
+    }
+    fn from_task(service: &Service, t: &Task, pin: Option<&str>) -> Result<Self> {
+        let reference = session_id(t)?.to_string();
+        let origin = origin(service)?;
+        let prefix = Self::binding(service, &reference, &origin);
         if pin.is_some_and(|v| !v.starts_with(&prefix) || v.len() != 64) {
             return Err(CHANGED);
         }
@@ -211,13 +248,13 @@ impl Instance {
         if let Some(value) = &auth {
             request = request.header("Authorization", value.as_str());
         }
-        if !gate.valid() {
+        if !gate.can_read() {
             return Err(CANCEL);
         }
         let mut response = request
             .call()
             .map_err(|_| "无法连接指定的本机服务，请核对 OpenCode V2 是否已运行")?;
-        if !gate.valid() {
+        if !gate.can_read() {
             return Err(CANCEL);
         }
         match response.status().as_u16() {
@@ -234,7 +271,7 @@ impl Instance {
                 .read_to_vec()
                 .map_err(|_| INVALID)?,
         );
-        if !gate.valid() {
+        if !gate.can_read() {
             return Err(CANCEL);
         }
         serde_json::from_slice(&bytes).map_err(|_| INVALID)
@@ -324,6 +361,9 @@ impl Instance {
         }
         let fingerprint = format!("{}-{}", &scope[..8], &scope[32..40]);
         Ok(Catalog {
+            auth: PasswordWitness::capture(password)?,
+            link: self.clone(),
+            lease: std::time::Instant::now() + Duration::from_secs(60),
             scope,
             fingerprint,
             selected: info.model,
@@ -356,6 +396,9 @@ pub fn read_models(
     password: Option<&str>,
     gate: &Gate,
 ) -> Result<Catalog> {
+    if !gate.valid() {
+        return Err(CANCEL);
+    }
     let (rev, config) = db.settings()?;
     if rev != revision || !config.services.contains(service) {
         return Err(CHANGED);

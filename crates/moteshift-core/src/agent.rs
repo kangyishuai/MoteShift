@@ -99,6 +99,8 @@ pub enum Intent {
     Queue,
     /// Explicitly direct the current turn.
     Steer,
+    /// A separately approved setting for one session, never a prompt.
+    Configure,
 }
 
 /// Identifies a single operation independently of the current connection.
@@ -202,7 +204,9 @@ impl Journal {
             || !supported.contains(&wanted)
             || !matches!(
                 (busy, wanted),
-                (false, Intent::Start) | (true, Intent::Queue | Intent::Steer)
+                (false, Intent::Start)
+                    | (true, Intent::Queue | Intent::Steer)
+                    | (_, Intent::Configure)
             )
         {
             return None;

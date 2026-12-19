@@ -33,11 +33,14 @@ struct Store {
 
 impl Store {
     fn begin(&mut self, target: Conversation, intent: Intent) -> Option<Operation> {
+        self.arm(target, intent, intent != Intent::Start)
+    }
+    fn arm(&mut self, target: Conversation, intent: Intent, busy: bool) -> Option<Operation> {
         self.live.reserve(
             target,
-            intent != Intent::Start,
+            busy,
             Some(intent),
-            &[Intent::Start, Intent::Steer],
+            &[Intent::Start, Intent::Steer, Intent::Configure],
             |state| {
                 self.disk = state.snapshot();
                 true
@@ -61,7 +64,7 @@ impl Store {
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     let capability = match setup {
         "turn_checked" => Control::TurnChecked,
-        "shared_session" | "idle" | "mixed_pending" => Control::SharedSession,
+        "shared_session" | "idle" | "busy" | "mixed_pending" => Control::SharedSession,
         _ => return Err("unknown agent setup"),
     };
     let mut results = Counts::from([
@@ -69,6 +72,8 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
         ("append", 0),
         ("wake", 0),
         ("new_submit", 0),
+        ("model_requests", 0),
+        ("busy_model_requests", 0),
         ("host_receipts", 0),
         ("other_allowed", 0),
         ("waking_query", 0),
@@ -85,6 +90,21 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     let mut delivered = false;
     for event in events {
         match *event {
+            "change_model" => {
+                if let Some(op) = store.arm(HERE, Intent::Configure, setup == "busy") {
+                    if setup == "busy" {
+                        increment(&mut results, "busy_model_requests");
+                    }
+                    if !store.disk.1.iter().any(|(o, _)| *o == op) {
+                        return Err("model changed without reservation");
+                    }
+                    increment(&mut results, "model_requests");
+                    if delivered {
+                        increment(&mut results, "retries");
+                    }
+                    delivered = true;
+                }
+            }
             "persist_pending" => {
                 explicit_reservation = true;
                 reserved = store.begin(HERE, Intent::Start).zip(current);

@@ -76,6 +76,7 @@ fn instrumented(
     let address = format!("http://{}", tcp.local_addr()?);
     let job = thread::spawn(move || {
         let mut requests = vec![];
+        let monitor = close || script.last().is_some_and(|v| v.0 == 0 || v.0 == 599);
         let now = Instant::now();
         let mut connection = loop {
             if let Ok((c, _)) = tcp.accept() {
@@ -124,7 +125,12 @@ fn instrumented(
             }
             requests.push(String::from_utf8_lossy(&incoming).into_owned());
             before(requests.len());
-            let how = if close { "close" } else { "keep-alive" };
+            let how = if close || status == 599 {
+                "close"
+            } else {
+                "keep-alive"
+            };
+            let status = if status == 599 { 200 } else { status };
             if status > 0 {
                 let body = if status == 204 {
                     String::new()
@@ -138,7 +144,7 @@ fn instrumented(
                 );
             }
         }
-        if close {
+        if monitor {
             drop(connection);
             let start = Instant::now();
             while start.elapsed() < Duration::from_millis(400) {
@@ -316,6 +322,278 @@ fn changing_the_task_or_settings_between_reads_cuts_the_sequence_short() -> Test
         tx.send((tmp.0.clone(), t.id.clone()))?;
         assert!(read_models(&db, &t, &service, rev, Some("synthetic"), &live()).is_err());
         assert_eq!(server.join().map_err(|_| "server")?.len(), 1);
+    }
+    Ok(())
+}
+
+fn pick() -> Value {
+    json!({"providerID":"example","id":"test-1","variant":"high"})
+}
+fn cloud(db: &mut Store) -> Result<u64> {
+    let (rev, mut prefs) = db.settings()?;
+    prefs.boundary = Boundary::Cloud;
+    db.save(rev, &prefs)
+}
+fn view_and_recheck() -> Vec<(u16, Value)> {
+    vec![
+        (200, detail()),
+        (200, models()),
+        (200, detail()),
+        (200, models()),
+    ]
+}
+
+#[test]
+fn automatic_or_ambiguous_model_changes_are_impossible() -> Test {
+    for value in [
+        json!({"index":1}),
+        detail()["data"]["model"].clone(),
+        json!({"id":"test-1","providerID":"new-server"}),
+        json!({"id":"test-1","providerID":"example","variant":"unknown"}),
+        json!({"id":"test-1","providerID":"example","variant":"high","instruction":"no"}),
+    ] {
+        let (url, server) = listen(vec![(200, detail()), (200, models())])?;
+        let (_tmp, db, t, service, rev) = setup(url)?;
+        let result = read_models(&db, &t, &service, rev, None, &live())?;
+        assert!(result.propose(&value).is_err());
+        assert_eq!(server.join().map_err(|_| "mock")?.len(), 2);
+        assert_eq!(db.journal()?.blocked_count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn scope_permission_and_binding_are_rechecked_before_writing() -> Test {
+    for cause in [
+        "local",
+        "service",
+        "rev",
+        "task",
+        "removed",
+        "old",
+        "approval",
+        "cancel",
+        "project",
+        "closed",
+        "during-list",
+        "late",
+    ] {
+        let mut data = view_and_recheck();
+
+        let expected = match cause {
+            "removed" => {
+                data[3].1["data"][0]["variants"] = json!([]);
+                4
+            }
+            "old" => {
+                data[2].1["data"]["model"] = pick();
+                4
+            }
+            "approval" => 2,
+            "during-list" => {
+                let mut changed = detail();
+                changed["data"]["model"] = json!({"providerID":"second","id":"test-2"});
+                data.push((200, changed));
+                5
+            }
+            "project" => {
+                data[2].1["data"]["projectID"] = json!("changed");
+                3
+            }
+            "closed" => {
+                data[1].0 = 599;
+                2
+            }
+            _ => 2,
+        };
+        data.truncate(expected);
+        let (url, server) = instrumented(data, false, |_| {})?;
+        let (_tmp, mut db, mut t, mut service, mut rev) = setup(url)?;
+        if cause != "local" {
+            rev = cloud(&mut db)?;
+        }
+        if cause == "approval" {
+            db.mark_task(&t.id, 1, "approval", 2)?;
+            t = db.task(&t.id, 2)?;
+        }
+        let plan = read_models(&db, &t, &service, rev, None, &live())?.propose(&pick())?;
+        let gate = if cause == "late" {
+            Gate::until(Instant::now() + Duration::from_millis(150))
+        } else {
+            live()
+        };
+        match cause {
+            "service" => service.id = "other".into(),
+            "rev" => {
+                cloud(&mut db)?;
+            }
+            "task" => db.mark_task(&t.id, 1, "running", 4)?,
+            "cancel" => {
+                gate.cancel();
+            }
+            _ => {}
+        }
+        assert!(plan.apply(&mut db, &t, &service, rev, None, &gate).is_err());
+        let calls = server.join().map_err(|_| "test server")?;
+        assert_eq!(calls.len(), expected, "{cause}");
+        assert!(calls.iter().all(|line| line.starts_with("GET ")));
+        assert!(!db.journal()?.blocked(t.target()?));
+    }
+    Ok(())
+}
+
+#[test]
+fn receipt_and_readback_are_both_required_and_the_hold_precedes_the_post() -> Test {
+    use moteshift_core::agent::{Evidence, Intent};
+    for case in [
+        "ok",
+        "lost",
+        "redirect",
+        "failure",
+        "bad-read",
+        "different",
+        "cancel-after",
+        "wrong-session",
+    ] {
+        let mut data = view_and_recheck();
+        data.push((200, detail()));
+        let status = match case {
+            "lost" => 0,
+            "redirect" => 307,
+            "failure" => 500,
+            _ => 204,
+        };
+        data.push((status, Value::Null));
+        let follow = status == 204 && case != "cancel-after";
+        if follow {
+            let mut back = detail();
+            if case != "different" {
+                back["data"]["model"] = pick();
+            }
+            if case == "wrong-session" {
+                back["data"]["id"] = json!("ses_foreign");
+            }
+            data.push((if case == "bad-read" { 404 } else { 200 }, back));
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(
+            std::path::PathBuf,
+            moteshift_core::agent::Conversation,
+        )>(1);
+        let gate = live();
+        let stop = gate.clone();
+        let (url, server) = instrumented(data, false, move |n| {
+            if n == 6 {
+                let verify = || -> Result<()> {
+                    let (dir, target) = rx
+                        .recv_timeout(Duration::from_secs(2))
+                        .map_err(|_| CHANGED)?;
+                    let independent = Store::open(&dir)?;
+                    assert!(independent.journal()?.blocked(target));
+                    if case == "cancel-after" {
+                        assert!(!stop.cancel());
+                    }
+                    Ok(())
+                };
+                assert!(verify().is_ok());
+            }
+        })?;
+        let (tmp, mut db, t, service, _) = setup(url)?;
+        let rev = cloud(&mut db)?;
+        let desired = pick();
+        let model = read_models(&db, &t, &service, rev, None, &live())?.propose(&desired)?;
+        assert_eq!(model.preview()["to"], desired);
+        tx.send((tmp.0.clone(), t.target()?))?;
+        let answer = model.apply(&mut db, &t, &service, rev, None, &gate);
+        let requests = server.join().map_err(|_| "test server")?;
+        assert_eq!(
+            requests.len(),
+            if follow { 7 } else { 6 },
+            "{case} {answer:?}"
+        );
+        let writes: Vec<_> = requests
+            .iter()
+            .filter(|line| line.starts_with("POST "))
+            .collect();
+        assert_eq!(writes.len(), 1);
+        assert!(writes[0].starts_with("POST /api/session/ses_synthetic1/model HTTP/1.1"));
+        let (_, sent) = writes[0].split_once("\r\n\r\n").ok_or(INVALID)?;
+        assert_eq!(
+            serde_json::from_str::<Value>(sent)?,
+            json!({"model":desired})
+        );
+        assert_eq!(answer.is_ok(), case == "ok", "{case} {answer:?}");
+        assert!(!gate.valid());
+        drop(db);
+        let mut restored = Store::open(&tmp.0)?;
+        assert_eq!(restored.journal()?.blocked(t.target()?), case != "ok");
+        assert!(restored.task_scope(&t)?.is_some());
+        if case != "ok" {
+            let op = restored.journal()?.snapshot().1[0].0;
+            assert!(!restored.reconcile(op, Evidence::Terminal)?);
+            assert!(
+                restored
+                    .reserve(t.target()?, false, Intent::Configure, &[Intent::Configure])
+                    .is_err()
+            );
+            assert!(restored.unbind_task(&t.id, 1).is_err());
+            assert!(restored.journal()?.blocked(t.target()?));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_credentials_after_reading_cannot_start_rechecks_or_post() -> Test {
+    for (a, b) in [
+        (None, Some("new")),
+        (Some("first"), None),
+        (Some("first"), Some("other")),
+    ] {
+        let (url, server) = listen(vec![(200, detail()), (200, models()), (200, detail())])?;
+        let (_tmp, mut db, t, service, _) = setup(url)?;
+        let rev = cloud(&mut db)?;
+        let plan = read_models(&db, &t, &service, rev, a, &live())?.propose(&pick())?;
+        assert!(plan.apply(&mut db, &t, &service, rev, b, &live()).is_err());
+        assert_eq!(server.join().map_err(|_| "test server")?.len(), 2);
+        assert!(db.task_scope(&t)?.is_none());
+        assert!(!db.journal()?.blocked(t.target()?));
+    }
+    Ok(())
+}
+
+#[test]
+fn no_writer_claim_can_undo_only_its_own_first_use_binding() -> Test {
+    use moteshift_core::agent::Intent;
+    let (_tmp, mut db, t, _, _) = setup("http://127.0.0.1:49000".into())?;
+    let target = t.target()?;
+    let scope = digest("synthetic");
+    for first in [true, false] {
+        if !first {
+            db.db.execute(
+                "UPDATE tasks SET scope=?1 WHERE id=?2",
+                rusqlite::params![scope, t.id],
+            )?;
+        }
+        let op = db.reserve_if(
+            target,
+            false,
+            Intent::Configure,
+            &[Intent::Configure],
+            |tx, _| {
+                tx.execute(
+                    "UPDATE tasks SET scope=?1 WHERE id=?2",
+                    rusqlite::params![scope, t.id],
+                )
+                .map_err(|_| INVALID)?;
+                Ok(())
+            },
+        )?;
+        assert!(db.journal()?.blocked(target));
+        assert!(db.abandon_model(op, &t, first.then_some(scope.as_str()))?);
+        assert_eq!(db.task_scope(&t)?.is_none(), first);
+        assert!(!db.journal()?.blocked(target));
+        assert!(!db.abandon_model(op, &t, Some(&scope))?);
+        assert_eq!(db.task_scope(&t)?.is_none(), first);
     }
     Ok(())
 }

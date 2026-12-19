@@ -72,6 +72,7 @@ struct Seen {
 struct Permit {
     task: Task,
     models: Option<models::Read>,
+    switch: Option<Box<models::Switch>>,
     gate: Gate,
     view: u64,
     action: String,
@@ -358,8 +359,15 @@ impl Inbox {
         if self.running.is_some() || session.testing {
             return Err("当前只支持本机登记");
         }
+        let switch = if action == "switch_model" {
+            Some(self.choose_model(session, &task, r)?)
+        } else {
+            None
+        };
         let models = if action == "models" {
             Some(models::Read::new(session, &task, r)?)
+        } else if switch.is_some() {
+            None
         } else {
             if task.entry.provider != "codex" || codex::executable().is_none() {
                 return Err("当前只支持本机定位");
@@ -368,7 +376,7 @@ impl Inbox {
         };
         let blocked = session.store.journal()?.blocked(task.target()?);
         let body = match action {
-            "status" | "models" => String::new(),
+            "status" | "models" | "switch_model" => String::new(),
             "probe"
                 if !blocked
                     && task.can_queue()
@@ -396,13 +404,17 @@ impl Inbox {
             String::new()
         };
         self.probe = None;
+        let expires = switch
+            .as_ref()
+            .map_or_else(|| Instant::now() + Duration::from_secs(60), |v| v.until);
         let preview = json!({"token":nonce,"target":task,"body":body,"scope":scope.get(..12),
-                "models":models.as_ref().map(models::Read::summary)});
-        let expires = Instant::now() + Duration::from_secs(60);
+                "models":models.as_ref().map(models::Read::summary),"change":switch.as_ref().map(|c|c.summary()),
+                "remaining":expires.saturating_duration_since(Instant::now()).as_millis() as u64});
         let gate = self.abort.issue(expires)?;
         self.permit = Some(Permit {
             task,
             models,
+            switch,
             gate,
             view: session.view,
             action: action.to_string(),
@@ -445,6 +457,15 @@ impl Inbox {
             || (permit.action == "queue" && (permit.body != session.scratch || !task.can_queue()))
         {
             return Err("目标或草稿已变更，请重新核对");
+        }
+        if let Some(change) = permit.switch {
+            if permit.action != "switch_model" || r["change"] != change.summary() {
+                return Err("选择已经改变");
+            }
+            let job = permit.gate;
+            change.start(session, task, job.clone(), dir, send)?;
+            self.running = Some(job);
+            return Ok(());
         }
         if let Some(read) = permit.models {
             if permit.action != "models" || r["models"] != read.summary() {
@@ -789,6 +810,7 @@ mod tests {
         inbox.permit = Some(Permit {
             task,
             models: None,
+            switch: None,
             action: "status".into(),
             view: session.view,
             gate: gate.clone(),

@@ -145,13 +145,21 @@ fn busy_and_idle_delivery_do_not_substitute_for_one_another() {
             Some(Intent::Queue),
             Some(Intent::Steer),
             Some(Intent::Start),
+            Some(Intent::Configure),
         ] {
-            for supported in [Intent::Queue, Intent::Steer, Intent::Start] {
+            for supported in [
+                Intent::Queue,
+                Intent::Steer,
+                Intent::Start,
+                Intent::Configure,
+            ] {
                 let mut journal = Journal::default();
                 let op = journal.reserve(session(5), busy, intent, &[supported], |_| true);
                 let compatible = matches!(
                     (busy, intent),
-                    (true, Some(Intent::Queue | Intent::Steer)) | (false, Some(Intent::Start))
+                    (true, Some(Intent::Queue | Intent::Steer))
+                        | (false, Some(Intent::Start))
+                        | (_, Some(Intent::Configure))
                 );
                 assert_eq!(op.is_some(), compatible && intent == Some(supported));
             }

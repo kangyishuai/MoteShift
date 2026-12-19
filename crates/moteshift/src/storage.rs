@@ -270,7 +270,9 @@ impl Store {
         }
         // A reservation may already have reached the host. A negative event
         // from an older connection is never enough to undo a possible send.
-        if evidence == Evidence::NotReceived {
+        if evidence == Evidence::NotReceived || (op.target.device == 1 && op.target.host == 3) {
+            // A model switch is settled only by its issuing adapter, never
+            // by the generic ledger or a later snapshot of the same model.
             return Ok(false);
         }
         self.observe_link(op, evidence, None, None)
@@ -286,7 +288,31 @@ impl Store {
         if self.uncertain {
             return Err(BROKEN);
         }
-        let result = self.reconcile_tx(op, evidence, ticket, receipt);
+        let result = self.reconcile_tx(op, evidence, ticket, receipt, None);
+        if result.is_err() {
+            self.uncertain = true;
+        }
+        result
+    }
+
+    /// Only the writer that failed to claim its one-shot gate can provide
+    /// this negative evidence. Remove a first-use binding in the same commit.
+    pub(crate) fn abandon_model(
+        &mut self,
+        op: Operation,
+        task: &crate::tasks::Task,
+        created: Option<&str>,
+    ) -> Result<bool> {
+        if self.uncertain || task.entry.provider != "opencode" || task.target()? != op.target {
+            return Err(BROKEN);
+        }
+        let result = self.reconcile_tx(
+            op,
+            Evidence::NotReceived,
+            None,
+            None,
+            created.map(|scope| (task, scope)),
+        );
         if result.is_err() {
             self.uncertain = true;
         }
@@ -299,6 +325,7 @@ impl Store {
         evidence: Evidence,
         ticket: Option<&crate::tasks::Binding>,
         receipt: Option<&str>,
+        created: Option<(&crate::tasks::Task, &str)>,
     ) -> Result<bool> {
         let txn = self
             .db
@@ -339,6 +366,18 @@ impl Store {
         }
         if !live.observe(op, evidence, |_| true) {
             return Ok(false);
+        }
+        if let Some((task, scope)) = created {
+            let n = txn
+                .execute(
+                    "UPDATE tasks SET scope=NULL WHERE id=? AND scope=? AND provider='opencode'
+                   AND reference=? AND instance='local'",
+                    params![task.id, scope, task.entry.reference],
+                )
+                .map_err(|_| PERSIST)?;
+            if n != 1 {
+                return Err(BROKEN);
+            }
         }
         let sql = if evidence == Evidence::Queued {
             "UPDATE pending SET queued=1 WHERE serial=?1"

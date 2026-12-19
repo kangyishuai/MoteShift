@@ -122,6 +122,7 @@ const VOID: u8 = 2;
 #[derive(Clone)]
 pub struct Gate {
     phase: Arc<AtomicU8>,
+    no_follow_up: Arc<std::sync::atomic::AtomicBool>,
     expires: Instant,
 }
 impl Gate {
@@ -129,11 +130,13 @@ impl Gate {
     pub fn until(expires: Instant) -> Self {
         Self {
             phase: Arc::new(AtomicU8::new(WAIT)),
+            no_follow_up: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             expires,
         }
     }
     /// False means the transport may have received the request.
     pub fn cancel(&self) -> bool {
+        self.no_follow_up.store(true, Ordering::Release);
         self.phase
             .compare_exchange(WAIT, VOID, Ordering::AcqRel, Ordering::Acquire)
             != Err(SENT)
@@ -149,7 +152,15 @@ impl Gate {
             Ok(())
         }
     }
-    fn claim(&self) -> Result<()> {
+    // An issued change can still require a readback. Revocation cannot
+    // recall the first request, but must stop all subsequent reads.
+    pub(crate) fn has_time(&self, required: Duration) -> bool {
+        self.valid() && self.expires.saturating_duration_since(Instant::now()) > required
+    }
+    pub(crate) fn can_read(&self) -> bool {
+        !self.no_follow_up.load(Ordering::Acquire) && self.check().is_ok()
+    }
+    pub(crate) fn claim(&self) -> Result<()> {
         self.check()?;
         self.phase
             .compare_exchange(WAIT, SENT, Ordering::AcqRel, Ordering::Acquire)

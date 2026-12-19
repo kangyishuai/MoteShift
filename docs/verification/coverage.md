@@ -81,7 +81,7 @@
 | E05 | 有限 | [手动登记、提示和应用级定位](../engineering/activity.md) | 不把应用打开等同于定位到 Claude 会话 | T20 |
 | E06 | 有限 | [手动登记和兼容钩子提示](../engineering/activity.md) | 未直接控制 DeepSeek Harness 或执行 ACP 操作 | T20 T24 |
 | E07 | 有限 | [五类助手限时提示与单条 Codex 状态查询](../../apps/desktop/src/inbox.rs) | 部分宿主需适配器，未验证真实事件覆盖率 | T19 T25 |
-| E08 | 有限 | [OpenCode V2 会话选择与可用档位](../engineering/opencode.md) | 只读查询，实际使用模型未知，其他宿主需手动配置 | T14 T19 |
+| E08 | 有限 | [OpenCode V2 按会话核对并切换模型或档位](../engineering/opencode.md) | 实际步骤模型仍未知，其他宿主需手动配置 | T14 T19 T24 |
 
 ## F　双机互联
 

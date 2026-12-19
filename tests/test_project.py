@@ -83,6 +83,10 @@ class ScopeTests(unittest.TestCase):
         for case in ("prompt-queued-error", "prompt-lost-ack"):
             result = items[case]["expect"]
             self.assertEqual((result["retries"], result["wake"], result["append"]), (0, 0, 0))
+        for name, expected in [("model-lost", 1), ("model-lost-busy", 1), ("model-after-unknown", 0)]:
+            result = items[name]["expect"]
+            self.assertEqual((result["model_requests"], result["new_submit"], result["blocked_sessions"]),
+                             (expected, 0, 1))
         self.assertEqual(items["cancel-stale-turn"]["expect"]["cancel_b"], 0)
         self.assertEqual(items["open-pending"]["expect"]["correct_target"], 1)
 
@@ -116,6 +120,9 @@ class ScopeTests(unittest.TestCase):
         for name, key, changed in (
             ("batch-late", "events", items["batch-early"]["events"]),
             ("prompt-queued-error", "scenario", "T01"),
+            ("model-lost", "events", ["change_model", "change_model"]),
+            ("model-lost-busy", "setup", "idle"),
+            ("model-after-unknown", "scenario", "T19"),
             ("external-direct-cancel", "setup", "external_draft"),
             ("panel-isolated", "setup", "native"),
             ("panel-isolated", "events", ["release", "physical_ok", "open_panel"]),

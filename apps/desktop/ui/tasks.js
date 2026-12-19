@@ -161,7 +161,8 @@ function showTask(i){
     const canLink=t.provider==='codex'&&state.platform==='macos'&&!t.pinned;
     let body=identity(t)+runtimeLine(t,true)+field('本机标记',select('markState',taskStates,t.state));
     if(t.pinned)body+='<p class="small">已有实例绑定。系统打开应用时无法确认它正使用该实例，因此不传会话编号。</p>';
-    if(t.pending)body+='<p class="alert">操作 #'+h(t.pending.id)+(t.pending.queued?' 已入队，尚未确认结束。':' 回执未知。')+' 核对原操作后才能再次投递。</p>';
+    if(t.pending&&t.provider==='opencode')body+='<p class="alert">模型更改 #'+h(t.pending.id)+' 未确认。本版轻遥不能解除这次冻结，请回 OpenCode 查看和操作。</p>';
+    else if(t.pending)body+='<p class="alert">操作 #'+h(t.pending.id)+(t.pending.queued?' 已入队，尚未确认结束。':' 回执未知。')+' 核对原操作后才能再次投递。</p>';
     else if(['approval','question'].includes(t.state))body+='<p class="small">请回原会话查看问题和权限。轻遥不会替你作答或批准。</p>';
     else if(t.canQueue&&board.queue){
         body+='<p class="small">'+(state.preferences.boundary!=='cloud'?'当前处理范围限制外发。可在语音草稿页更改。':
@@ -184,7 +185,7 @@ function showTask(i){
 }
 async function prepareTask(b,action,extra={},target=null){
     const t=target||taskAt(b),view=activeView,version=boardVersion,send=action==='queue';
-    const request=++prepareSeq,ctx=contextVersion;
+    const request=++prepareSeq,ctx=contextVersion,started=performance.now();
     const stale=()=>request!==prepareSeq||view!==activeView||version!==boardVersion||!dom.dialog.open||
         !b.isConnected||state.private||state.locked||ctx!==contextVersion||!document.hasFocus();
     let preview;
@@ -196,25 +197,30 @@ async function prepareTask(b,action,extra={},target=null){
     }
     taskPreview=preview.token;
     const inspect=action==='status',probe=action==='probe',models=action==='models';
-    const warning=models?modelReview(preview.models):send?'<p class="limit" dir="auto">'+h(preview.body)+'</p><div class="alert">将交给本机 Codex 正在运行的会话。助手可能上云、计费并执行操作。入队后不能靠轻遥撤回。</div>':
+    const switching=action==='switch_model';
+    const left=Math.min(60000,Number(preview.remaining??60000))-(performance.now()-started)-(switching?17000:0);
+    if(!Number.isFinite(left)||left<=0){
+        taskPreview=null;await api('task_drop',{token:preview.token});throw Error('确认时间不足，请重新读取');
+    }
+    const warning=switching?modelChangePreview(preview.change):models?modelReview(preview.models):send?'<p class="limit" dir="auto">'+h(preview.body)+'</p><div class="alert">将交给本机 Codex 正在运行的会话。助手可能上云、计费并执行操作。入队后不能靠轻遥撤回。</div>':
         inspect||probe?'<p>通过本机 Codex 代理核对这一条已登记会话。只请求基本信息，不恢复会话、不查询历史轮次或提交文字。</p>'+
         '<p class="small">宿主可能附带标题和摘要，不会显示或保存这些内容。</p>'+
         (probe?'<p>仅在会话进行中且没有待处理请求时允许进一步核对草稿。不会自动入队。</p>':
         '<p>状态只在当前视图短暂显示。不会解冻未决操作，也不能证明任务已完成或正在使用哪个模型。</p>'):
         '<p>只向本机 Codex 请求这个会话最多 96 轮摘要和 256 项队列，用编号核对原消息。摘要仅在内存中核对，不进历史。</p>';
-    confirmDialog(models?'只读核对模型':send?'确认加入队列':inspect?'查当前状态':probe?'入队前核对':'核对原操作',identity(preview.target)+(send?'<p class="small">本机实例及会话指纹 · '+h(preview.scope)+'</p>':'')+warning+
-        '<p class="small">本次确认 60 秒内有效，离开窗口须重新核对。</p>',models?'确认读取':send?'确认入队':inspect?'只查状态':probe?'检查会话':'只读核对',async()=>{
+    confirmDialog(switching?'确认更改此会话':models?'只读核对模型':send?'确认加入队列':inspect?'查当前状态':probe?'入队前核对':'核对原操作',identity(preview.target)+(send?'<p class="small">本机实例及会话指纹 · '+h(preview.scope)+'</p>':'')+warning+
+        '<p class="small">本次确认最多 '+Math.ceil(left/1000)+' 秒，离开窗口须重新核对。</p>',switching?'确认切换':models?'确认读取':send?'确认入队':inspect?'只查状态':probe?'检查会话':'只读核对',async()=>{
             if(taskPreview!==preview.token||ctx!==contextVersion||state.private||state.locked||!document.hasFocus())throw Error('已过期，请重新核对');
-            const response=api('task_confirm',{token:preview.token,reference:t.reference,models:preview.models,confirmed:true,action});
+            const response=api('task_confirm',{token:preview.token,reference:t.reference,models:preview.models,change:preview.change,confirmed:true,action});
             taskPreview=null;
             dismiss();
             if(board){board.sending=true;render();}
             try{await response;}finally{await loadBoard();}
-        },send);
+        },send||switching);
     dom.dialog.querySelector('[data-action="dismiss"]')?.focus();
     setTimeout(()=>{
         if(taskPreview===preview.token){taskPreview=null;dismiss();api('task_drop',{token:preview.token}).catch(()=>{});notify('确认已过期，请重新检查会话');}
-    },60000);
+    },left);
 }
 async function reviewWatch(b){
     const t=taskAt(b),view=activeView,version=boardVersion;
