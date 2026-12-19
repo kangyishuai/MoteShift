@@ -858,6 +858,7 @@ pub fn launch() -> Result<()> {
                 closing=None;
                 // A missing tray is never a reason to drop unsaved data.
                 if !releasable&&!testing&&menu.is_none()&&(session.unsaved_content()||media.has_local_work()){
+                    if !session.private_context(){tell(&view, media.state());}
                     tell(&view,json!({"type":"error","message":"托盘不可用。请先处理草稿，或主动退出轻遥。"}));
                     return;
                 }
@@ -1019,8 +1020,19 @@ pub fn launch() -> Result<()> {
                 }
                 let sender = proxy.clone();
                 let before = peer.deadline().is_some();
+                let had_destination=media.destination_active();
                 let forward = proxy.clone();
                 let cmd=request["type"].as_str().unwrap_or("");
+                // A locked view may only reach the masked session dispatcher.
+                // Emergency still traverses every module to stop live work.
+                if session.locked && cmd!="emergency" {
+                    let reply = match session.handle(&request) {
+                        Ok(data) => json!({"seq":seq,"data":data,"page":opening}),
+                        Err(reason)=>json!({"seq":seq,"error":reason}),
+                    };
+                    tell(&view,reply);
+                    return;
+                }
                 peer.entered=peer_epoch;
                 let cancelled=entered!=barrier.current();
                 if cmd=="snapshot"&&!testing&&!session.monitored{
@@ -1125,8 +1137,10 @@ pub fn launch() -> Result<()> {
                     if menu.is_none(){display(&mut view,&mut generation);}
                     return;
                 }
-                if result.is_err()&&!session.private_context()&&
-                    (cmd.starts_with("destination_")||matches!(cmd,"voice_start"|"voice_retake"|"voice_retry"|"rewrite"|"rewrite_preview")){
+                let cancelled_picker=cmd=="destination_cancel"&&had_destination&&!media.destination_active();
+                let failed_update=result.is_err()&&(cmd.starts_with("destination_")||
+                    matches!(cmd,"save"|"voice_start"|"voice_retake"|"voice_retry"|"rewrite"|"rewrite_preview"));
+                if !session.private_context()&&(cancelled_picker||failed_update){
                     tell(&view,media.state());
                 }
                 if result.is_err()&&cmd=="draft"&&closing==Some(epoch){

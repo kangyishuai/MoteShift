@@ -187,6 +187,7 @@ impl Inventory {
 /// Name and title stay on this machine. Binding authorizes neither copying
 /// nor switching; each handoff is reviewed independently.
 pub struct Local {
+    source: String,
     _handles: HostHandles,
     row: Value,
     until: Instant,
@@ -204,6 +205,7 @@ impl Inventory {
             return Err(CHANGED);
         }
         Ok(Local {
+            source: self.stamp,
             _handles: self.handles,
             row: row.clone(),
             until: Instant::now() + WINDOW_TTL,
@@ -211,6 +213,9 @@ impl Inventory {
     }
 }
 impl Local {
+    pub fn matches_picker(&self, stamp: &Value) -> bool {
+        self.source == *stamp
+    }
     pub fn summary(&self) -> Value {
         json!({"app":self.row["app"],"title":self.row["title"],
             "remaining":self.until.saturating_duration_since(Instant::now()).as_secs()})
@@ -239,6 +244,7 @@ impl Local {
     #[cfg(test)]
     pub fn example(name: &str) -> Self {
         Self {
+            source: format!("picker-{name}"),
             _handles: HostHandles(false),
             row: json!({"app":name,"title":"synthetic"}),
             until: Instant::now() + WINDOW_TTL,

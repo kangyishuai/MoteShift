@@ -55,8 +55,13 @@ async function chooseDestination(){
             if(!target||destinationReview!==mark)throw Error('请选择一个仍在清单中的窗口');
             try{
                 const result=await call('bind',{...mark,...target,confirmed:true});
+                if(destinationReview!==mark||!dom.dialog.open||!valid()){
+                    if(destinationReview===mark)destinationReview=null;
+                    await api('destination_cancel',mark);
+                    return;
+                }
                 destinationReview=null;
-                if(valid()){voiceEvent(result);notify('已绑定本次去向，尚未切窗');}
+                voiceEvent(result);notify('已绑定本次去向，尚未切窗');
             }catch(e){clearDestinationReview();dismiss();throw e;}
         });
 }

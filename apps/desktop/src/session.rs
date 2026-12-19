@@ -240,12 +240,7 @@ impl Session {
 
     pub fn handle(&mut self, r: &Value) -> Result<Value> {
         let cmd = value(r, "type", 60)?;
-        if self.locked
-            && !matches!(
-                cmd,
-                "snapshot" | "unlock" | "unlock_step" | "emergency" | "device"
-            )
-        {
+        if self.locked && !matches!(cmd, "snapshot" | "unlock" | "unlock_step" | "emergency") {
             return Err("已锁定，请先在本机解锁");
         }
         match cmd {
