@@ -102,3 +102,40 @@ fn a_rejected_or_already_released_press_cannot_be_replayed() {
     }
     assert!(lease.begin(4, 4, 4, 900));
 }
+
+#[test]
+fn both_shortcut_edges_must_agree_for_every_origin_and_privacy_setting() {
+    use moteshift_core::input::{Opening, Origin, opening};
+    let origins = [
+        Origin::Unknown,
+        Origin::Private,
+        Origin::App(1),
+        Origin::App(2),
+    ];
+    let mut count = 0;
+    for restricted in [false, true] {
+        for down in origins {
+            for up in origins {
+                let result = opening(down, up, restricted);
+                if [down, up].contains(&Origin::Private) {
+                    assert_eq!(result, Opening::Private);
+                } else if let Origin::App(id) = down
+                    && up == down
+                {
+                    assert_eq!(result, Opening::Profile(id));
+                } else {
+                    assert_eq!(
+                        result,
+                        if restricted {
+                            Opening::Suppress
+                        } else {
+                            Opening::General
+                        }
+                    );
+                }
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 32);
+}

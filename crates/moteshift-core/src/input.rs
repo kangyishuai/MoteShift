@@ -250,3 +250,39 @@ impl<T: Eq> WindowPermit<T> {
         choice.filter(|_| authorized)
     }
 }
+
+/// Evidence for one edge of the optional shortcut that opens the workspace.
+/// It never authorizes control of the originating app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin<T> {
+    /// The adapter could not validate the original instance.
+    Unknown,
+    /// The app is on the local private list.
+    Private,
+    /// Exact application and instance observed on this edge.
+    App(T),
+}
+
+/// Only one result is allowed for the complete pair of edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opening<T> {
+    /// Do not bring draft contents into view on uncertain origin.
+    Suppress,
+    /// Open the private workspace after clearing sensitive material.
+    Private,
+    /// Use ordinary controls without applying any app override.
+    General,
+    /// Allow the same original app's local navigation preset.
+    Profile(T),
+}
+
+/// Private wins on either edge. Missing evidence cannot turn into a
+/// verified app. With a privacy list it also cannot reveal drafts.
+pub fn opening<T: Eq>(down: Origin<T>, up: Origin<T>, restricted: bool) -> Opening<T> {
+    match (down, up) {
+        (Origin::Private, _) | (_, Origin::Private) => Opening::Private,
+        (Origin::App(a), Origin::App(b)) if a == b => Opening::Profile(a),
+        _ if restricted => Opening::Suppress,
+        _ => Opening::General,
+    }
+}

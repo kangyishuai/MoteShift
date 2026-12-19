@@ -251,11 +251,15 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     if([cmd hasPrefix:@"vault"])return credential(r);
     NSDictionary *voiceReply=voiceAction(r);if(voiceReply)return voiceReply;
     if([cmd isEqual:@"invalidate"]){targets=nil;return ok();}
-    if([cmd isEqual:@"keyContext"]){
+    if([cmd isEqual:@"keyContext"]||[cmd isEqual:@"keyStamp"]){
         NSRunningApplication *front=NSWorkspace.sharedWorkspace.frontmostApplication;
         if(!front || front.processIdentifier==NSProcessInfo.processInfo.processIdentifier ||
             front.activationPolicy!=NSApplicationActivationPolicyRegular || !front.bundleIdentifier.length)return @{};
-        return @{@"name":front.localizedName?:front.bundleIdentifier,@"identity":front.bundleIdentifier};
+        NSDate *started=front.launchDate;
+        if(front.terminated || ![front isEqual:NSWorkspace.sharedWorkspace.frontmostApplication])return @{};
+        NSString *instance=started?[NSString stringWithFormat:@"%d:%.9f",(int)front.processIdentifier,started.timeIntervalSinceReferenceDate]:@"";
+        if([cmd isEqual:@"keyStamp"])return @{@"instance":instance};
+        return @{@"name":front.localizedName?:front.bundleIdentifier,@"identity":front.bundleIdentifier,@"instance":instance};
     }
     if([cmd isEqual:@"device"])return deviceSummary();
     if([cmd isEqual:@"windows"]||[cmd isEqual:@"peerWindows"])return @{@"items":listWindows(r[@"private"])};

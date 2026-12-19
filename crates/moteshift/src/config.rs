@@ -505,15 +505,35 @@ fn portable(key: &str, action: &str) -> bool {
     if reserved(key) {
         return false;
     }
+    // Only named built-ins are portable. A local app identity never
+    // becomes an inherited shortcut on another installation.
+    if let Some(scope) = key.strip_prefix("preset-v1:") {
+        return matches!(
+            scope,
+            "global" | "mac" | "windows" | "layer-browse" | "layer-voice" | "layer-agents"
+        ) && matches!(
+            action,
+            "browse"
+                | "voice"
+                | "agents"
+                | "browser"
+                | "editor"
+                | "document"
+                | "player"
+                | "presentation"
+        );
+    }
     let parts = key.split(':').collect::<Vec<_>>();
     matches!(
         parts.as_slice(),
-        ["global" | "mac" | "windows", _]
-            | [
-                "global" | "mac" | "windows" | "layer-browse" | "layer-voice" | "layer-agents",
-                _,
-                "tap" | "double" | "hold"
-            ]
+        [
+            "global" | "mac" | "windows" | "layer-browse" | "layer-voice" | "layer-agents",
+            _
+        ] | [
+            "global" | "mac" | "windows" | "layer-browse" | "layer-voice" | "layer-agents",
+            _,
+            "tap" | "double" | "hold"
+        ]
     ) && token(parts[1])
         && matches!(
             action,

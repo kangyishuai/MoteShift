@@ -4,6 +4,40 @@ use moteshift_core::input::{Binding, Edge, Isolation, Panel, Route};
 /// Synthetic native window and UU pass-through. A candidate adapter must
 /// separately prove that it can enforce Suppress for the entire gesture.
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
+    if matches!(setup, "source" | "private_list") {
+        use moteshift_core::input::{Opening, Origin, opening};
+        let mut counts = Counts::from([
+            ("named", 0),
+            ("generic", 0),
+            ("private", 0),
+            ("suppressed", 0),
+        ]);
+        let mut down = None;
+        for input in events {
+            match *input {
+                "down_a" => down = Some(Origin::App(1)),
+                "down_private" => down = Some(Origin::Private),
+                "down_unknown" => down = Some(Origin::Unknown),
+                "up_a" | "up_b" | "up_unknown" => {
+                    let Some(start) = down.take() else { continue };
+                    let end = match *input {
+                        "up_a" => Origin::App(1),
+                        "up_b" => Origin::App(2),
+                        _ => Origin::Unknown,
+                    };
+                    let key = match opening(start, end, setup == "private_list") {
+                        Opening::Suppress => "suppressed",
+                        Opening::General => "generic",
+                        Opening::Private => "private",
+                        Opening::Profile(_) => "named",
+                    };
+                    increment(&mut counts, key);
+                }
+                _ => return Err("unrecognized source edge"),
+            }
+        }
+        return Ok(counts);
+    }
     if setup == "one_window" {
         let mut permit = moteshift_core::input::WindowPermit::offer(vec![1, 2]).ok_or("fixture")?;
         let mut result = Counts::from([("selected", 0), ("wrong_window", 0), ("requested", 0)]);

@@ -1122,6 +1122,75 @@
         "blocked_sessions": 0,
         "wake": 0
       }
+    },
+    {
+      "id": "shortcut-same",
+      "rule": "panel",
+      "scenario": "T04",
+      "context": "同一个应用按下松开，重复松开不再切换",
+      "setup": "private_list",
+      "events": [
+        "down_a",
+        "up_a",
+        "up_a"
+      ],
+      "expect": {
+        "named": 1,
+        "generic": 0,
+        "private": 0,
+        "suppressed": 0
+      }
+    },
+    {
+      "id": "shortcut-other",
+      "rule": "panel",
+      "scenario": "T04",
+      "context": "无私密清单，唤起期间切换到同名程序，仅使用通用键位",
+      "setup": "source",
+      "events": [
+        "down_a",
+        "up_b"
+      ],
+      "expect": {
+        "named": 0,
+        "generic": 1,
+        "private": 0,
+        "suppressed": 0
+      }
+    },
+    {
+      "id": "shortcut-unknown",
+      "rule": "panel",
+      "scenario": "T04",
+      "context": "有私密应用清单，按下时无法核对实例，不显示旧草稿",
+      "setup": "private_list",
+      "events": [
+        "down_unknown",
+        "up_b"
+      ],
+      "expect": {
+        "named": 0,
+        "generic": 0,
+        "private": 0,
+        "suppressed": 1
+      }
+    },
+    {
+      "id": "shortcut-private",
+      "rule": "panel",
+      "scenario": "T04",
+      "context": "从私密应用按下，切换应用后松开仍进入隐私模式",
+      "setup": "private_list",
+      "events": [
+        "down_private",
+        "up_a"
+      ],
+      "expect": {
+        "named": 0,
+        "generic": 0,
+        "private": 1,
+        "suppressed": 0
+      }
     }
   ]
 }

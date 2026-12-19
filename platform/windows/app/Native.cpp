@@ -338,17 +338,23 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
     if(kind==L"foreground"||kind==L"inputs"||kind==L"inputs_clear"||kind==L"speech_stop"||kind==L"voice_start"||kind==L"voice_finish"||kind==L"voice_cancel"||kind==L"speak")
         return voiceAction(request,callback);
     if(kind==L"invalidate"){clearInventory();return done();}
-    if(kind==L"keyContext"){
+    if(kind==L"keyContext"||kind==L"keyStamp"){
+        const bool stampOnly=kind==L"keyStamp";
         DWORD pid=0;JsonObject current;
         auto window=GetForegroundWindow();
         if(!window||!GetWindowThreadProcessId(window,&pid)||!pid||pid==GetCurrentProcessId())return current;
         auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
         if(!process)return current;
         wchar_t path[32768]{};DWORD size=32768;
-        auto valid=QueryFullProcessImageNameW(process,0,path,&size);
+        const bool valid=stampOnly||QueryFullProcessImageNameW(process,0,path,&size)!=0;
+        FILETIME created{},closed{},kernel{},user{};
+        auto timed=GetProcessTimes(process,&created,&closed,&kernel,&user);
         CloseHandle(process);
-        if(!valid||!size||GetForegroundWindow()!=window)return current;
-        put(current,L"name",fs::path(path).stem().wstring());put(current,L"identity",path);
+        DWORD latest=0;
+        if(!valid||!size||GetForegroundWindow()!=window||!GetWindowThreadProcessId(window,&latest)||latest!=pid)return current;
+        if(!stampOnly){put(current,L"name",fs::path(path).stem().wstring());put(current,L"identity",path);}
+        if(timed)put(current,L"instance",std::to_wstring(pid)+L":"+std::to_wstring(created.dwHighDateTime)+
+            L":"+std::to_wstring(created.dwLowDateTime)+L":"+std::to_wstring(reinterpret_cast<UINT_PTR>(window)));
         return current;
     }
     if(kind==L"device")return devices();

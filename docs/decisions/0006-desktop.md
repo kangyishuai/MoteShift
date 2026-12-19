@@ -41,3 +41,15 @@
 2026-12-19，T01、T02、T05、T37。销毁通知可能晚于同一系统编号的新窗口。不能仅凭编号或历史计数决定关闭。程序在显示窗口前标记本次实例，Mac 用弱引用和窗口关闭通知，Windows 用仅限本线程窗口的子类标记。销毁时按标记清理。仅当当前实例仍存活才忽略复用编号的旧通知。标记异常时禁止将未知窗口视作原窗口，不尝试操作其他应用。
 
 Objective-C 的比较表达式直接装箱会得到 JSON 数字。原生层显式构造布尔值，Rust 继续区分计数和开关。隐藏窗口自检使用模拟权限和本程序焦点结果核对类型，不读取真实设备。若窗口创建、交接或通信失败，保留原安装，不发布新包。回退时须避免恢复已知的旧编号问题与焦点类型错误。
+
+## 唤起来源与键位预设
+
+2026-12-19 UTC。覆盖 B03、B05、B13、G03、I01 与 T04。旧版套用预设会覆盖同位置的个人设置，快捷键松开后才读取前台身份也可能绑定到后切换的应用。改为[单次检查来源](../../apps/desktop/src/keys.rs)，只在用户已注册并使用唤起组合键时检查。不轮询其他应用，不读窗口文字。按下和松开的事件回调各记录当时的进程标记，事件循环再核对当前实例。平台接口只允许所有者线程调用，取不到一致证据时视为未知。该判断不能排除操作系统交付前的延迟，或两次采样之间切离又切回。
+
+- Mac 使用 [frontmostApplication](https://developer.apple.com/documentation/appkit/nsworkspace/frontmostapplication)、进程号和 [launchDate](https://developer.apple.com/documentation/appkit/nsrunningapplication/launchdate)，持久键位按应用包标识区分。没有启动时间时不选应用专属键位。不能区分同一应用的不同文档和浏览器标签。
+- Windows 复核[前台窗口](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow)、进程号及[进程创建时间](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)。本机按可执行文件完整路径的摘要区分。路径、进程号和窗口句柄不发给页面，不进入备份。
+- 复核锁定的 `global-hotkey 0.11.0` 后，Windows 用注册窗口处理按下与松开。后者依赖 [WM_TIMER](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-timer) 消息，按[计时器线程约定](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-settimer)回到该窗口的线程。注册发生在轻遥事件线程。计时器在高负载时可能延迟，不把这次读取当成物理松手时刻。若更换依赖或线程模型，必须重验。
+- 页面只按显示名推荐，必须主动选中范围并明确保存。应用键位变动要匹配本次唤起标识。恢复、导入、切换隐私或失焦时撤销旧上下文。按下时记住当前映射和版本，失去原焦点或按键范围变化后取消。无法证明来源且有私密清单时跳过快捷键唤起。已确认私密来源仍按隐私规则处理。
+- [预设](../../apps/desktop/ui/presets.js)仅引用固定导航动作，保留手动设置及显式禁用。旧版本忽略新标识。通用、平台及内置层的受支持标识可迁移，应用键位只留本机。移除预设会恢复继承。代码可单独还原，无数据库迁移。
+
+[有限检查](../verification/model-checks.md)使用合成来源、临时库和模拟页面。不注册全局热键。真实权限、唤起回调所在线程、脱离焦点的时序、多进程应用和高权限窗口仍需实机验收。
