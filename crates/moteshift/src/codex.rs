@@ -1,6 +1,5 @@
 //! Minimal, explicitly invoked Codex proxy adapter. No user prompt is passed
 //! via process arguments. No automatic resume, creation, approval or retry.
-mod message;
 mod turn;
 use crate::{
     storage::{Result, Store},
@@ -98,7 +97,7 @@ fn pump(
         {
             return;
         }
-        let Some(message) = message::parse(&line) else {
+        let Some(message) = crate::response::parse(&line) else {
             return;
         };
         // No server-initiated request can receive a fabricated approval.
@@ -143,6 +142,10 @@ impl Gate {
         self.phase
             .compare_exchange(WAIT, VOID, Ordering::AcqRel, Ordering::Acquire)
             != Err(SENT)
+    }
+    /// Absolute expiry for the observation. UI delivery never renews it.
+    pub fn deadline(&self) -> Instant {
+        self.expires
     }
     /// True only before revocation, timeout or use.
     pub fn valid(&self) -> bool {

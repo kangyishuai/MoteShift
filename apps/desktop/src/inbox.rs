@@ -1,4 +1,5 @@
 //! Explicit local task list. Never infer authority from an app name or a window title.
+mod forms;
 mod models;
 use crate::session::Session;
 use moteshift::{
@@ -112,6 +113,7 @@ pub struct Inbox {
     pub abort: Abort,
     recent: BTreeMap<String, Seen>,
     catalog: Option<models::Snapshot>,
+    forms: Option<Box<forms::Sheet>>,
     turn: Option<LastTurn>,
     enrollment: Option<Enrollment>,
     watch: Option<Watch>,
@@ -147,6 +149,7 @@ pub enum Completion {
     Inspected(String, u64, Instant, Result<String>),
     Observed(String, u64, Instant, Result<codex::Runtime>),
     Models(Result<Box<models::Snapshot>>),
+    Forms(Result<Box<forms::Sheet>>),
     Turn(Origin, Instant, Result<codex::Turn>),
 }
 
@@ -184,6 +187,7 @@ impl Inbox {
         self.abort.stop();
         self.recent.clear();
         self.turn = None;
+        self.forms = None;
         self.catalog = None;
         self.enrollment = None;
         self.permit = None;
@@ -219,6 +223,9 @@ impl Inbox {
     }
 
     pub fn expire(&mut self, session: &Session) {
+        if self.forms.as_ref().is_some_and(|v| !v.valid(session)) {
+            self.forms = None;
+        }
         if self.turn.as_ref().is_some_and(|w| !w.valid(session)) {
             self.turn = None;
         }
@@ -267,6 +274,7 @@ impl Inbox {
             .into_iter()
             .chain(self.permit.as_ref().map(|p| p.expires))
             .chain(self.turn.as_ref().map(|w| w.until))
+            .chain(self.forms.as_ref().map(|w| w.until))
             .chain(self.catalog.as_ref().map(|m| m.expires))
             .chain(self.probe.as_ref().map(|v| v.3))
             .chain(self.recent.values().map(|v| v.at + Duration::from_secs(60)))
@@ -298,6 +306,12 @@ impl Inbox {
             self.running = None;
             return None;
         }
+        if let Completion::Forms(Ok(sheet)) = &complete
+            && !sheet.current(s)
+        {
+            self.running = None;
+            return None;
+        }
         Some(self.receive(complete))
     }
     fn receive(&mut self, complete: Completion) -> &'static str {
@@ -317,6 +331,9 @@ impl Inbox {
                     Ok(_) => "轮次信息已失效。",
                     Err(e) => e,
                 }
+            }
+            Completion::Forms(result) if gate.as_ref().is_some_and(Gate::valid) => {
+                self.receive_forms(result)
             }
             Completion::Models(result) if gate.as_ref().is_some_and(Gate::valid) => match result {
                 Ok(data) if Instant::now() < data.expires => {
@@ -397,6 +414,9 @@ impl Inbox {
             {
                 value["runtime"] = json!({"info":seen.runtime,"age":seen.at.elapsed().as_secs()});
             }
+            if let Some(info) = self.forms.as_ref().and_then(|v| v.summary(session, &task)) {
+                value["forms"] = info;
+            }
             if let Some(sheet) = &self.catalog
                 && sheet.valid(session)
                 && sheet.matches(&task)
@@ -443,7 +463,7 @@ impl Inbox {
         } else {
             None
         };
-        let models = if action == "models" {
+        let models = if matches!(action, "models" | "forms") {
             Some(models::Read::new(session, &task, r)?)
         } else if switch.is_some() {
             None
@@ -455,7 +475,7 @@ impl Inbox {
         };
         let blocked = session.store.journal()?.blocked(task.target()?);
         let body = match action {
-            "status" | "models" | "switch_model" | "turn" => String::new(),
+            "status" | "models" | "forms" | "switch_model" | "turn" => String::new(),
             "probe"
                 if !blocked
                     && task.can_queue()
@@ -490,6 +510,10 @@ impl Inbox {
                 "models":models.as_ref().map(models::Read::summary),"change":switch.as_ref().map(|c|c.summary()),
                 "remaining":expires.saturating_duration_since(Instant::now()).as_millis() as u64});
         self.turn = None;
+        self.forms = None;
+        if action == "forms" {
+            self.catalog = None;
+        }
         let gate = self.abort.issue(expires)?;
         self.permit = Some(Permit {
             task,
@@ -548,8 +572,13 @@ impl Inbox {
             return Ok(());
         }
         if let Some(read) = permit.models {
-            if permit.action != "models" || r["models"] != read.summary() {
+            if !matches!(permit.action.as_str(), "models" | "forms")
+                || r["models"] != read.summary()
+            {
                 return Err("连接参数已变化");
+            }
+            if permit.action == "forms" {
+                return self.begin_forms(read, session, task, permit.gate, dir, send);
             }
             return self.begin_models(read, session, task, permit.gate, dir, send);
         }
@@ -804,6 +833,7 @@ impl Inbox {
                     .call(navigation(&task, bound, cfg!(target_os = "macos")))
                     .map(Some);
             }
+            "task_view_forms" => return self.show_forms(session, r).map(Some),
             "task_prepare" => return self.prepare(session, r).map(Some),
             "task_confirm" => self.confirm(session, r, dir, send)?,
             _ => return Err("此任务操作不可用"),
@@ -1106,6 +1136,9 @@ mod tests {
             "task_open",
             "task_confirm",
             "task_interrupt",
+            "task_view_forms",
+            "task_answer",
+            "task_approve",
             "task_probe",
             "task_prepare",
             "task_settle",

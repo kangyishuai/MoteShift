@@ -27,7 +27,7 @@ function modelHostDialog(id,copy=false){
             await update({services});
         });
 }
-function modelSource(button){
+function modelSource(button,action='models'){
     const t=taskAt(button),hosts=modelHosts(),version=boardVersion;
     if(t.provider!=='opencode'||!hosts.length)throw Error('请先添加本机 OpenCode 服务');
     const options=Object.fromEntries(hosts.map(s=>[s.id,s.name+' · '+s.url]));
@@ -39,7 +39,7 @@ function modelSource(button){
             const host=hosts.find(s=>s.id===$('#modelHost').value);
             if(!host||version!==boardVersion)throw Error('请选择仍然有效的服务');
             const extra={config:state.revision,service:host.id,url:host.url,withPassword:$('#modelPassword').checked,reference:t.reference};
-            await prepareTask(dom.dialog.querySelector('[data-action="accept"]'),'models',extra,t);
+            await prepareTask(dom.dialog.querySelector('[data-action="accept"]'),action,extra,t);
         });
 }
 function modelReview(info){

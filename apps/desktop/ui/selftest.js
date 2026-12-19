@@ -49,6 +49,19 @@ async function checkLocalView(){
     check(!modelSwitchControls(modelTask,'').includes('nextModel'),'model-local');
     state.preferences.boundary='cloud';
     const box=document.createElement('div');
+    const fieldData={title:'<button>test</button>',choices:[{label:'<img src="x">'},{label:'B'},{label:'C'}],min:1,max:2,multi:true};
+    box.innerHTML=questionField(fieldData,1);
+    const marks=box.querySelectorAll('button'),fieldGroup=box.querySelector('fieldset');
+    check(!box.querySelector('img')&&marks.length===3&&marks[0].textContent.includes('<img')&&!box.querySelector('[aria-pressed=true]'),'form-labels');
+    check(toggleChoice(marks[0],fieldGroup)&&toggleChoice(marks[1],fieldGroup)&&!toggleChoice(marks[2],fieldGroup),'form-limit');
+    check(toggleChoice(marks[1],fieldGroup)&&toggleChoice(marks[2],fieldGroup),'form-clear');
+    fieldGroup.dataset.many='false';
+    check(toggleChoice(marks[1],fieldGroup)&&box.querySelectorAll('[aria-pressed=true]').length===1,'form-single');
+    const viewOwner={id:'fake-task',revision:1,provider:'opencode',reference:'ses_1'};
+    const viewNode=document.createElement('div');
+    Object.assign(viewNode.dataset,{owner:viewOwner.id,reference:viewOwner.reference,revision:'1',config:String(state.revision)});
+    check(matchesQuestions(viewNode,{items:[viewOwner]})&&!matchesQuestions(viewNode,{items:[]})&&
+        !matchesQuestions(viewNode,{items:[{...viewOwner,revision:2}]})&&!matchesQuestions(viewNode,{items:[{...viewOwner,id:'other'}]}),'form-identity');
     box.innerHTML=modelSwitchControls(modelTask,'');
     check(box.querySelector('select')?.value===''&&box.querySelectorAll('option').length===2&&!box.querySelector('[value="m0"]'),'model-explicit');
     check(!modelSwitchControls({...modelTask,pending:{}},'').includes('nextModel')&&!modelSwitchControls({...modelTask,state:'approval'},'').includes('nextModel'),'model-hold');
@@ -105,8 +118,9 @@ async function checkLocalView(){
     check(!$('.task-list b b')&&$('.task-list b')?.textContent===item.title,'escape');
     const key=taskKey(list.items[0]);
     await denied('task_probe',{...key,confirmed:true});
+    for(const keyName of ['task_view_forms','task_answer','task_approve'])await denied(keyName,{...key,identity:'old',confirmed:true});
     await denied('task_interrupt',{...key,confirmed:true,token:'old'});
-    for(const action of ['status','probe','queue','check','turn'])await denied('task_prepare',{...key,action});
+    for(const action of ['status','probe','queue','check','turn','forms'])await denied('task_prepare',{...key,action});
     const seen={provider:'codex',runtime:{info:{state:'both'},until:performance.now()+1000}};
     check(runtimeText(seen).includes('答复和审批'),'runtime-summary');
     seen.runtime.until=0;

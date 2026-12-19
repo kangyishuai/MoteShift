@@ -1,5 +1,5 @@
 //! Reject ambiguous JSON before selecting any identity, status or receipt.
-//! serde_json bounds nesting; the reader also bounds bytes and frame count.
+//! serde_json bounds nesting. Transport readers also limit response sizes.
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -56,7 +56,7 @@ impl<'de> Visitor<'de> for Object {
     }
 }
 
-pub(super) fn parse(bytes: &[u8]) -> Option<Value> {
+pub(crate) fn parse(bytes: &[u8]) -> Option<Value> {
     let Unique(value) = serde_json::from_slice(bytes).ok()?;
     value.is_object().then_some(value)
 }

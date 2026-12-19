@@ -59,6 +59,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/guide.js"),
     "\n",
+    include_str!("../ui/forms.js"),
+    "\n",
     include_str!("../ui/models.js"),
     "\n",
     include_str!("../ui/updates.js"),
@@ -1201,7 +1203,7 @@ pub fn launch() -> Result<()> {
                     if matches!(cmd,"task_watch_help"|"task_watch_start") && (cancelled||service_epoch!=service_gate.epoch()){
                         return Err("本次状态接收已取消");
                     }
-                    if matches!(cmd,"task_prepare"|"task_confirm")&&(cancelled||service_epoch!=service_gate.epoch()){
+                    if matches!(cmd,"task_prepare"|"task_confirm"|"task_view_forms")&&(cancelled||service_epoch!=service_gate.epoch()){
                         return Err("本次助手操作已取消");
                     }
                     if cmd=="desktop_quit"{

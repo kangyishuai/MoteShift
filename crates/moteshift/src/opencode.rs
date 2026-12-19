@@ -15,6 +15,8 @@ use ureq::unversioned::{
     transport::{ConnectionDetails, Connector, DefaultConnector},
 };
 use zeroize::Zeroizing;
+mod forms;
+pub use forms::{Forms, read_forms};
 mod change;
 pub use change::Change;
 
@@ -242,6 +244,16 @@ impl Instance {
         password: Option<&str>,
         gate: &Gate,
     ) -> Result<T> {
+        let bytes = self.read(suffix, password, gate, LIMIT)?;
+        serde_json::from_slice(&bytes).map_err(|_| INVALID)
+    }
+    fn read(
+        &self,
+        suffix: &str,
+        password: Option<&str>,
+        gate: &Gate,
+        limit: u64,
+    ) -> Result<Zeroizing<Vec<u8>>> {
         let url = format!("{}{suffix}", self.origin);
         let mut request = self.agent.get(&url).header("Accept", "application/json");
         let auth = header(password)?;
@@ -267,14 +279,14 @@ impl Instance {
             response
                 .body_mut()
                 .with_config()
-                .limit(LIMIT)
+                .limit(limit)
                 .read_to_vec()
                 .map_err(|_| INVALID)?,
         );
         if !gate.can_read() {
             return Err(CANCEL);
         }
-        serde_json::from_slice(&bytes).map_err(|_| INVALID)
+        Ok(bytes)
     }
     fn session(
         &self,

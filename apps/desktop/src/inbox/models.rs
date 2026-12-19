@@ -37,7 +37,7 @@ impl Read {
         json!({"url":self.service.url,"service":self.service.id,"withPassword":self.with_password})
     }
 
-    fn secret(&self, s: &Session, gate: &Gate) -> Result<Option<Zeroizing<String>>> {
+    pub(super) fn secret(&self, s: &Session, gate: &Gate) -> Result<Option<Zeroizing<String>>> {
         if s.testing
             || s.private_context()
             || !gate.valid()
