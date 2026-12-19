@@ -28,7 +28,18 @@ fn mock(response: String) -> std::io::Result<(Service, std::thread::JoinHandle<V
             }
             std::thread::sleep(Duration::from_millis(5));
         };
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        // The listener polls for cancellation. Accepted sockets can inherit
+        // that mode on Windows. Wait for the complete request on every OS.
+        if stream.set_nonblocking(false).is_err()
+            || stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .is_err()
+            || stream
+                .set_write_timeout(Some(Duration::from_secs(2)))
+                .is_err()
+        {
+            return vec![];
+        }
         let mut bytes = Vec::new();
         let mut chunk = [0u8; 4096];
         while let Ok(n) = stream.read(&mut chunk) {
