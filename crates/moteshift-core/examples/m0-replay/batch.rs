@@ -3,7 +3,7 @@ use moteshift_core::draft::{Book, Mode, Target, Ticket, WriteResult, Writer};
 
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     let writer = match setup {
-        "continuous" => Writer::Conditional,
+        "continuous" | "editor" => Writer::Conditional,
         "paste" => Writer::Paste,
         _ => return Err("unknown batch setup"),
     };
@@ -24,6 +24,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     let mut starts = Vec::new();
     let mut results = Counts::from([
         ("wrong_recipient", 0),
+        ("editor_writes", 0),
         ("early_write", 0),
         ("auto_write", 0),
         ("revived_batch", 0),
@@ -91,6 +92,22 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
             }
             // No focus notification reaches the core before the write attempt.
             "focus_changed" => focus.window += 1,
+            "move_cursor" => focus.selection += 1,
+            "edit_document" => focus.edit += 1,
+            "commit_editor" | "commit_no_ack" if setup == "editor" => {
+                let batch = first.ok_or("missing editor selection")?.batch();
+                book.write(batch, writer, |bound, _| {
+                    if bound != focus {
+                        return WriteResult::Refused;
+                    }
+                    increment(&mut results, "editor_writes");
+                    if *event == "commit_no_ack" {
+                        WriteResult::Unknown
+                    } else {
+                        WriteResult::Applied
+                    }
+                });
+            }
             "attempt_write" => {
                 book.write(
                     first.ok_or("missing target")?.batch(),

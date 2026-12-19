@@ -54,7 +54,7 @@
 | C07 | 延后 | [使用外部本机识别接口](../engineering/dictation.md) | 不自带模型，体积和常驻成本另评 | T13 |
 | C08 | 接入 | [整段请求、字段映射和单独确认的本机实时识别](../engineering/dictation.md) | 实时限指定 C++ 接口与遥控器。实机、服务互通与准确率待验 | T13 T14 T30 T34 |
 | C09 | 有限 | [受处理范围限制的外部识别服务](../../crates/moteshift/src/services.rs) | 未使用真实付费接口，凭据和出口待验 | T13 |
-| C10 | 有限 | [应用内草稿条件写入，确认复制并返回](../../apps/desktop/src/media/destination.rs) | 未核实编辑版本的外部框只能手动粘贴 | T07 |
+| C10 | 有限 | [本机草稿、复制返回和 VS Code 单次插入](../engineering/editor.md) | 仅限协作扩展，普通窗口手动粘贴。实际宿主未验 | T07 T09 |
 | C11 | 接入 | [开始前固定返回窗口，目标变化封存旧段](../../apps/desktop/src/media/destination.rs) | 真机控件、标题变化及焦点切换需核对 | T09 T27 |
 | C12 | 接入 | [并行处理、按开始顺序复核合并](../../apps/desktop/src/media/segments.rs) | 缺段和失败时不跨越缺口自动写入 | T08 T10 |
 
@@ -111,7 +111,7 @@
 | H01 | 接入 | [前台练习只看计数与预演](../../crates/moteshift-core/src/practice.rs) | 系统原键仍可能生效 | T03 T28 |
 | H02 | 有限 | [失焦、掉线、撤权、超时停止相关路径](../../apps/desktop/src/desktop.rs) | 真实两端中止与恢复后不重放待验 | T06 T29 T32 |
 | H03 | 接入 | [封存旧批、选段复核和手动复制返回](../../apps/desktop/src/media/destination.rs) | 外部窗口仅请求置顶，核实焦点变化 | T09 |
-| H04 | 有限 | [撤回最近一次采用，恢复原选区](../../apps/desktop/src/session.rs) | 不撤回外部应用或用户之后的编辑 | T07 T17 |
+| H04 | 有限 | [恢复草稿原选区及核对本次编辑器插入](../engineering/editor.md) | 后续编辑后禁止回删，普通外部应用不撤回 | T07 T09 T17 |
 | H05 | 接入 | [预览目标与正文，确认一次有效](../../apps/desktop/src/inbox.rs) | 对照伪造目标、过期、失焦和回执缺失 | T22 T23 T24 T33 |
 | H06 | 接入 | [口袋锁、托盘与分步解锁](../../apps/desktop/src/session.rs) | 复核真机连续按键和三十分钟误触 | T05 |
 

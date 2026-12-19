@@ -6,7 +6,7 @@ function destinationTile(){
     const disabled=voiceStatus.phase==='idle'&&current?'':'disabled';
     if(!active)return '<div class="spread destination-row">'+
         '<div class="line">'+icon('windows',18)+'<span class="small">去向 · 仅留在轻遥</span></div>'+
-        btn('destinationList','选返回窗口','plus','chip',disabled)+'</div>';
+        '<div class="actions">'+btn('offerEditor','交给编辑器','note','chip',disabled)+btn('destinationList','选返回窗口','plus','chip',disabled)+'</div></div>';
     return '<div class="destination-row"><div class="spread"><div class="line">'+tile('windows')+
         '<div><strong>'+h(active.app)+'</strong><small>'+h(active.title)+'</small></div></div>'+
         btn('destinationClear','解除','','quiet chip',disabled)+'</div>'+

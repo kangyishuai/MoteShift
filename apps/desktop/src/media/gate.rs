@@ -124,12 +124,18 @@ impl Gate {
             )
         ) {
             self.invalidate(false, |p| {
-                matches!(p.service.as_str(), "@realtime" | "@stream-preview")
+                matches!(
+                    p.service.as_str(),
+                    "@realtime" | "@stream-preview" | "@editor"
+                )
             });
         }
         match r["type"].as_str() {
             Some("lock" | "private" | "emergency" | "rollback" | "import_apply" | "save") => {
                 self.revoke()
+            }
+            Some("editor_drop") => {
+                self.invalidate(false, |p| p.service == "@editor" && r["token"] == p.job)
             }
             Some("live_drop") => self.invalidate(false, |p| {
                 p.service == "@stream-preview" && r["token"] == p.job

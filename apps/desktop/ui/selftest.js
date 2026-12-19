@@ -226,6 +226,15 @@ async function checkLocalView(){
     await denied('ime_adopt',applyInput);
     state=await api('undo_draft',{edit:adopted.edit,before:adopted.draft});render();
     check(state.draft==='打开设置','ime-restored');
+    const editorProof='MS1-12345-'+'a'.repeat(32)+'-'+'b'.repeat(32);
+    check(validCode(editorProof)&&!validCode(editorProof.replace('12345','123'))&&!validCode('ws://example.invalid'),'editor-code');
+    const intro=editorSpan(),expected={token:'test',span:intro,body:intro.text,remaining:60000,location:{name:'<img>.txt',line:1,column:2,version:3}};
+    const offer={token:expected.token,span:intro};
+    check(matchEditor(offer,expected)&&!matchEditor(offer,{...expected,body:'extra'+intro.text})&&!matchEditor(offer,{...expected,token:'previous'}),'editor-target');
+    check(!editorInfo(expected.location).includes('<img>'),'editor-label');
+    for(const type of ['editor_begin','editor_connect','editor_send']){
+        await denied(type,{span:intro,confirmed:true,code:'invalid',token:'synthetic'});
+    }
     const cmd=await api('command_preview',{span:editorSpan()});
     check(cmd.page==='settings'&&page==='voice','preview');
     for(const type of ['task_command_list','task_command_probe','task_command_review']){

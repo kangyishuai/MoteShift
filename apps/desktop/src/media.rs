@@ -2,6 +2,8 @@
 mod computer;
 mod destination;
 mod diagnostics;
+mod editor;
+pub use editor::EditorEvent;
 mod gate;
 mod ime;
 mod narration;
@@ -115,6 +117,7 @@ pub struct Media {
     observation: std::cell::Cell<u64>,
     reports: diagnostics::Reports,
     live: realtime::Live,
+    editor: editor::Transfer,
     narration: narration::Narration,
     input: Option<ime::Input>,
     computer: Option<computer::Panel>,
@@ -221,6 +224,7 @@ impl Media {
             .chain(self.versions.deadline())
             .chain(self.narration.deadline())
             .chain(self.live.deadline())
+            .chain(self.editor.deadline())
             .chain(self.computer.as_ref().map(computer::Panel::deadline))
             .chain(self.mics.as_ref().map(|v| v.until))
             .chain(self.battery.map(|(_, t)| t + Duration::from_secs(120)))
@@ -254,6 +258,7 @@ impl Media {
         self.versions.expire(session);
         self.narration.expire(session, self.destination_number());
         self.live.expire(session, self.destination_number());
+        self.editor.expire(session, self.destination_number());
         if self
             .preview
             .as_ref()
@@ -300,7 +305,8 @@ impl Media {
     }
     #[cfg(any(target_os = "macos", windows))]
     pub fn command_ready(&self) -> bool {
-        !self.capturing()
+        !self.editor_busy()
+            && !self.capturing()
             && !self.has_input()
             && !self.speech_active()
             && self.group.is_none()
@@ -313,7 +319,8 @@ impl Media {
     }
 
     pub fn needs_foreground(&self) -> bool {
-        self.capture.is_some()
+        self.editor_busy()
+            || self.capture.is_some()
             || self.has_input()
             || self.speech_active()
             || self.preview.is_some()
@@ -352,6 +359,7 @@ impl Media {
     pub fn stop(&mut self, session: &Session, clear: bool) {
         self.cancel_stream(session, "实时听写已停止");
         self.live.retire();
+        self.editor.stop();
         self.input = None;
         self.end_panel(session, "已停止");
         if self.mics.take().is_some() {

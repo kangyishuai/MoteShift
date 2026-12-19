@@ -2,7 +2,7 @@
 
 ## 本机准备
 
-从可信源克隆仓库，按 [Rust 安装说明](https://www.rust-lang.org/tools/install)准备 rustup，确保 Git 与 Python 可用。工具脚本兼容 Python 3.9 及以上，建议使用仍获安全维护的 Python 3.12。Rust 版本以 [rust-toolchain.toml](rust-toolchain.toml) 为准。
+从可信源克隆仓库，按 [Rust 安装说明](https://www.rust-lang.org/tools/install)准备 rustup，确保 Git、Python 与 [Node.js](https://nodejs.org/) 20 或更新版本可用。编辑器测试只调用 Node.js 内置模块，不需要 npm 安装、VS Code 或真实文件。工具脚本兼容 Python 3.9 及以上，建议使用仍获安全维护的 Python 3.12。Rust 版本以 [rust-toolchain.toml](rust-toolchain.toml) 为准。
 
 - macOS 需要 Apple Silicon 和 Command Line Tools。正式打包和签名时另验 Xcode 与 Developer ID。
 - Windows 需要 x64 MSVC 构建工具和 Windows SDK。全程保留安全启动。普通工程检查不需要管理员权限、蓝牙、显卡或音频设备。
@@ -21,7 +21,7 @@ Windows 将 `python3` 换为 `py -3 -X utf8`。工具脚本只依赖标准库。
 
 | 命令参数，前缀为 `python3 tools/dev.py` | 检查内容 |
 |---|---|
-| `doctor` | Git、Python、Rust 主机目标、Cargo、rustfmt 和 Clippy |
+| `doctor` | Git、Python、Node.js、Rust 主机目标、Cargo、rustfmt 和 Clippy |
 | `verify` | [功能核对表](docs/verification/coverage.md)与场景对应、Git 索引中已有路径的工作区内容、需求原文、场景关系、反例清单、本地链接、工作流引用和隐私提示 |
 | `staged` | 读取暂存区真实字节，可识别工作区改过但暂存区未改的敏感内容 |
 | `test` | 仓库工具的单元测试，正向与拒绝样例 |
