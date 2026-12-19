@@ -384,3 +384,41 @@ fn stream_profiles_have_a_separate_limit_and_cannot_be_routed_as_default() -> Te
     assert!(prefs.validate().is_err());
     Ok(())
 }
+
+#[test]
+fn preset_links_migrate_without_private_app_identity_and_keep_personal_overrides() -> Test {
+    let mut local = Preferences::default();
+    for (k, v) in [
+        ("preset-v1:global", "browser"),
+        ("preset-v1:mac", "document"),
+        ("preset-v1:windows", "editor"),
+        ("preset-v1:layer-browse", "player"),
+        ("layer-voice:left", "off"),
+        ("preset-v1:app-local", "presentation"),
+        ("app-local:left:tap", "off"),
+        ("global:right:tap", "voice"),
+        ("preset-v1:layer-unknown", "editor"),
+        ("preset-v1:layer-voice", "unlisted"),
+    ] {
+        local.bindings.insert(k.into(), v.into());
+    }
+    local.validate()?;
+    let encoded = local.backup()?;
+    assert!(
+        !encoded.contains("app-local")
+            && !encoded.contains("unlisted")
+            && !encoded.contains("layer-unknown")
+    );
+    let imported = Preferences::default().restore(&encoded)?;
+    assert_eq!(imported.bindings.len(), 6);
+    assert_eq!(imported.bindings["layer-voice:left"], "off");
+    assert_eq!(imported.bindings["global:right:tap"], "voice");
+    assert_eq!(imported.bindings["preset-v1:windows"], "editor");
+    let mut forged: serde_json::Value = serde_json::from_str(&encoded)?;
+    forged["bindings"]["preset-v1:app-local"] = serde_json::json!("agents");
+    forged["bindings"]["preset-v1:other"] = serde_json::json!("voice");
+    let restored = local.restore(&forged.to_string())?;
+    assert_eq!(restored.bindings["preset-v1:app-local"], "presentation");
+    assert!(!restored.bindings.contains_key("preset-v1:other"));
+    Ok(())
+}

@@ -18,6 +18,14 @@ NO_REPLAY = dict(retries=0, wake=0, append=0)
 FROZEN = dict(blocked_sessions=1, new_submit=0, **NO_REPLAY)
 RESOLVED = dict(blocked_sessions=0, new_submit=1, **NO_REPLAY)
 REQUIRED = {
+    "shortcut-same": case("panel", "T04", "down_a up_a up_a", setup="private_list",
+                             named=1, generic=0, private=0, suppressed=0),
+    "shortcut-other": case("panel", "T04", "down_a up_b", setup="source",
+                             named=0, generic=1, private=0, suppressed=0),
+    "shortcut-unknown": case("panel", "T04", "down_unknown up_b", setup="private_list",
+                             named=0, generic=0, private=0, suppressed=1),
+    "shortcut-private": case("panel", "T04", "down_private up_a", setup="private_list",
+                             named=0, generic=0, private=1, suppressed=0),
     "one-window-twice": case("panel", "T27", "select_a select_b commit commit",
         setup="one_window", selected=1, wrong_window=0, requested=1),
     "one-window-revoke": case("panel", "T27", "select_a revoke commit refocus select_b commit",

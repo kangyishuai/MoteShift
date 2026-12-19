@@ -41,6 +41,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/routines.js"),
     "\n",
+    include_str!("../ui/presets.js"),
+    "\n",
     include_str!("../ui/layers.js"),
     "\n",
     include_str!("../ui/keys.js"),
@@ -893,10 +895,14 @@ pub fn launch() -> Result<()> {
             Event::UserEvent(Message::Compact(epoch,guard,_)) if epoch==generation&&guard==service_gate.epoch()
                 &&view.is_some()&&session.call(json!({"type":"foreground"})).is_ok_and(|r|r["active"]==true)=>
                 Event::UserEvent(Message::Menu("compact".into())) ,
-            Event::UserEvent(Message::Key(raw))=>match keys.hot(raw,session){
+            Event::UserEvent(Message::Key(raw))=>match keys.hot(raw,session,!media.capturing()&&peer.deadline().is_none()){
                 Some("emergency")=>Event::UserEvent(Message::Menu("emergency".into())),
-                Some("home") if !media.capturing() && peer.deadline().is_none()=>{
-                    keys.capture_context(session);
+                Some("uncertain")=>{
+                    tell(&view,keys.profile());
+                    tell(&view,json!({"type":"error","message":"无法核对来源，已取消唤起。请使用菜单栏或托盘。"}));
+                    Event::MainEventsCleared
+                },
+                Some("home")=>{
                     let context=keys.profile();
                     if context["profile"]["private"]==true{
                         inbox.end();peer.stop(true);media.stop(session,true);
@@ -1403,7 +1409,10 @@ pub fn launch() -> Result<()> {
                         return Err("练习已关闭");
                     }
                     if request["type"]=="practice_start" && before{return Err("请先停止双机连接，再核对按键");}
-                    if let Some(value)=keys.handle(session,&request,media.capturing())?{return Ok(value);}
+                    let had_source=keys.has_context();
+                    let key_reply=keys.handle(session,&request,media.capturing());
+                    if had_source&&!keys.has_context(){tell(&view,keys.profile());}
+                    if let Some(value)=key_reply?{return Ok(value);}
                     if let Some(value) = peer.handle(
                         session,
                         &request,

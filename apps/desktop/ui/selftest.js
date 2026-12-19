@@ -132,7 +132,29 @@ async function checkLocalView(){
     check(binding('left','tap')==='voice','layer-binding');
     bindings['layer-voice:left:tap']='off';
     check(binding('left','tap')==='off','explicit-off');
-    leaveLayer();keySource=null;state.preferences.bindings={};
+    bindings['global:menu:hold']='lock';
+    bindings[presetKey('layer-voice')]='editor';
+    check(binding('menu','hold')==='baseLayer','template-keeps-layer-exit');
+    leaveLayer();
+    const activeScope='app-synthetic';
+    bindings[activeScope+':left:tap']='off';
+    const draftPlan=previewPlan(activeScope,'editor');
+    check(!bindings[presetKey(activeScope)]&&draftPlan.rows.some(r=>r.k==='left'&&r.g==='tap'&&r.keep&&r.after==='off'),'template-preserves-off');
+    state.preferences.bindings=draftPlan.next;
+    check(binding('left','tap')==='off'&&binding('right','hold')==='routines','template-overlay');
+    delete state.preferences.bindings[activeScope+':left:tap'];
+    check(binding('left','tap')==='voice','template-inherit');
+    state.preferences.bindings=previewPlan(activeScope,'none').next;
+    check(binding('left','tap')==='practice','template-removal');
+    beginPress('left');
+    applySource({name:'sample',id:'other',activation:'new'});
+    check(!pressed&&!pendingTap&&binding('left','tap')==='practice','template-new-source');
+    for(const [id,items] of Object.entries(presets)){
+        check(Object.hasOwn(presetTitles,id)&&Object.keys(items).every(position=>!['power','voice','volumeUp','volumeDown'].includes(position.split(':')[0]))&&
+            Object.values(items).every(action=>Object.hasOwn(scenes,action)),'template-actions');
+    }
+    check(presetHint('Code.exe')==='editor'&&presetHint('Made Up')===undefined,'template-hint');
+    keySource=null;state.preferences.bindings={};
     page='voice';render();
     const before=state.edit;
     await setDraft('打开设置',true);

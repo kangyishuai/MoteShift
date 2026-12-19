@@ -3,6 +3,7 @@
 let fromPad=false,focusCycle=0;
 const candidateSelector='button:not(:disabled),input[type="checkbox"]:not(:disabled),select:not(:disabled),summary';
 const visibleActions=selector=>$$(selector).filter(b=>b.getClientRects().length&&!b.closest('[inert]'));
+const foregroundControls=()=>visibleActions('#page button:not(:disabled),#page input[type="checkbox"]:not(:disabled),#page select:not(:disabled),#page summary');
 function newDialogFocus(){
     focusCycle++;
     const cancel=dom.dialog.querySelector('[data-action="dismiss"]');
@@ -61,7 +62,7 @@ function padFocus(e){
     }
     if(key==='ArrowRight'||key==='ArrowDown'||key==='ArrowUp'){
         e.preventDefault();cancelGestures();
-        if(!e.repeat)moveWithin(visibleActions('#page button:not(:disabled),#page input[type="checkbox"]:not(:disabled),#page select:not(:disabled),#page summary'),advance);
+        if(!e.repeat)moveWithin(foregroundControls(),advance);
         return true;
     }
     return false;

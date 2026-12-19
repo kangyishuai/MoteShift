@@ -6,6 +6,7 @@ use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
 };
 use moteshift::storage::{Result, local_ref};
+use moteshift_core::input::{Opening, Origin, opening};
 use moteshift_core::practice::Practice;
 use serde_json::{Value, json};
 use std::{
@@ -34,6 +35,7 @@ pub struct KeyEvent {
     code: u32,
     down: bool,
     when: Instant,
+    stamp: Option<String>,
 }
 
 impl KeyEvent {
@@ -43,6 +45,98 @@ impl KeyEvent {
     }
 }
 
+// Only sampled on the two edges of an opt-in foreground shortcut. No
+// background watcher. Neither the native path nor instance leaves Rust.
+#[derive(PartialEq, Eq)]
+enum Source {
+    Missing,
+    Private,
+    Known {
+        label: String,
+        id: String,
+        instance: String,
+    },
+}
+impl Source {
+    fn read(s: &Session, stamp: Option<&str>) -> Self {
+        if s.private_context() || s.testing {
+            return Self::Missing;
+        }
+        s.call(json!({"type":"keyContext"}))
+            .map_or(Self::Missing, |record| {
+                Self::from_record(&record, &s.preferences.private_apps).at_edge(stamp)
+            })
+    }
+    fn from_record(info: &Value, private: &[String]) -> Self {
+        let name = info["name"].as_str().unwrap_or("");
+        let identity = info["identity"].as_str().unwrap_or("");
+        let instance = info["instance"].as_str().unwrap_or("");
+        if private.iter().any(|entry| {
+            let entry = entry.trim().to_lowercase();
+            !entry.is_empty()
+                && (entry == identity.to_lowercase()
+                    || entry == name.to_lowercase()
+                    || entry == format!("{}.exe", name.to_lowercase()))
+        }) {
+            return Self::Private;
+        }
+        if name.trim().is_empty()
+            || name.len() > 160
+            || name.chars().any(|c| {
+                c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            })
+            || identity.is_empty()
+            || instance.is_empty()
+            || instance.len() > 120
+        {
+            return Self::Missing;
+        }
+        let hash = ring::digest::digest(&ring::digest::SHA256, identity.as_bytes());
+        let id: String = hash.as_ref().iter().map(|n| format!("{n:02x}")).collect();
+        Self::Known {
+            id,
+            label: name.into(),
+            instance: instance.into(),
+        }
+    }
+
+    fn at_edge(self, stamp: Option<&str>) -> Self {
+        match &self {
+            Self::Known { instance, .. } if Some(instance.as_str()) != stamp => Self::Missing,
+            _ => self,
+        }
+    }
+    fn evidence(self) -> Origin<Self> {
+        match self {
+            Self::Missing => Origin::Unknown,
+            Self::Private => Origin::Private,
+            Self::Known { .. } => Origin::App(self),
+        }
+    }
+    fn resolve(self, other: Self, restricted: bool) -> Result<Option<Value>> {
+        match opening(self.evidence(), other.evidence(), restricted) {
+            Opening::Suppress => Err("来源不明，取消唤起"),
+            Opening::Private => Ok(Some(json!({"private":true}))),
+            Opening::General => Ok(None),
+            Opening::Profile(Self::Known { id, label, .. }) => {
+                let activation = format!("{:016x}", local_ref()?);
+                Ok(Some(json!({"id":id,"name":label,"activation":activation})))
+            }
+            Opening::Profile(_) => Err("来源无法核对"),
+        }
+    }
+    #[cfg(test)]
+    fn pair(self, other: Self) -> Option<Value> {
+        self.resolve(other, false).ok().flatten()
+    }
+}
+struct Press {
+    at: Instant,
+    view: u64,
+    revision: u64,
+    source: Source,
+}
+
 #[derive(Default)]
 pub struct Keys {
     observer: Option<Counter>,
@@ -50,7 +144,8 @@ pub struct Keys {
     enabled: Option<Chord>,
     system: Option<GlobalHotKeyManager>,
     revision: Arc<AtomicU64>,
-    press: Option<Instant>,
+    open_code: Arc<AtomicU64>,
+    press: Option<Press>,
     release_uncertain: bool,
     context: Option<Value>,
 }
@@ -65,59 +160,79 @@ fn foreground(s: &Session) -> Result<()> {
 impl Keys {
     pub fn listen(&self, notify: impl Fn(KeyEvent) + Send + Sync + 'static) {
         let revision = self.revision.clone();
+        let open = self.open_code.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+            let when = Instant::now();
+            let epoch = revision.load(Ordering::Acquire);
+            // Before queueing, obtain only an opaque process stamp. Native
+            // dispatch refuses non-owner threads. Missing evidence cannot
+            // later be replaced with the identity of a different foreground app.
+            let stamp = if epoch != 0 && u64::from(e.id()) == open.load(Ordering::Acquire) {
+                crate::session::native(json!({"type":"keyStamp"}))
+                    .ok()
+                    .and_then(|r| {
+                        r["instance"]
+                            .as_str()
+                            .filter(|v| !v.is_empty() && v.len() <= 120)
+                            .map(str::to_owned)
+                    })
+            } else {
+                None
+            };
             notify(KeyEvent {
-                epoch: revision.load(Ordering::Acquire),
+                epoch,
                 code: e.id(),
                 down: e.state() == HotKeyState::Pressed,
-                when: Instant::now(),
+                when,
+                stamp,
             });
         }));
     }
 
     pub fn forget_context(&mut self) {
+        self.press = None;
         self.context = None;
+    }
+    pub fn has_context(&self) -> bool {
+        self.context.is_some()
     }
     pub fn profile(&self) -> Value {
         json!({"type":"keyProfile","profile":self.context})
     }
 
-    // Deliberately queried only on user invocation of the opt-in shortcut.
-    // An executable path may be needed to distinguish two Windows apps but
-    // never enters UI bindings, IPC responses, logs or the portable backup.
-    pub fn capture_context(&mut self, s: &Session) {
-        self.context = None;
-        if s.private_context() || s.testing {
-            return;
+    // Comparing both maps also catches deletion of a different app's
+    // settings when a stale editor sends an incomplete preference snapshot.
+    fn validate_bindings(&self, s: &Session, r: &Value) -> Result<()> {
+        let before = &s.preferences.bindings;
+        let after = &r["preferences"]["bindings"];
+        let next = after.as_object().ok_or("缺少键位设置")?;
+        let keys = before.keys().chain(next.keys());
+        for key in keys {
+            let app = key
+                .strip_prefix("preset-v1:")
+                .unwrap_or(key)
+                .split(':')
+                .next()
+                .and_then(|id| id.strip_prefix("app-"));
+            let Some(app) = app else { continue };
+            if before.get(key).map(String::as_str) == next.get(key).and_then(Value::as_str) {
+                continue;
+            }
+            let valid = self.context.as_ref().is_some_and(|c| {
+                c["id"] == app
+                    && c["activation"]
+                        .as_str()
+                        .is_some_and(|tag| !tag.is_empty() && r["sourceActivation"] == tag)
+            });
+            if !valid
+                || s.private_context()
+                || r["revision"] != s.revision
+                || r["preferences"]["private_apps"] != json!(s.preferences.private_apps)
+            {
+                return Err("来源应用已变更，请从原应用重新唤起后再调整键位");
+            }
         }
-        let Ok(info) = s.call(json!({"type":"keyContext"})) else {
-            return;
-        };
-        let (Some(name), Some(identity)) = (info["name"].as_str(), info["identity"].as_str())
-        else {
-            return;
-        };
-        if name.is_empty()
-            || name.len() > 160
-            || name.chars().any(char::is_control)
-            || identity.is_empty()
-        {
-            return;
-        }
-        let list = &s.preferences.private_apps;
-        let private = list.iter().any(|v| {
-            let id = v.trim().to_lowercase();
-            id == identity.to_lowercase()
-                || id == name.to_lowercase()
-                || id == format!("{}.exe", name.to_lowercase())
-        });
-        if private {
-            self.context = Some(json!({"private":true}));
-            return;
-        }
-        let hash = ring::digest::digest(&ring::digest::SHA256, identity.as_bytes());
-        let id: String = hash.as_ref().iter().map(|n| format!("{n:02x}")).collect();
-        self.context = Some(json!({"id":id,"name":name}));
+        Ok(())
     }
 
     pub fn matches(&self, run: u64) -> bool {
@@ -132,7 +247,12 @@ impl Keys {
             .map(|o| o.since + Duration::from_secs(60))
     }
 
-    pub fn hot(&mut self, event: KeyEvent, session: &Session) -> Option<&'static str> {
+    pub fn hot(
+        &mut self,
+        event: KeyEvent,
+        session: &Session,
+        allow_open: bool,
+    ) -> Option<&'static str> {
         let binding = self.enabled.as_ref()?;
         if self.revision.load(Ordering::Acquire) != event.epoch {
             return None;
@@ -141,7 +261,8 @@ impl Keys {
             self.press = None;
             return Some("emergency");
         }
-        if event.when.elapsed() > Duration::from_millis(800)
+        if !allow_open
+            || event.when.elapsed() > Duration::from_millis(800)
             || session.locked
             || self.observer.is_some()
             || binding.open.id() != event.code
@@ -151,14 +272,34 @@ impl Keys {
         }
         if event.down {
             if self.press.is_none() {
-                self.press = Some(event.when);
+                self.press = Some(Press {
+                    at: event.when,
+                    view: session.view,
+                    revision: session.revision,
+                    source: Source::read(session, event.stamp.as_deref()),
+                });
             }
             None
         } else {
-            self.press
-                .take()
-                .filter(|t| t.elapsed() < Duration::from_secs(3))
-                .map(|_| "home")
+            let down = self.press.take()?;
+            if event.when < down.at
+                || down.at.elapsed() >= Duration::from_secs(3)
+                || down.view != session.view
+                || down.revision != session.revision
+            {
+                return None;
+            }
+            self.context = None;
+            let restricted =
+                !session.private_context() && !session.preferences.private_apps.is_empty();
+            let Ok(profile) = down
+                .source
+                .resolve(Source::read(session, event.stamp.as_deref()), restricted)
+            else {
+                return Some("uncertain");
+            };
+            self.context = profile;
+            Some("home")
         }
     }
 
@@ -200,12 +341,15 @@ impl Keys {
             panic,
             letter: letter.to_string(),
         });
+        self.open_code
+            .store(u64::from(open.id()), Ordering::Release);
         self.revision.store(epoch, Ordering::Release);
         Ok(())
     }
 
     pub fn disable(&mut self) -> Result<()> {
         self.revision.store(0, Ordering::Release);
+        self.open_code.store(0, Ordering::Release);
         self.press = None;
         if let Some(binding) = self.enabled.take()
             && let Some(manager) = self.system.take()
@@ -277,6 +421,9 @@ impl Keys {
 
     pub fn handle(&mut self, s: &Session, r: &Value, capturing: bool) -> Result<Option<Value>> {
         let kind = r["type"].as_str().unwrap_or("");
+        if kind == "save" {
+            self.validate_bindings(s, r)?;
+        }
         if matches!(
             kind,
             "lock"
@@ -361,6 +508,79 @@ mod tests {
     use super::*;
     use moteshift::storage::Store;
     #[test]
+    fn source_requires_both_edges_and_privacy_overrides_identity() {
+        let app =
+            |path: &str, stamp: &str| json!({"name":"Editor","identity":path,"instance":stamp});
+        let a = app("synthetic-a", "process-1");
+        let b = app("synthetic-b", "process-1");
+        let restart = app("synthetic-a", "process-2");
+        let read = |v: &Value| Source::from_record(v, &[]);
+        assert!(
+            read(&a)
+                .at_edge(Some("other-process"))
+                .pair(read(&a))
+                .is_none()
+        );
+        assert!(read(&a).at_edge(None).pair(read(&a)).is_none());
+        assert!(read(&a).at_edge(Some("process-1")).pair(read(&a)).is_some());
+        let current = read(&a).pair(read(&a)).unwrap_or_default();
+        assert_eq!(current["name"], "Editor");
+        assert_eq!(current["id"].as_str().map(str::len), Some(64));
+        assert!(
+            !current.to_string().contains("synthetic-a")
+                && !current.to_string().contains("process-1")
+        );
+        let next = read(&restart).pair(read(&restart)).unwrap_or_default();
+        assert_eq!(current["id"], next["id"]);
+        assert_ne!(current["activation"], next["activation"]);
+        for other in [b, restart, app("synthetic-a", ""), Value::Null] {
+            assert!(read(&a).pair(read(&other)).is_none() && read(&other).pair(read(&a)).is_none());
+        }
+        for name in ["editor", "Editor.exe", "SYNTHETIC-A"] {
+            let protected = || Source::from_record(&a, &[name.into()]);
+            let private = Some(json!({"private":true}));
+            assert_eq!(protected().pair(read(&a)), private);
+            assert_eq!(Source::Missing.pair(protected()), private);
+        }
+    }
+
+    #[test]
+    fn only_current_app_mappings_may_be_changed_or_removed() -> Result<()> {
+        let tmp = std::env::temp_dir().join(format!("mote-keymap-{}", local_ref()?));
+        let mut session = Session::new(Store::open(&tmp)?, true)?;
+        let mut keys = Keys {
+            context: Some(json!({"id":"test","activation":"current","name":"Editor"})),
+            ..Default::default()
+        };
+        session
+            .preferences
+            .bindings
+            .insert("app-other:ok:hold".into(), "off".into());
+        let mut req = json!({"type":"save","preferences":session.preferences,"revision":session.revision,"sourceActivation":"current"});
+        req["preferences"]["bindings"]["preset-v1:app-test"] = json!("editor");
+        req["preferences"]["bindings"]["app-test:left:tap"] = json!("home");
+        keys.validate_bindings(&session, &req)?;
+        let mut wrong = req.clone();
+        wrong["sourceActivation"] = json!("previous");
+        assert!(keys.validate_bindings(&session, &wrong).is_err());
+        wrong = req.clone();
+        wrong["preferences"]["bindings"]["app-other:ok:hold"] = json!("voice");
+        assert!(keys.validate_bindings(&session, &wrong).is_err());
+        wrong["preferences"]["bindings"]
+            .as_object_mut()
+            .ok_or("map")?
+            .remove("app-other:ok:hold");
+        assert!(keys.validate_bindings(&session, &wrong).is_err());
+        keys.forget_context();
+        assert!(keys.validate_bindings(&session, &req).is_err());
+        req["preferences"] = json!(session.preferences);
+        req["preferences"]["bindings"]["preset-v1:global"] = json!("document");
+        keys.validate_bindings(&session, &req)?;
+        drop(session);
+        std::fs::remove_dir_all(tmp).map_err(|_| "cleanup")
+    }
+
+    #[test]
     fn delayed_current_emergency_is_kept_old_emergency_and_unmatched_release_are_not() -> Result<()>
     {
         let tmp = std::env::temp_dir().join(format!("mote-shortcut-test-{}", local_ref()?));
@@ -377,23 +597,48 @@ mod tests {
         };
         keys.revision.store(5, Ordering::Release);
         let event = |epoch, code, down, delay| KeyEvent {
+            stamp: None,
             epoch,
             code,
             down,
             when: Instant::now() - Duration::from_millis(delay),
         };
-        assert_eq!(keys.hot(event(4, panic.id(), true, 0), &session), None);
         assert_eq!(
-            keys.hot(event(5, panic.id(), true, 900), &session),
+            keys.hot(event(4, panic.id(), true, 0), &session, true),
+            None
+        );
+        assert_eq!(
+            keys.hot(event(5, panic.id(), true, 900), &session, true),
             Some("emergency")
         );
-        assert_eq!(keys.hot(event(5, open.id(), false, 0), &session), None);
-        assert_eq!(keys.hot(event(5, open.id(), true, 0), &session), None);
         assert_eq!(
-            keys.hot(event(5, open.id(), false, 0), &session),
+            keys.hot(event(5, open.id(), false, 0), &session, true),
+            None
+        );
+        assert_eq!(keys.hot(event(5, open.id(), true, 0), &session, true), None);
+        assert_eq!(
+            keys.hot(event(5, open.id(), false, 0), &session, true),
             Some("home")
         );
-        assert_eq!(keys.hot(event(5, open.id(), false, 0), &session), None);
+        assert_eq!(
+            keys.hot(event(5, open.id(), false, 0), &session, true),
+            None
+        );
+        let mut session = session;
+        session.preferences.private_apps.push("synthetic".into());
+        assert_eq!(
+            keys.hot(event(5, open.id(), true, 210), &session, true),
+            None
+        );
+        assert_eq!(
+            keys.hot(event(5, open.id(), false, 200), &session, true),
+            Some("uncertain")
+        );
+        assert_eq!(keys.hot(event(5, open.id(), true, 0), &session, true), None);
+        assert_eq!(
+            keys.hot(event(5, open.id(), false, 0), &session, false),
+            None
+        );
         // Synthetic Session refuses the native close, simulating uncertain release.
         keys.observer = Some(Counter {
             id: 10,

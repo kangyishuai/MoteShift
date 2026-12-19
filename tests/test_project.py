@@ -133,6 +133,8 @@ class ScopeTests(unittest.TestCase):
             ("model-lost-busy", "setup", "idle"),
             ("model-after-unknown", "scenario", "T19"),
             ("external-direct-cancel", "setup", "external_draft"),
+            ("shortcut-unknown", "setup", "source"),
+            ("shortcut-private", "events", ["down_a", "up_b"]),
             ("panel-isolated", "setup", "native"),
             ("panel-isolated", "events", ["release", "physical_ok", "open_panel"]),
             ("cancel-during-drain", "events", ["cancel", "release", "late_final"]),

@@ -149,7 +149,7 @@ function appearance(){
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>state&&appearance());
 function cover(){
-    rememberedRange=null;badSelection=null;reconciliation=null;leaveLive();contextVersion++;dismiss();cancelGestures();
+    lastBindings=null;rememberedRange=null;badSelection=null;reconciliation=null;leaveLive();contextVersion++;dismiss();cancelGestures();
     activeView++;winList=[];voiceStatus={phase:'idle'};delete actions.restoreText;
     leaveCable();leavePointer();leavePlayers();clearRoutines();leaveLayer();keySource=null;peerClear();clearTasks();state.locked=true;state.draft='';
     render();
@@ -207,10 +207,10 @@ async function refresh(){
 async function save(prefs,clearSession=false){
     if(livePrompt||liveOwner)leaveLive();
     let updated;
-    try{updated=await api('save',{revision:state.revision,preferences:prefs,clear_session:clearSession});}
+    try{updated=await api('save',{revision:state.revision,preferences:prefs,clear_session:clearSession,sourceActivation:keySource?.activation});}
     catch(e){
         if(clearSession){
-            contextVersion++;userEdit++;state.draft='';state.undo=false;voiceStatus={phase:'idle'};clearTasks();peerClear();
+            applySource(null);lastBindings=null;contextVersion++;userEdit++;state.draft='';state.undo=false;voiceStatus={phase:'idle'};clearTasks();peerClear();
             try{state=await api('snapshot');}catch{state.locked=true;}
             render();
         }
@@ -455,9 +455,9 @@ const actions={
     backup:()=>confirmDialog('保存备份','<p>备份内有你编写的词表和提示词。请保存在受信任的位置。</p>','选择位置',async()=>{if(!(await api('backup')).cancelled)notify('配置已导出');}),
     import:async()=>{
         const info=await api('import_preview');if(info.cancelled)return;
-        confirmDialog('导入前核对','<p>将应用 '+info.terms+' 个词表、'+info.prompts+' 个提示词和 '+info.bindings+' 项键位。原机服务、授权与历史保留期限不变。</p>','应用配置',async()=>{state=await api('import_apply');render();});
+        confirmDialog('导入前核对','<p>将应用 '+info.terms+' 个词表、'+info.prompts+' 个提示词和 '+info.bindings+' 项键位。原机服务、授权与历史保留期限不变。</p>','应用配置',async()=>{applySource(null);state=await api('import_apply');render();});
     },
-    rollback:()=>confirmDialog('恢复上次配置','<p>只恢复可迁移设置。不会还原旧权限和待提交任务。</p>','恢复',async()=>{state=await api('rollback');render();}),
+    rollback:()=>confirmDialog('恢复上次配置','<p>只恢复可迁移设置。不会还原旧权限和待提交任务。</p>','恢复',async()=>{applySource(null);state=await api('rollback');render();}),
     diagnostics:reviewReport,
     promptNew:()=>promptDialog(-1),promptEdit:b=>promptDialog(Number(b.dataset.key)),
     promptRemove:b=>confirmDialog('移除提示词','<p>确认从本机删除这条模板？</p>','移除',()=>update({prompts:state.preferences.prompts.filter((_,i)=>i!==Number(b.dataset.key))}),true),
@@ -567,7 +567,8 @@ function beginPress(key){
     const previous=pendingTap;
     const double=previous&&previous.key===key&&previous.button===document.activeElement&&performance.now()<=previous.until;
     cancelGestures();
-    pressed={cycle:focusCycle,button:document.activeElement,epoch:activeView,modal:dom.dialog.open,page,started:performance.now(),key,double};
+    pressed={cycle:focusCycle,button:document.activeElement,epoch:activeView,modal:dom.dialog.open,page,started:performance.now(),key,double,
+        source:keySource?.activation,layer,revision:state.revision,hasHold:resolveKey(key,'hold').scope!=='出厂',intent:{tap:binding(key,'tap'),hold:binding(key,'hold'),double:binding(key,'double')}};
 }
 function cancelGestures(){
     pressed=null;
@@ -575,7 +576,8 @@ function cancelGestures(){
     pendingTap=null;
 }
 function sameFocus(s){
-    return document.hasFocus() && s.button.isConnected && s.epoch===activeView &&
+    return document.hasFocus() && s.button.isConnected && s.epoch===activeView && s.cycle===focusCycle&&
+        keySource?.activation===s.source&&layer===s.layer&&s.revision===state.revision&&
         s.button===document.activeElement && s.modal===dom.dialog.open && page===s.page;
 }
 function perform(name,s){
@@ -588,15 +590,13 @@ function perform(name,s){
     else if(name==='back')go('home');
     else if(name==='confirm'&&s.button.matches('button:not(:disabled)'))s.button.click();
     else if(name==='previous'||name==='next'){
-        const buttons=$$('#page button:not(:disabled)').filter(b=>b.getClientRects().length);
-        const index=buttons.indexOf(s.button);
-        buttons[index<0?0:(index+(name==='next'?1:-1)+buttons.length)%buttons.length]?.focus();
+        moveWithin([...foregroundControls(),...visibleActions('#rail [aria-current=page]')],name==='next'?1:-1);
     }
 }
 function resolveGesture(s){
     const elapsed=performance.now()-s.started;
-    const hold=binding(s.key,'hold'),double=binding(s.key,'double'),single=binding(s.key,'tap');
-    if(hold!=='off'&&elapsed>=state.preferences.hold_ms){cancelGestures();perform(hold,s);return;}
+    const {hold,double,tap:single}=s.intent;
+    if(s.hasHold&&elapsed>=state.preferences.hold_ms){cancelGestures();if(hold!=='off')perform(hold,s);return;}
     if(double==='off'){perform(single,s);return;}
     if(s.double){
         cancelGestures();perform(double,s);return;
@@ -669,7 +669,9 @@ window.addEventListener('blur',()=>{
     if(inputSession)stopInput('临时输入已清空。请在输入法中单独停录');
     holdStamp=null;clearTimeout(unlockTimer);endPicker();focusCycle++;contextVersion++;
     if(dom.dialog.open&&!$('#routineSteps')&&!$('#svcName')&&!$('#taskRef')&&!$('#promptTitle')&&!$('#takeBody'))dismiss();
-    leaveLayer();keySource=null;keyScope='global';
+    const clearProfile=!!keySource||layer!=='base'||keyScope!=='global';
+    leaveLayer();keySource=null;keyScope='global';lastBindings=null;sourceChange++;
+    if(clearProfile&&page==='remote'&&!state.locked)render();
     deckPress=null;pointPress=null;
     if(page==='pointer'&&dom.dialog.open)dismiss();
     if(page==='players'&&dom.dialog.open)dismiss();
@@ -681,7 +683,8 @@ window.addEventListener('blur',()=>{
 });
 (async()=>{
     const res=await native('snapshot');state=res.data;
-    keySource=(await api('key_profile').catch(()=>null))?.profile||null;
+    const signal=sourceChange,from=(await api('key_profile').catch(()=>null))?.profile;
+    if(signal===sourceChange)keySource=from?.id&&!state.private&&!state.locked?from:null;
     shortcut=(await api('shortcut_state').catch(()=>null))?.value||'off';
     device=state.locked?{}:await api('device').catch(()=>({}));
     go(res.page||'home');
