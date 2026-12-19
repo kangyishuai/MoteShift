@@ -76,7 +76,7 @@ static NSDictionary *compactOperation(NSDictionary *r) {
             moved=NSApp.active&&current!=owner&&current.visible&&!current.miniaturized&&
                 !msPanel.interrupted&&(uintptr_t)(__bridge void*)current==into;
         }
-        return @{@"front":@(front),@"interrupted":@(msPanel.interrupted),@"moved":@(moved)};
+        return @{@"front":msFlag(front),@"interrupted":msFlag(msPanel.interrupted),@"moved":msFlag(moved)};
     }
     if(![cmd isEqual:@"compactPaint"])return fail(@"不支持该面板操作");
     NSRect bounds=owner.contentView.bounds;
@@ -125,5 +125,5 @@ static NSDictionary *powerOperation(BOOL start){
             if(observer)[powerObservers addObject:observer];
         }
     }
-    return @{@"ok":@(!start||powerObservers.count==4)};
+    return @{@"ok":msFlag(!start||powerObservers.count==4)};
 }

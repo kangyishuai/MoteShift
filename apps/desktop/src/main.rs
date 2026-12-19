@@ -29,6 +29,8 @@ mod resident;
 mod selection;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod session;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod windows;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn main() {

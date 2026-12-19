@@ -11,7 +11,7 @@ python3 -B tools/dev.py check
 python3 -B tools/build_desktop.py
 ```
 
-Windows 使用 `py -3 -X utf8` 代替 `python3`。脚本在 `outputs/builds/` 创建按平台、提交与二进制摘要区分的版本目录。Mac 使用本地临时签名。Windows 输出便携程序目录。压缩包和 SHA-256 清单可供本机复核。这条命令不会安装到系统、创建版本标签或上传制品。
+Windows 使用 `py -3 -X utf8` 代替 `python3`。脚本在 `outputs/builds/` 创建按平台、提交与二进制摘要区分的版本目录。Mac 使用本地临时签名。Windows 输出便携程序目录。压缩包和 SHA-256 清单可供本机复核。生成压缩包前直接运行包内的原生通信、隐藏工作区和常驻交接自检。失败或超时会停止打包。这条命令不会安装到系统、创建版本标签或上传制品。
 
 启动 Mac 应用或 Windows 目录里的 MoteShift.exe。主窗口关闭后可以从菜单栏或托盘重新打开。彻底退出选择“退出轻遥”。托盘不可用时关窗即退出。程序不会自行注册开机项。用户状态位于 Mac 的应用支持目录或 Windows 的本机应用数据目录中的 MoteShift 子目录。升级或卸载请先关闭应用。不要直接删除数据库来解决待核对状态。
 

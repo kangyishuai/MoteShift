@@ -42,6 +42,12 @@ def notices(destination: Path, host: str) -> None:
     destination.write_text("\n\n".join(groups) + "\n", encoding="utf-8")
 
 
+def smoke(program: Path) -> None:
+    """Require the built program, resources and child launch path to agree."""
+    for mode, seconds in [("--native-test", 45), ("--self-test", 60), ("--resident-test", 90)]:
+        checked(program, mode, timeout=seconds)
+
+
 def mac(root: Path, binary: Path, host: str) -> Path:
     app = root / "MoteShift.app"
     contents = app / "Contents"
@@ -69,7 +75,7 @@ def mac(root: Path, binary: Path, host: str) -> Path:
     notices(resources / "ThirdPartyNotices.txt", host)
     checked("codesign", "--force", "--sign", "-", app)
     checked("codesign", "--verify", "--strict", app)
-    checked(program, "--native-test", timeout=45)
+    smoke(program)
     return app
 
 
@@ -79,7 +85,7 @@ def windows(root: Path, binary: Path, host: str) -> Path:
     shutil.copy2(binary, folder / "MoteShift.exe")
     (folder / "MoteShift.ico").write_bytes(icon.windows())
     notices(folder / "ThirdPartyNotices.txt", host)
-    checked(folder / "MoteShift.exe", "--native-test", timeout=45)
+    smoke(folder / "MoteShift.exe")
     return folder
 
 

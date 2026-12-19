@@ -226,11 +226,13 @@ JsonObject devices() {
 #include "Launcher.hpp"
 #include "Players.hpp"
 #include "Pointer.hpp"
+#include "WindowLife.hpp"
 #include "Compact.hpp"
 
 namespace {
 JsonObject dispatch(JsonObject const& request,Emitter callback) {
     auto kind=request.GetNamedString(L"type");
+    if(kind==L"windowLife")return ms_window_life::check(request);
     if(kind==L"measureHost")return ms_compact::measureHost();
     if(kind==L"compactBuild"||kind==L"compactPaint"||kind==L"compactState"||kind==L"compactEnd")
         return ms_compact::run(request,callback);

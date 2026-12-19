@@ -65,7 +65,7 @@ static void practiceValue(void *ctx,IOReturn code,void *sender,IOHIDValueRef val
     if(!key)return;
     const NSTimeInterval elapsed=NSProcessInfo.processInfo.systemUptime-practiceBegan;
     if(elapsed>=60||elapsed<0){practiceEnd(@"观察结束");return;}
-    emitEvent(@{@"ms":@((uint64_t)(elapsed*1000)),@"type":@"practiceInput",@"epoch":practiceEpoch,@"key":key,@"down":@(IOHIDValueGetIntegerValue(value)!=0)});
+    emitEvent(@{@"ms":@((uint64_t)(elapsed*1000)),@"type":@"practiceInput",@"epoch":practiceEpoch,@"key":key,@"down":msFlag(IOHIDValueGetIntegerValue(value)!=0)});
 }
 static NSDictionary *practiceStart(NSString *epoch){
     if(practiceUnreleased || practiceDevice || !practiceFocus() || !canRead() || ![epoch isKindOfClass:NSString.class] || !epoch.length)

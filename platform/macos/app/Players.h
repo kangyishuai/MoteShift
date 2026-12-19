@@ -81,7 +81,7 @@ static NSDictionary *playerRead(MSPlayerGuard valid,NSRunningApplication *app){
     pos=[pos coerceToDescriptorType:typeIEEE64BitFloatingPoint];
     vol=[vol coerceToDescriptorType:(music?typeSInt32:typeIEEE64BitFloatingPoint)];
     duration=[duration coerceToDescriptorType:typeIEEE64BitFloatingPoint];
-    NSMutableDictionary *output=[@{@"playing":@(playing)} mutableCopy];
+    NSMutableDictionary *output=[@{@"playing":msFlag(playing)} mutableCopy];
     NSMutableArray *actions=[NSMutableArray arrayWithObject:playing?@"pause":@"play"];
     if(pos&&duration&&isfinite(pos.doubleValue)&&isfinite(duration.doubleValue)&&
         pos.doubleValue>=0&&duration.doubleValue>0&&duration.doubleValue>=pos.doubleValue){
@@ -180,7 +180,7 @@ static NSDictionary *playerAction(NSDictionary *request){
                 playerJob=nil;
                 BOOL valid=newState && practiceFocus() && !app.terminated && NSProcessInfo.processInfo.systemUptime<until;
                 playerPin=valid?@{@"id":ref,@"identity":newState[@"identity"]}:nil;
-                emitEvent(@{@"type":@"player",@"job":job,@"ok":@(valid),@"issued":@(issued),
+                emitEvent(@{@"type":@"player",@"job":job,@"ok":msFlag(valid),@"issued":msFlag(issued),
                     @"facts":valid?newState[@"facts"]:@{}});
             });
         }

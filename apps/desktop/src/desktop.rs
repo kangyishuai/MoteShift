@@ -1,3 +1,4 @@
+use crate::windows::Owned;
 use crate::{
     compact::{Outcome, Panel},
     media::{Media, Reply},
@@ -14,7 +15,7 @@ use std::{
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
-use tao::window::{Window, WindowBuilder};
+use tao::window::WindowBuilder;
 use tray_icon::{
     TrayIcon, TrayIconBuilder,
     menu::{Menu, MenuEvent, MenuItem},
@@ -70,7 +71,7 @@ enum Message {
 
 struct View {
     web: WebView,
-    window: Window,
+    window: Owned,
     generation: u64,
     closed: Arc<std::sync::atomic::AtomicU64>,
     pending: Arc<std::sync::atomic::AtomicUsize>,
@@ -111,7 +112,10 @@ fn open_view(
     if testing {
         builder = builder.with_focused(false);
     }
-    let window = builder.build(target).map_err(|_| "无法启动窗口")?;
+    let window = Owned::new(builder.build(target).map_err(|_| "无法启动窗口")?)?;
+    if testing {
+        window.verify()?;
+    }
     if let Some(monitor) = window.current_monitor() {
         let p = monitor.position();
         let m = monitor.size();
@@ -281,7 +285,7 @@ fn open_view(
                 }
             }
         })
-        .build(&window)
+        .build(&*window)
         .map_err(|_| "无法加载系统网页组件，请检查 WebView2 或 WebKit")?;
     if !testing {
         window.set_visible(true);
@@ -363,13 +367,35 @@ fn tell(view: &Option<View>, event: Value) {
     }
 }
 
+fn verify_bridge() -> Result<()> {
+    let reply = crate::session::native(json!({"type":"ping"}))?;
+    if reply["ok"] != true {
+        return Err("原生通信自测失败");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let flags = &reply["example"];
+        if reply["yes"] != true
+            || reply["no"] != false
+            || flags["count"].as_u64() != Some(1)
+            || flags["matched"] != true
+            || flags["read"] != false
+            || flags["accessibility"] != true
+            || flags["bluetooth"] != false
+            || flags["microphone"] != true
+            || flags["isolation"] != false
+        {
+            return Err("原生开关值与计数不能互换");
+        }
+    }
+    Ok(())
+}
+
 pub fn launch() -> Result<()> {
     let mode = std::env::args().nth(1);
     if mode.as_deref() == Some("--native-test") {
         moteshift_platform::listen(|_| {});
-        if crate::session::native(json!({"type":"ping"}))?["ok"] != true {
-            return Err("原生往返失败");
-        }
+        verify_bridge()?;
         println!("Native platform: JSON round trip, no device operation");
         return Ok(());
     }
@@ -460,8 +486,11 @@ pub fn launch() -> Result<()> {
         }
         let _ = native.send_event(Message::Native(event));
     });
-    if testing && crate::session::native(json!({"type":"ping"}))?["ok"] != true {
-        return Err("系统通信自测失败");
+    if testing {
+        verify_bridge()?;
+        if !crate::session::native(json!({"type":"foreground"}))?["active"].is_boolean() {
+            return Err("原生焦点回执类型不正确");
+        }
     }
     let mut menu: Option<TrayIcon> = None;
     let mut view: Option<View> = None;
@@ -531,6 +560,14 @@ pub fn launch() -> Result<()> {
         let Some(session) = owned_session.as_mut() else {
             return;
         };
+        if let Event::WindowEvent{window_id,event:WindowEvent::Destroyed,..}=&event{
+            let reused=view.as_ref().is_some_and(|v|v.window.id()==*window_id&&v.window.live())||
+                panel.as_ref().is_some_and(|p|p.id()==*window_id&&p.live());
+            if reused{
+                if testing{eprintln!("Hidden view: retired ID reused, current view preserved");}
+                return;
+            }
+        }
         if testing && Instant::now() >= deadline {
             eprintln!("Desktop view self-test timed out");
             *flow = ControlFlow::ExitWithCode(1);

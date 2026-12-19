@@ -10,6 +10,9 @@
 
 typedef void (*Emitter)(const uint8_t *,size_t);
 static Emitter receiver;
+// C comparisons have type int, so boxing one directly serializes 1/0. The
+// IPC contract distinguishes booleans from counts. Keep the type explicit.
+static NSNumber *msFlag(BOOL value) {return value ? @YES : @NO;}
 static NSDictionary *ok(void) {return @{@"ok":@YES};}
 static NSDictionary *fail(NSString *reason) {return @{@"error":reason};}
 static void emitEvent(NSDictionary *event) {
@@ -35,6 +38,11 @@ static BOOL canRead(void) {
     return IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)==kIOHIDAccessTypeGranted;
 }
 
+static NSDictionary *deviceFlags(NSUInteger n,BOOL matched,BOOL read,BOOL ax,BOOL bluetooth,BOOL mic){
+    return @{@"count":@(n),@"matched":msFlag(matched),@"read":msFlag(read),
+             @"accessibility":msFlag(ax),@"bluetooth":msFlag(bluetooth),
+             @"microphone":msFlag(mic),@"isolation":@NO,@"os":@"macOS"};
+}
 static NSDictionary *deviceSummary(void) {
     NSSet *devices=remotes();
     BOOL matched=NO;
@@ -43,12 +51,12 @@ static NSDictionary *deviceSummary(void) {
         NSString *product=(__bridge NSString *)IOHIDDeviceGetProperty(hid,CFSTR("Product"));
         matched=[product isKindOfClass:NSString.class] && [product containsString:@"小米"] && [product containsString:@"遥控器"];
     }
-    return @{@"count":@(devices.count),@"matched":@(matched),@"read":@(canRead()),
-             @"accessibility":@(AXIsProcessTrusted()),@"bluetooth":@(CBManager.authorization==CBManagerAuthorizationAllowedAlways),
-             @"microphone":@([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]==AVAuthorizationStatusAuthorized),
-             @"isolation":@NO,@"os":@"macOS"};
+    return deviceFlags(devices.count,matched,canRead(),AXIsProcessTrusted(),
+        CBManager.authorization==CBManagerAuthorizationAllowedAlways,
+        [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]==AVAuthorizationStatusAuthorized);
 }
 
+#include "WindowLife.h"
 #include "Compact.h"
 #include "Practice.h"
 #include "Launcher.h"
@@ -109,7 +117,7 @@ static NSArray *listWindows(void) {
             NSString *token=NSUUID.UUID.UUIDString;
             targets[token]=@{@"app":app,@"handle":handle};
             [rows addObject:@{@"id":token,@"app":app.localizedName,@"bundle":app.bundleIdentifier?:@"",
-                              @"title":title,@"exact":@(exact),@"hidden":@(app.hidden)}];
+                              @"title":title,@"exact":msFlag(exact),@"hidden":msFlag(app.hidden)}];
             if(rows.count>=150) return rows;
         }
     }
@@ -158,6 +166,7 @@ static NSDictionary *fileSheet(NSDictionary *request,BOOL save){
 
 static NSDictionary *dispatchMessage(NSDictionary *r) {
     NSString *cmd=r[@"type"];
+    if([cmd isEqual:@"windowLife"])return windowLife(r);
     if([cmd isEqual:@"measureHost"])return measureHost();
     if([cmd hasPrefix:@"compact"])return compactOperation(r);
     if([cmd isEqual:@"watchPower"])return powerOperation([r[@"on"] boolValue]);
@@ -167,7 +176,11 @@ static NSDictionary *dispatchMessage(NSDictionary *r) {
     if([cmd isEqual:@"pointer"])return pointerAction(r);
     if([cmd isEqual:@"practiceStart"])return practiceStart(r[@"epoch"]);
     if([cmd isEqual:@"practiceStop"]){return practiceEnd(nil)?ok():fail(@"未确认释放，请退出轻遥");}
-    if([cmd isEqual:@"ping"])return signalTest()?ok():fail(@"解码自测未通过");
+    if([cmd isEqual:@"ping"]){
+        if(!signalTest())return fail(@"解码自测未通过");
+        return @{@"ok":@YES,@"example":deviceFlags(1,1!=0,0!=0,1==1,2==3,3>2),
+            @"yes":msFlag(2>1),@"no":msFlag(!1)};
+    }
     if([cmd hasPrefix:@"vault"])return credential(r);
     NSDictionary *voiceReply=voiceAction(r);if(voiceReply)return voiceReply;
     if([cmd isEqual:@"invalidate"]){targets=nil;return ok();}
@@ -182,7 +195,7 @@ static NSDictionary *dispatchMessage(NSDictionary *r) {
     if([cmd isEqual:@"focus"])return focusTarget(r[@"id"]);
     if([cmd isEqual:@"apps"]){
         NSMutableDictionary *state=[NSMutableDictionary dictionary];
-        for (NSString *name in knownApps()) state[name]=@(appURL(name)!=nil);
+        for (NSString *name in knownApps()) state[name]=msFlag(appURL(name)!=nil);
         return @{@"installed":state};
     }
     if([cmd isEqual:@"launch"]||[cmd isEqual:@"open_task"]){
