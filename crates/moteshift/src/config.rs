@@ -366,6 +366,7 @@ fn portable(key: &str, action: &str) -> bool {
                 | "next"
                 | "previous"
                 | "confirm"
+                | "cable"
                 | "pointer"
                 | "players"
                 | "routines"

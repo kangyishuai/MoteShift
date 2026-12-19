@@ -80,41 +80,43 @@ struct StreamState {
     Clock::time_point started{},stopped{};
     bool failed=false;
     explicit StreamState(std::shared_ptr<Recording> session):recording(std::move(session)){}
+    void reject() noexcept{failed=true;recording->revoke();}
     bool valid() const {
         return !recording->cancelled && !recording->finished && recording->active() && !failed;
     }
     void notification(bool control,const IBuffer& packet) noexcept {
         try {
-            if(!packet || packet.Length()>512 || !packet.Length()) {recording->cancelled=true;return;}
+            if(!packet || packet.Length()>512 || !packet.Length()) {recording->revoke();return;}
             com_array<uint8_t> b;CryptographicBuffer::CopyToByteArray(packet,b);
             std::lock_guard<std::mutex> lock(guard);
-            if(!valid() || stage==Stage::Closed)return;
+            if(stage==Stage::Closed)return;
+            if(!valid()){recording->revoke();return;}
             auto now=Clock::now();
             if(control) {
                 if (b[0]==11 && stage==Stage::Negotiating) {
                     if(b.size()<9 || b[1]!=1 || b[2]!=0 || (b[3]!=2&&b[3]!=3) || b[4]!=3 || b[5] || b[6]!=120){
-                        failed=true;return;
+                        reject();return;
                     }
                     stage=Stage::Offer;
                 }else if (b[0]==4){
                     if(stage!=Stage::Ready || b.size()<4 || b[1]!=3 || b[2]!=2 || !b[3] || b[3]>128){
-                        failed=true;return;
+                        reject();return;
                     }
                     serial=b[3];started=now;stage=Stage::Active;
                     recording->state(L"starting",L"按键已收到，等待首帧");
                 }else if(b[0]==10 && (stage==Stage::Active||stage==Stage::Ending)) {
                     if(b.size()<7 || b[1]!=2 || b[2]*256u+b[3]!=decoder.samples/240 ||
-                       !syncSignal(&decoder,static_cast<int16_t>(b[4]*256+b[5]),b[6]))failed=true;
+                       !syncSignal(&decoder,static_cast<int16_t>(b[4]*256+b[5]),b[6]))reject();
                 }else if(b[0]==0 && stage==Stage::Active){
-                    if(b.size()!=2 || b[1]!=2) {failed=true;return;}
+                    if(b.size()!=2 || b[1]!=2) {reject();return;}
                     serial=0;stopped=now;stage=Stage::Ending;
-                }else if(b[0]==12)failed=true;
+                }else if(b[0]==12)reject();
                 return;
             }
             if(stage!=Stage::Active && stage!=Stage::Ending)return;
             if(stage==Stage::Ending && now-stopped>=std::chrono::milliseconds(80))return;
             if(b.size()!=120 || decoder.samples+240>65*16000 || now-started>=std::chrono::seconds(65)){
-                failed=true;return;
+                reject();return;
             }
             unsigned peak=0;
             for(auto octet:b){
@@ -126,8 +128,9 @@ struct StreamState {
                     recording->pcm.push_back(static_cast<uint8_t>(u>>8));
                 }
             }
+            recording->emitBlock();
             if((decoder.samples/240)%6==1)recording->state(L"listening",L"正在听 · 松开结束",int(std::min(100u,peak/110)));
-        } catch(...) {recording->cancelled=true;}
+        } catch(...) {recording->revoke();}
     }
 };
 
@@ -164,6 +167,31 @@ inline bool notify(const GattCharacteristic& c,bool enable) {
         GattClientCharacteristicConfigurationDescriptorValue::None))==GattCommunicationStatus::Success;
 }
 
+// In a live relay any HID arrival or removal retires the source. A new
+// short recording must verify the actual input association again.
+struct HidWatch {
+    using Weak=std::weak_ptr<Recording>;
+    std::unique_ptr<Weak> client;
+    HCMNOTIFICATION handle{};
+    static DWORD CALLBACK notify(HCMNOTIFICATION,PVOID raw,CM_NOTIFY_ACTION,PCM_NOTIFY_EVENT_DATA,DWORD) noexcept{
+        if(auto op=static_cast<Weak*>(raw)->lock())op->revoke();
+        return ERROR_SUCCESS;
+    }
+    bool begin(const std::shared_ptr<Recording>& op){
+        if(!op->feedOnly)return true;
+        CM_NOTIFY_FILTER filter{};
+        filter.cbSize=sizeof(filter);
+        filter.FilterType=CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;
+        HidD_GetHidGuid(&filter.u.DeviceInterface.ClassGuid);
+        client=std::make_unique<Weak>(op);
+        return CM_Register_Notification(&filter,client.get(),notify,&handle)==CR_SUCCESS;
+    }
+    ~HidWatch(){
+        if(handle&&CM_Unregister_Notification(handle)!=CR_SUCCESS)
+            (void)client.release(); // Never free callback state while registered.
+    }
+};
+
 inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID container) {
     using namespace std::chrono;
     auto state=std::make_shared<StreamState>(op);
@@ -182,16 +210,18 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
     auto check=[&](){
         if(Clock::now()>=setupDeadline || !same())throw std::runtime_error("cancelled");
     };
+    HidWatch watcher;
     try{
+        if(!watcher.begin(op))throw std::runtime_error("device notifications");
         check();
         access=device.DeviceAccessInformation();
         accessToken=access.AccessChanged([op](const DeviceAccessInformation&, const DeviceAccessChangedEventArgs& args){
-            try{if(args.Status()!=DeviceAccessStatus::Allowed)op->cancelled=true;}
-            catch(...){op->cancelled=true;}
+            try{if(args.Status()!=DeviceAccessStatus::Allowed)op->revoke();}
+            catch(...){op->revoke();}
         });
         linkToken=device.ConnectionStatusChanged([op](const BluetoothLEDevice& peer, const winrt::Windows::Foundation::IInspectable&){
-            try{if(peer.ConnectionStatus()!=BluetoothConnectionStatus::Connected)op->cancelled=true;}
-            catch(...){op->cancelled=true;}
+            try{if(peer.ConnectionStatus()!=BluetoothConnectionStatus::Connected)op->revoke();}
+            catch(...){op->revoke();}
         });
         check();
         auto info=service(device,standard(0x180a));
@@ -257,6 +287,11 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
         state->stage=StreamState::Stage::Closed;
     }
     try {
+        if(op->feedOnly&&(!ok||!same()||!op->sequence)){op->revoke();ok=false;}
+        if(op->feedOnly && ok && op->sequence){
+            JsonObject tail;put(tail,L"type",L"feedTail");put(tail,L"job",op->job);
+            tail.SetNamedValue(L"sequence",JsonValue::CreateNumberValue(op->sequence));op->send(tail);
+        }
         if(control&&ack.value)control.ValueChanged(ack);
         if(audio&&frames.value)audio.ValueChanged(frames);
         if(stream&&tx&&device.ConnectionStatus()==BluetoothConnectionStatus::Connected){
@@ -264,7 +299,9 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
             bounded(tx.WriteValueAsync(CryptographicBuffer::CreateFromByteArray(close),GattWriteOption::WriteWithoutResponse));
         }
     }catch(...){ok=false;}
+    if(!ok)op->revoke();
     try{if(audio&&frames.value&&!notify(audio,false))ok=false;}catch(...){ok=false;}
+    if(!ok)op->revoke();
     try{if(control&&ack.value&&!notify(control,false))ok=false;}catch(...){ok=false;}
     try{
         if(access&&accessToken.value)access.AccessChanged(accessToken);

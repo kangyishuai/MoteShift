@@ -52,6 +52,7 @@ static NSDictionary *deviceSummary(void) {
 #include "Practice.h"
 #include "Launcher.h"
 #include "Players.h"
+#include "Cable.h"
 #include "Voice.h"
 #include "Credential.h"
 
@@ -158,6 +159,7 @@ static NSDictionary *dispatchMessage(NSDictionary *r) {
     NSString *cmd=r[@"type"];
     if([cmd isEqual:@"chooseApp"]||[cmd isEqual:@"openLocalApp"]||[cmd isEqual:@"openSite"])return launchAction(r);
     if([cmd isEqual:@"playerList"]||[cmd isEqual:@"playerCommand"]||[cmd isEqual:@"playerStop"])return playerAction(r);
+    if([cmd isEqual:@"cableProfile"])return virtualEndpoint(r[@"uid"]);
     if([cmd isEqual:@"pointer"])return pointerAction(r);
     if([cmd isEqual:@"practiceStart"])return practiceStart(r[@"epoch"]);
     if([cmd isEqual:@"practiceStop"]){return practiceEnd(nil)?ok():fail(@"未确认释放，请退出轻遥");}

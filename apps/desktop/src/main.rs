@@ -4,6 +4,8 @@
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod actions;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+mod cable;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod desktop;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod inbox;

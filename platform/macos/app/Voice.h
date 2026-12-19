@@ -41,7 +41,7 @@ static NSDictionary *inputInventory(void) {
 
 
 @interface MSRecorder : NSObject<CBCentralManagerDelegate,CBPeripheralDelegate,AVCaptureAudioDataOutputSampleBufferDelegate>
-- (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice;
+- (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice feed:(BOOL)passthrough;
 - (BOOL)owns:(NSString*)token;
 - (void)discard:(NSString*)message;
 - (void)finishComputer;
@@ -51,7 +51,7 @@ static NSDictionary *inputInventory(void) {
     NSString *job;
     __weak NSWindow *origin;
     MSStage stage;
-    BOOL computer,model,manufacturer,pnp;
+    BOOL computer,model,manufacturer,pnp,feedOnly;
     NSMutableData *pcm;
     unsigned pendingServices,pendingReads,streamID,frameSize,frameCount;
     Signal decoder;
@@ -89,12 +89,13 @@ static NSDictionary *inputInventory(void) {
     });
 }
 - (BOOL)owns:(NSString*)token { return [job isEqual:token]; }
-- (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice {
+- (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice feed:(BOOL)passthrough {
     job=token;
     origin=NSApp.keyWindow;
     input=inputChoices[choice];
     inputChoices=nil;
     computer=[source isEqual:@"computer"];
+    feedOnly=passthrough && !computer;
     pcm=[NSMutableData data];
     stage=Linking;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(inactive:)
@@ -200,7 +201,11 @@ static NSDictionary *inputInventory(void) {
 - (void)append:(const int16_t *)samples count:(size_t)count {
     if(![self live] || stage!=Streaming || NSProcessInfo.processInfo.systemUptime-started>=90 ||
        pcm.length+2*count>2880000){[self discard:@"录音超时或上下文已改变"];return;}
-    [pcm appendBytes:samples length:count*2];
+    if(feedOnly){
+        if(count!=240||![self bound]){[self discard:@"转接设备或声音格式发生变化"];return;}
+        NSData *part=[NSData dataWithBytes:samples length:count*2];
+        emitEvent(@{@"type":@"audioPart",@"job":job,@"sequence":@(frameCount),@"data":[part base64EncodedStringWithOptions:0]});
+    }else [pcm appendBytes:samples length:count*2];
     if(frameCount++%5==0) {
         int peak=0;
         for(size_t i=0;i<count;i++)peak=MAX(peak,abs((int)samples[i]));
@@ -386,15 +391,16 @@ static NSDictionary *inputInventory(void) {
     [self append:decoded count:240];
 }
 - (void)deliver {
-    if(![self live] || stage!=Streaming || !pcm.length || NSProcessInfo.processInfo.systemUptime-started>=90){
+    if(![self live] || stage!=Streaming || (!feedOnly&&!pcm.length) || NSProcessInfo.processInfo.systemUptime-started>=90){
         [self discard:@"没有收到有效声音"];return;
     }
-    NSDictionary *reply=@{@"type":@"pcm",@"job":job,@"data":[pcm base64EncodedStringWithOptions:0]};
+    NSDictionary *reply=feedOnly?@{@"type":@"feedFinish",@"job":job,@"sequence":@(frameCount)}:@{@"type":@"pcm",@"job":job,@"data":[pcm base64EncodedStringWithOptions:0]};
     [self close];
     emitEvent(reply);
 }
 - (void)discard:(NSString*)message {
     if(stage==Closed)return;
+    if(feedOnly)emitEvent(@{@"type":@"feedAbort",@"job":job});
     NSDictionary *reply=@{@"type":@"capture",@"phase":@"cancelled",@"label":message,@"job":job,@"level":@0};
     [self close];
     emitEvent(reply);
@@ -453,7 +459,7 @@ static NSDictionary *voiceAction(NSDictionary *r) {
         if(currentRecording||!NSApp.active||!NSApp.keyWindow)return fail(@"请先回到轻遥并结束上一段");
         [speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
         currentRecording=[MSRecorder new];
-        [currentRecording begin:r[@"source"] job:r[@"job"] input:r[@"input"]];
+        [currentRecording begin:r[@"source"] job:r[@"job"] input:r[@"input"] feed:[r[@"feed"] boolValue]];
         return ok();
     }
     return nil;

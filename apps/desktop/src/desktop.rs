@@ -24,6 +24,8 @@ const CSS: &str = include_str!("../ui/style.css");
 const SCRIPT: &str = concat!(
     include_str!("../ui/icons.js"),
     "\n",
+    include_str!("../ui/cable.js"),
+    "\n",
     include_str!("../ui/pointer.js"),
     "\n",
     include_str!("../ui/players.js"),
@@ -86,6 +88,7 @@ fn open_view(
     generation: u64,
     testing: bool,
     barrier: crate::actions::Signal,
+    audio_guard: crate::cable::Feed,
 ) -> Result<View> {
     let mut builder = WindowBuilder::new()
         .with_title("轻遥  ·  MoteShift")
@@ -209,11 +212,12 @@ fn open_view(
                 && serde_json::from_str::<Value>(request.body()).is_ok_and(|r| {
                     matches!(
                         r["type"].as_str(),
-                        Some("routine_stop" | "lock" | "private" | "emergency")
+                        Some("routine_stop" | "cable_stop" | "lock" | "private" | "emergency")
                     )
                 })
             {
                 barrier.cancel();
+                audio_guard.revoke();
             }
             let entered = barrier.current();
             let n = pending.load(Relaxed);
@@ -229,6 +233,7 @@ fn open_view(
                                 | "voice_cancel"
                                 | "voice_discard"
                                 | "speech_stop"
+                                | "cable_stop"
                                 | "pointer_stop"
                                 | "player_stop"
                                 | "routine_stop"
@@ -268,12 +273,17 @@ fn open_view(
     })
 }
 
-fn tray(proxy: EventLoopProxy<Message>, barrier: crate::actions::Signal) -> Result<TrayIcon> {
+fn tray(
+    proxy: EventLoopProxy<Message>,
+    barrier: crate::actions::Signal,
+    audio_guard: crate::cable::Feed,
+) -> Result<TrayIcon> {
     let menu = Menu::new();
     for (id, title) in [
         ("home", "打开轻遥"),
         ("windows", "切换窗口"),
         ("voice", "语音草稿"),
+        ("cable", "声音转接"),
         ("agents", "助手待办"),
         ("routines", "快捷操作"),
         ("players", "媒体控制"),
@@ -289,6 +299,7 @@ fn tray(proxy: EventLoopProxy<Message>, barrier: crate::actions::Signal) -> Resu
     }
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         barrier.cancel();
+        audio_guard.revoke();
         let _ = proxy.send_event(Message::Menu(event.id.0));
     })));
     let mut pixels = Vec::new();
@@ -358,7 +369,13 @@ pub fn launch() -> Result<()> {
     }
     let proxy = event_loop.create_proxy();
     let native = proxy.clone();
+    let mut cable = crate::cable::Cable::default();
+    let guard_input = cable.feed.clone();
+    let audio_guard = guard_input.clone();
     moteshift_platform::listen(move |event| {
+        if guard_input.route(&event) {
+            return;
+        }
         let _ = native.send_event(Message::Native(event));
     });
     if testing && crate::session::native(json!({"type":"ping"}))?["ok"] != true {
@@ -376,8 +393,10 @@ pub fn launch() -> Result<()> {
     if !testing {
         let keys_proxy = proxy.clone();
         let hot_stop = barrier.clone();
+        let stop_feed = audio_guard.clone();
         keys.listen(move |e| {
             hot_stop.cancel();
+            stop_feed.revoke();
             let _ = keys_proxy.send_event(Message::Key(e));
         });
     }
@@ -399,6 +418,7 @@ pub fn launch() -> Result<()> {
             view.take();
             menu.take();
             if let Some(s) = owned_session.as_ref() {
+                cable.stop(s,"退出");
                 pointer.stop(s,"退出");
                 players.stop(s,"退出");
                 keys.stop(s,"退出");
@@ -445,7 +465,7 @@ pub fn launch() -> Result<()> {
                 v.window.set_focus();
             } else {
                 *generation += 1;
-                *view = open_view(target, proxy.clone(), *generation, testing,barrier.clone()).ok();
+                *view = open_view(target, proxy.clone(), *generation, testing,barrier.clone(),audio_guard.clone()).ok();
             }
         };
         let event=match event{
@@ -470,7 +490,7 @@ pub fn launch() -> Result<()> {
         match event {
             Event::NewEvents(StartCause::Init) => {
                 if !testing {
-                    menu = tray(proxy.clone(),barrier.clone()).ok();
+                    menu = tray(proxy.clone(),barrier.clone(),audio_guard.clone()).ok();
                 }
                 display(&mut view, &mut generation);
                 if view.is_none() {
@@ -482,6 +502,7 @@ pub fn launch() -> Result<()> {
                 event: WindowEvent::Focused(false),
                 ..
             } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
+                if let Some(report)=cable.stop(session,"窗口已失焦，已停止转接"){tell(&view,report);}
                 if let Some(report)=pointer.stop(session,"已失焦，停止指针控制"){tell(&view,report);}
                 if let Some(report)=players.stop(session,"失焦已断开，请在原播放器核对"){tell(&view,report);}
                 if let Some(report)=actions.stop(false){tell(&view,report);}
@@ -515,6 +536,7 @@ pub fn launch() -> Result<()> {
                 peer.stop(true);
                 keys.forget_context();
                 actions.stop(true);
+                cable.stop(session,"窗口关闭");
                 pointer.stop(session,"窗口关闭");
                 players.stop(session,"窗口关闭");
                 session.end_view();
@@ -527,6 +549,7 @@ pub fn launch() -> Result<()> {
             #[cfg(target_os = "macos")]
             Event::Reopen { .. } if !testing => display(&mut view, &mut generation),
             Event::UserEvent(Message::Menu(id)) => {
+                if let Some(report)=cable.stop(session,"已停止声音转接"){tell(&view,report);}
                 if let Some(report)=pointer.stop(session,"菜单操作，已停止指针控制"){tell(&view,report);}
                 if let Some(report)=players.stop(session,"已停止控制"){tell(&view,report);}
                 if let Some(report)=actions.stop(true){tell(&view,report);}
@@ -585,13 +608,21 @@ pub fn launch() -> Result<()> {
                 let before = peer.deadline().is_some();
                 let forward = proxy.clone();
                 let cmd=request["type"].as_str().unwrap_or("");
+                let cancelled=entered!=barrier.current();
                 if !cmd.starts_with("routine_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state"|"voice_state"|"practice_summary")
                     && let Some(report)=actions.stop(true){tell(&view,report);}
                 if !cmd.starts_with("player_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state") &&
                     let Some(report)=players.stop(session,"已停止控制，请重新选择播放器"){tell(&view,report);}
                 if !cmd.starts_with("pointer_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state") &&
                     let Some(report)=pointer.stop(session,"指针控制已结束"){tell(&view,report);}
+                if !cmd.starts_with("cable_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state") &&
+                    let Some(report)=cable.stop(session,"当前操作已变化，停止转接"){tell(&view,report);}
                 let result = (|| {
+                    if matches!(cmd,"cable_start"|"cable_list") && cancelled{return Err("转接已取消");}
+                    if let Some(value)=cable.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy())?{
+                        if cmd=="cable_start"{media.close_group();}
+                        return Ok(value);
+                    }
                     if let Some(value)=pointer.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy())?{return Ok(value);}
                     if let Some(value)=players.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy())?{return Ok(value);}
                     if matches!(cmd,"routine_start"|"routine_preview") && entered!=barrier.current(){return Err("操作已被取消");}
@@ -664,6 +695,7 @@ pub fn launch() -> Result<()> {
             }
             Event::UserEvent(Message::Native(raw)) => {
                 if let Ok(msg) = serde_json::from_str::<Value>(&raw) {
+                    if let Some(report)=cable.native(session,&msg){tell(&view,report);}
                     if let Some(report)=pointer.native(session,&msg){tell(&view,report);}
                     if let Some(report)=players.native(session,&msg){tell(&view,report);}
                     if let Some(report)=actions.native(session,&msg){tell(&view,report);}
@@ -684,6 +716,7 @@ pub fn launch() -> Result<()> {
             Event::MainEventsCleared=>{if let Some(report)=actions.tick(session){tell(&view,report);}}
             _ => {}
         }
+        if let Some(report)=cable.tick(session){tell(&view,report);}
         if let Some(report)=pointer.expire(session){tell(&view,report);}
         if let Some(report)=players.expire(session){tell(&view,report);}
         if keys.deadline().is_some_and(|t|t<=Instant::now()) &&
@@ -693,7 +726,7 @@ pub fn launch() -> Result<()> {
         }
         if !testing
             && !matches!(flow, ControlFlow::ExitWithCode(_))
-            && let Some(until) = peer.deadline().into_iter().chain(media.deadline()).chain(keys.deadline()).chain(actions.deadline()).chain(players.deadline()).chain(pointer.deadline()).min()
+            && let Some(until) = peer.deadline().into_iter().chain(media.deadline()).chain(keys.deadline()).chain(actions.deadline()).chain(players.deadline()).chain(pointer.deadline()).chain(cable.deadline()).min()
         {
             *flow = ControlFlow::WaitUntil(until);
         }

@@ -16,6 +16,8 @@ base64 = "0.22"
 ring = "0.17"
 
 [target.'cfg(any(target_os="macos",target_os="windows"))'.dependencies]
+cpal = { version="0.18.2",default-features=false }
+crossbeam-queue="0.3"
 tao = { version = "0.38", default-features=false, features=["rwh_06"] }
 tray-icon = { version = "0.28", default-features=false }
 wry = { version = "0.58", default-features=false, features=["os-webview"] }
