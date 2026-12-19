@@ -1,0 +1,460 @@
+// In-memory desktop capture. This header belongs to Native.m exclusively.
+#import "../m0/Signal.h"
+#import <stdatomic.h>
+#import <IOKit/IOKitLib.h>
+#import <CoreMedia/CoreMedia.h>
+
+static CBUUID *voiceUUID(unsigned n) {
+    return [CBUUID UUIDWithString:[NSString stringWithFormat:@"AB5E%04X-5A21-4F05-BC7D-AF01F617B664",n]];
+}
+
+static NSUUID *chosenRemote(void) {
+    NSSet *set=remotes();
+    if (set.count!=1) return nil;
+    IOHIDDeviceRef device=(__bridge IOHIDDeviceRef)set.anyObject;
+    NSString *name=(__bridge NSString *)IOHIDDeviceGetProperty(device,CFSTR("Product"));
+    if(![name isKindOfClass:NSString.class]||![name containsString:@"小米"]||![name containsString:@"遥控器"])return nil;
+    io_service_t service=IOHIDDeviceGetService(device);
+    if (!service)return nil;
+    NSString *identifier=CFBridgingRelease(IORegistryEntryCreateCFProperty(service,CFSTR("PhysicalDeviceUniqueID"),kCFAllocatorDefault,0));
+    return [identifier isKindOfClass:NSString.class]?[[NSUUID alloc] initWithUUIDString:identifier]:nil;
+}
+
+typedef NS_ENUM(NSInteger, MSStage){ Linking,Discovering,Enabling,Waiting,Streaming,Closed };
+@class MSRecorder;
+static MSRecorder *currentRecording;
+static AVSpeechSynthesizer *speaker;
+static NSMutableDictionary<NSString*,AVCaptureDevice*> *inputChoices;
+static NSDictionary *inputInventory(void) {
+    inputChoices=[NSMutableDictionary dictionary];
+    NSMutableArray *items=[NSMutableArray array];
+    AVCaptureDeviceDiscoverySession *sources=[AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:
+        @[AVCaptureDeviceTypeMicrophone] mediaType:AVMediaTypeAudio position:AVCaptureDevicePositionUnspecified];
+    for (AVCaptureDevice *candidate in sources.devices) {
+        if(!candidate.connected)continue;
+        NSString *token=NSUUID.UUID.UUIDString;
+        inputChoices[token]=candidate;
+        [items addObject:@{@"id":token,@"name":candidate.localizedName?:@"麦克风"}];
+    }
+    return @{@"items":items};
+}
+
+
+@interface MSRecorder : NSObject<CBCentralManagerDelegate,CBPeripheralDelegate,AVCaptureAudioDataOutputSampleBufferDelegate>
+- (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice;
+- (BOOL)owns:(NSString*)token;
+- (void)discard:(NSString*)message;
+- (void)finishComputer;
+@end
+
+@implementation MSRecorder {
+    NSString *job;
+    __weak NSWindow *origin;
+    MSStage stage;
+    BOOL computer,model,manufacturer,pnp;
+    NSMutableData *pcm;
+    unsigned pendingServices,pendingReads,streamID,frameSize,frameCount;
+    Signal decoder;
+    CFTimeInterval started,stopAt;
+    CBCentralManager *central;
+    CBPeripheral *remote;
+    CBCharacteristic *tx,*ctl,*audio;
+    NSUUID *binding;
+    AVCaptureSession *capture;
+    AVCaptureDevice *input;
+    AVCaptureAudioDataOutput *output;
+    dispatch_queue_t audioQueue;
+    BOOL stopping,draining;
+    atomic_bool revoked;
+    unsigned queuedBytes;
+}
+
+- (BOOL)live {
+    return currentRecording==self && stage!=Closed && NSApp.active && origin && NSApp.keyWindow==origin;
+}
+- (BOOL)authorized {
+    return central.state==CBManagerStatePoweredOn && CBManager.authorization==CBManagerAuthorizationAllowedAlways;
+}
+- (BOOL)bound {
+    return [self authorized] && [binding isEqual:remote.identifier] && [binding isEqual:chosenRemote()];
+}
+- (void)state:(NSString*)phase label:(NSString*)label level:(double)level {
+    emitEvent(@{@"type":@"capture",@"phase":phase,@"job":job,@"label":label,@"level":@(level)});
+}
+- (void)expire:(MSStage)when seconds:(int)seconds {
+    __weak MSRecorder *weak=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)seconds*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        MSRecorder *owner=weak;
+        if(owner && owner->stage==when) [owner discard:@"收音超时，未发送本段"];
+    });
+}
+- (BOOL)owns:(NSString*)token { return [job isEqual:token]; }
+- (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice {
+    job=token;
+    origin=NSApp.keyWindow;
+    input=inputChoices[choice];
+    inputChoices=nil;
+    computer=[source isEqual:@"computer"];
+    pcm=[NSMutableData data];
+    stage=Linking;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(inactive:)
+        name:NSApplicationDidResignActiveNotification object:NSApp];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(inactive:)
+        name:NSApplicationWillTerminateNotification object:NSApp];
+    [self state:@"connecting" label:@"正在准备收音" level:0];
+    [self expire:Linking seconds:45];
+    if(computer){
+        if(![NSBundle.mainBundle objectForInfoDictionaryKey:@"NSMicrophoneUsageDescription"]){
+            [self discard:@"请在完整应用包中打开电脑麦克风"];return;
+        }
+        AVAuthorizationStatus auth=[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+        if(auth==AVAuthorizationStatusAuthorized) [self openComputer];
+        else if(auth==AVAuthorizationStatusNotDetermined){
+            [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL allowed){
+                dispatch_async(dispatch_get_main_queue(),^{
+                    if(allowed && [self live]) [self openComputer];else [self discard:@"授权后请回到轻遥重新开始"];
+                });
+            }];
+        } else [self discard:@"电脑麦克风权限未开启"];
+        return;
+    }
+    if(![NSBundle.mainBundle objectForInfoDictionaryKey:@"NSBluetoothAlwaysUsageDescription"]){
+        [self discard:@"请从应用包启动蓝牙收音"];return;
+    }
+    binding=chosenRemote();
+    if(!binding){[self discard:@"请仅连接一只可核对的遥控器"];return;}
+    central=[[CBCentralManager alloc] initWithDelegate:self queue:dispatch_get_main_queue()
+        options:@{CBCentralManagerOptionShowPowerAlertKey:@NO}];
+}
+
+- (void)inactive:(NSNotification*)notification {
+    (void)notification;
+    [self discard:@"应用失焦或退出，已取消本段"];
+}
+
+- (void)openComputer {
+    if(![self live] || stage!=Linking)return;
+
+    if(!input || !input.connected){[self discard:@"未找到可用的电脑麦克风"];return;}
+    AVCaptureDeviceInput *node=[AVCaptureDeviceInput deviceInputWithDevice:input error:nil];
+    capture=[AVCaptureSession new];
+    output=[AVCaptureAudioDataOutput new];
+    if(!node || ![capture canAddInput:node] || ![capture canAddOutput:output]){
+        [self discard:@"当前输入设备无法采集，请重新选择"];return;
+    }
+    [capture addInput:node];
+    [capture addOutput:output];
+    output.audioSettings=@{AVFormatIDKey:@(kAudioFormatLinearPCM),AVSampleRateKey:@16000,
+        AVNumberOfChannelsKey:@1,AVLinearPCMBitDepthKey:@16,AVLinearPCMIsFloatKey:@NO,
+        AVLinearPCMIsBigEndianKey:@NO,AVLinearPCMIsNonInterleaved:@NO};
+    audioQueue=dispatch_queue_create("mote.capture",DISPATCH_QUEUE_SERIAL);
+    [output setSampleBufferDelegate:self queue:audioQueue];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(disconnect:)
+        name:AVCaptureDeviceWasDisconnectedNotification object:input];
+    AVCaptureSession *s=capture;
+    stage=Waiting;
+    [self expire:Waiting seconds:10];
+    dispatch_async(audioQueue,^{
+        if(!atomic_load(&self->revoked) && self->input.connected &&
+           [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]==AVAuthorizationStatusAuthorized) [s startRunning];
+    });
+}
+
+- (void)disconnect:(NSNotification*)note {
+    (void)note;
+    dispatch_async(dispatch_get_main_queue(),^{[self discard:@"麦克风已断开，不切换其他设备"];});
+}
+- (void)captureOutput:(AVCaptureOutput*)node didOutputSampleBuffer:(CMSampleBufferRef)sample fromConnection:(AVCaptureConnection*)connection {
+    (void)node;(void)connection;
+    const AudioStreamBasicDescription *desc=CMAudioFormatDescriptionGetStreamBasicDescription(CMSampleBufferGetFormatDescription(sample));
+    CMBlockBufferRef block=CMSampleBufferGetDataBuffer(sample);
+    size_t n=block?CMBlockBufferGetDataLength(block):0;
+    if(!desc||desc->mSampleRate!=16000||desc->mFormatID!=kAudioFormatLinearPCM||
+        desc->mChannelsPerFrame!=1||desc->mBitsPerChannel!=16||!n||n%2||n>65536){
+        dispatch_async(dispatch_get_main_queue(),^{[self discard:@"电脑麦克风返回的格式不支持"];});return;
+    }
+    @synchronized(self) {
+        if(queuedBytes+n>128000){
+            dispatch_async(dispatch_get_main_queue(),^{[self discard:@"收音队列已满，本段未提交"];});return;
+        }
+        queuedBytes+=(unsigned)n;
+    }
+    NSMutableData *copy=[NSMutableData dataWithLength:n];
+    BOOL valid=CMBlockBufferCopyDataBytes(block,0,n,copy.mutableBytes)==kCMBlockBufferNoErr;
+    dispatch_async(dispatch_get_main_queue(),^{
+        @synchronized(self){self->queuedBytes-=(unsigned)n;}
+        if(![self live])return;
+        if(!valid || !self->input.connected ||
+           [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]!=AVAuthorizationStatusAuthorized){
+            [self discard:@"录音授权或设备发生变化"]; return;
+        }
+        if(self->stage==Waiting){
+            self->started=NSProcessInfo.processInfo.systemUptime;
+            self->stage=Streaming;
+            [self expire:Streaming seconds:90];
+        }
+        [self append:copy.bytes count:n/2];
+    });
+}
+
+- (void)append:(const int16_t *)samples count:(size_t)count {
+    if(![self live] || stage!=Streaming || NSProcessInfo.processInfo.systemUptime-started>=90 ||
+       pcm.length+2*count>2880000){[self discard:@"录音超时或上下文已改变"];return;}
+    [pcm appendBytes:samples length:count*2];
+    if(frameCount++%5==0) {
+        int peak=0;
+        for(size_t i=0;i<count;i++)peak=MAX(peak,abs((int)samples[i]));
+        [self state:@"listening" label:computer?@"正在听 · 点击完成":@"正在听 · 松开语音键结束"
+             level:MIN(100.0,(double)peak/110.0)];
+    }
+}
+
+- (void)finishComputer {
+    if(!computer || stopping || stage==Closed)return;
+    if(stage!=Streaming){[self discard:@"没有有效声音"];return;}
+    stopping=YES;
+    AVCaptureSession *s=capture;
+    dispatch_async(audioQueue,^{
+        [s stopRunning];
+        dispatch_async(dispatch_get_main_queue(),^{
+            if([self live] && self->input.connected &&
+               [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]==AVAuthorizationStatusAuthorized){
+                [self deliver];
+            } else [self discard:@"已取消本段"];
+        });
+    });
+}
+
+- (void)centralManagerDidUpdateState:(CBCentralManager*)manager {
+    if(stage==Closed || (stage==Linking && manager.state==CBManagerStateUnknown))return;
+    if(![self live] || ![self authorized]){[self discard:@"蓝牙不可用。授权后请重新开始"];return;}
+    if(stage!=Linking)return;
+    NSArray *devices=[manager retrieveConnectedPeripheralsWithServices:@[voiceUUID(1)]];
+    if(devices.count!=1){[self discard:@"未找到唯一的遥控器音频服务"];return;}
+    remote=devices.firstObject;
+    if(![self bound]){[self discard:@"按键与声音的来源无法对应"];return;}
+    remote.delegate=self;
+    stage=Discovering;
+    [self expire:Discovering seconds:15];
+    [manager connectPeripheral:remote options:nil];
+}
+- (void)centralManager:(CBCentralManager*)m didConnectPeripheral:(CBPeripheral*)p {
+    if(p!=remote || stage!=Discovering || ![self bound] || ![self live]){
+        [m cancelPeripheralConnection:p];[self discard:@"连接已变化"];return;
+    }
+    [p discoverServices:@[voiceUUID(1),[CBUUID UUIDWithString:@"180A"],[CBUUID UUIDWithString:@"180F"]]];
+}
+- (void)centralManager:(CBCentralManager*)m didFailToConnectPeripheral:(CBPeripheral*)p error:(NSError*)error {
+    (void)m;(void)p;(void)error;
+    [self discard:@"遥控器连接失败"];
+}
+- (void)centralManager:(CBCentralManager*)m didDisconnectPeripheral:(CBPeripheral*)p error:(NSError*)error {
+    (void)m;(void)p;(void)error;
+    [self discard:@"蓝牙连接中断，本段已作废"];
+}
+- (void)peripheral:(CBPeripheral*)p didDiscoverServices:(NSError*)err {
+    if(stage!=Discovering||p!=remote)return;
+    if(err || ![self live] || ![self bound]){[self discard:@"无法读取设备服务"];return;}
+    for(CBService *service in p.services){
+        if([service.UUID isEqual:voiceUUID(1)]) {
+            pendingServices++;
+            [p discoverCharacteristics:@[voiceUUID(2),voiceUUID(3),voiceUUID(4)] forService:service];
+        }else if([service.UUID.UUIDString isEqual:@"180A"]){
+            pendingServices++;
+            [p discoverCharacteristics:@[[CBUUID UUIDWithString:@"2A24"],[CBUUID UUIDWithString:@"2A29"],[CBUUID UUIDWithString:@"2A50"]] forService:service];
+        }else if([service.UUID.UUIDString isEqual:@"180F"]){
+            [p discoverCharacteristics:@[[CBUUID UUIDWithString:@"2A19"]] forService:service];
+        }
+    }
+    if(pendingServices!=2)[self discard:@"设备身份或语音服务不完整"];
+}
+- (void)peripheral:(CBPeripheral*)p didDiscoverCharacteristicsForService:(CBService*)s error:(NSError*)err {
+    if(stage==Closed||p!=remote)return;
+    if([s.UUID.UUIDString isEqual:@"180F"]){
+        if(!err && [self bound])for(CBCharacteristic *c in s.characteristics)
+            if([c.UUID.UUIDString isEqual:@"2A19"] && (c.properties&CBCharacteristicPropertyRead))[p readValueForCharacteristic:c];
+        return;
+    }
+    if(err || !pendingServices || ![self live] || ![self bound]){[self discard:@"未确认蓝牙特征"];return;}
+    for(CBCharacteristic *c in s.characteristics){
+        if([c.UUID isEqual:voiceUUID(2)])tx=c;
+        else if([c.UUID isEqual:voiceUUID(3)])audio=c;
+        else if([c.UUID isEqual:voiceUUID(4)])ctl=c;
+        else if([s.UUID.UUIDString isEqual:@"180A"] && (c.properties&CBCharacteristicPropertyRead)){
+            pendingReads++;
+            [p readValueForCharacteristic:c];
+        }
+    }
+    pendingServices--;
+    [self verify];
+}
+- (void)verify {
+    if(stage!=Discovering||pendingServices||pendingReads)return;
+    if(![self bound] || ![self live] || !model || !manufacturer || !pnp ||
+       !(tx.properties&CBCharacteristicPropertyWriteWithoutResponse) ||
+       !(ctl.properties&CBCharacteristicPropertyNotify) || !(audio.properties&CBCharacteristicPropertyNotify)){
+        [self discard:@"当前设备身份或语音特征不匹配"];return;
+    }
+    stage=Enabling;
+    [self expire:Enabling seconds:10];
+    [remote setNotifyValue:YES forCharacteristic:ctl];
+}
+- (void)peripheral:(CBPeripheral*)p didUpdateNotificationStateForCharacteristic:(CBCharacteristic*)c error:(NSError*)err {
+    if(stage==Closed||p!=remote)return;
+    if(err||![self live]||![self bound]||!c.isNotifying||stage!=Enabling){
+        [self discard:@"无法确认语音通知"];return;
+    }
+    if(c==ctl) {
+        if(!remote.canSendWriteWithoutResponse){[self discard:@"蓝牙设备正忙"];return;}
+        const uint8_t caps[]={10,1,0,0,3,3};
+        [remote writeValue:[NSData dataWithBytes:caps length:sizeof(caps)] forCharacteristic:tx
+                     type:CBCharacteristicWriteWithoutResponse];
+    }else if(c==audio && ctl.isNotifying && frameSize==120){
+        stage=Waiting;
+        [self state:@"ready" label:@"请按住遥控器语音键，说完松开" level:0];
+        [self expire:Waiting seconds:45];
+    }
+}
+- (void)peripheral:(CBPeripheral*)p didUpdateValueForCharacteristic:(CBCharacteristic*)c error:(NSError*)err {
+    if(stage==Closed || p!=remote)return;
+    if(![self live] || ![self authorized] || ![binding isEqual:p.identifier]) {
+        [self discard:@"身份、权限或窗口变化，本段已作废"];return;
+    }
+    NSData *data=c.value;
+    const uint8_t *b=data.bytes;
+    NSUInteger n=data.length;
+    if([c.UUID.UUIDString isEqual:@"2A19"]){
+        if(!err && n==1 && b[0]<=100 && [self bound])emitEvent(@{@"type":@"battery",@"job":job,@"value":@(b[0])});
+        return;
+    }
+    if(err || !n){[self discard:@"蓝牙数据不完整"];return;}
+    if(stage==Discovering && [c.service.UUID.UUIDString isEqual:@"180A"]){
+        NSString *value=[[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+                        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if([c.UUID.UUIDString isEqual:@"2A24"])model=[@[@"RC003",@"RC003-MS"] containsObject:value.uppercaseString?:@""];
+        if([c.UUID.UUIDString isEqual:@"2A29"])manufacturer=[value.uppercaseString isEqual:@"MIOM"]||[value.uppercaseString containsString:@"XIAOMI"];
+        if([c.UUID.UUIDString isEqual:@"2A50"])pnp=n==7&&(b[0]==1||b[0]==2)&&b[1]==23&&b[2]==39&&b[3]==184&&b[4]==50;
+        if(pendingReads)pendingReads--;
+        [self verify];return;
+    }
+    if(c==ctl){
+        if(b[0]==11 && stage==Enabling){
+            if(n<9||b[1]!=1||b[2]!=0||!(b[3]==2||b[3]==3)||b[4]!=3||b[5]!=0||b[6]!=120||![self bound]){
+                [self discard:@"遥控器未确认按住模式和 16 kHz 编码，请重新准备"];return;
+            }
+            frameSize=b[6];
+            [p setNotifyValue:YES forCharacteristic:audio];
+        }else if(b[0]==4){
+            if(stage!=Waiting||n<4||b[1]!=3||b[2]!=2||!b[3]||b[3]>128||![self bound]){
+                [self discard:@"起流信息异常，本段已停止"];return;
+            }
+            streamID=b[3];stage=Streaming;started=NSProcessInfo.processInfo.systemUptime;
+            [self expire:Streaming seconds:65];
+            [self state:@"starting" label:@"按键已收到，等待首帧" level:0];
+        }else if(b[0]==10 && stage==Streaming){
+            if(n<7||b[1]!=2||(b[2]*256u+b[3])!=frameCount||!syncSignal(&decoder,(int16_t)(b[4]*256+b[5]),b[6]))
+                [self discard:@"蓝牙音频不同步，请重说"];
+        }else if(b[0]==0 && stage==Streaming){
+            if(n!=2 || b[1]!=2 || ![self bound] || NSProcessInfo.processInfo.systemUptime-started>=65){
+                [self discard:@"未确认正常松手，不提交音频"];return;
+            }
+            if(draining)return;
+            streamID=0;
+            draining=YES;
+            stopAt=NSProcessInfo.processInfo.systemUptime;
+            // Briefly drain only the same live connection. Cancel always wins.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                if(self->stage!=Streaming || !self->draining)return;
+                if(!self->decoder.peak || ![self bound] || ![self live]){
+                    [self discard:@"未收到可确认的同段声音"]; return;
+                }
+                [self deliver];
+            });
+        }else if(b[0]==12)[self discard:@"设备未能启动声音"];
+        return;
+    }
+    if(c!=audio||stage!=Streaming)return;
+    if(draining && NSProcessInfo.processInfo.systemUptime-stopAt>=0.080)return;
+    if(n!=120 || decoder.samples+240>65*16000 || NSProcessInfo.processInfo.systemUptime-started>=65) {
+        [self discard:@"音频超时或包长变化，本段已停止"];return;
+    }
+    int16_t decoded[240];
+    for(unsigned i=0;i<120;i++){
+        decoded[2*i]=(int16_t)decodeCode(&decoder,b[i]>>4);
+        decoded[2*i+1]=(int16_t)decodeCode(&decoder,b[i]&15);
+    }
+    [self append:decoded count:240];
+}
+- (void)deliver {
+    if(![self live] || stage!=Streaming || !pcm.length || NSProcessInfo.processInfo.systemUptime-started>=90){
+        [self discard:@"没有收到有效声音"];return;
+    }
+    NSDictionary *reply=@{@"type":@"pcm",@"job":job,@"data":[pcm base64EncodedStringWithOptions:0]};
+    [self close];
+    emitEvent(reply);
+}
+- (void)discard:(NSString*)message {
+    if(stage==Closed)return;
+    NSDictionary *reply=@{@"type":@"capture",@"phase":@"cancelled",@"label":message,@"job":job,@"level":@0};
+    [self close];
+    emitEvent(reply);
+}
+- (void)close {
+    atomic_store(&revoked,true);
+    stage=Closed;
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    if(capture&&audioQueue){
+        [output setSampleBufferDelegate:nil queue:NULL];
+        AVCaptureSession *s=capture;
+        dispatch_async(audioQueue,^{[s stopRunning];});
+    }
+    if([self authorized] && remote.state==CBPeripheralStateConnected){
+        if(streamID && [self bound] && remote.canSendWriteWithoutResponse){
+            const uint8_t stop[]={13,(uint8_t)streamID};
+            [remote writeValue:[NSData dataWithBytes:stop length:2] forCharacteristic:tx type:CBCharacteristicWriteWithoutResponse];
+        }
+        if(ctl.isNotifying)[remote setNotifyValue:NO forCharacteristic:ctl];
+        if(audio.isNotifying)[remote setNotifyValue:NO forCharacteristic:audio];
+    }
+    if(central && remote)[central cancelPeripheralConnection:remote];
+    decoder=(Signal){0};pcm=nil;
+    if(currentRecording==self)currentRecording=nil;
+}
+@end
+
+static NSDictionary *voiceAction(NSDictionary *r) {
+    NSString *cmd=r[@"type"];
+    if([cmd isEqual:@"foreground"])return @{@"active":@(NSApp.active && NSApp.keyWindow && NSApp.keyWindow==NSApp.mainWindow)};
+    if([cmd isEqual:@"inputs"])return inputInventory();
+    if([cmd isEqual:@"invalidate"])inputChoices=nil;
+    if([cmd isEqual:@"speech_stop"]){
+        [speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];return ok();
+    }
+    if([cmd isEqual:@"voice_cancel"]){
+        if(r[@"job"] && ![currentRecording owns:r[@"job"]])return ok();
+        [currentRecording discard:@"本地已取消，已交付内容无法召回"];
+        [speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+        return ok();
+    }
+    if([cmd isEqual:@"voice_finish"]){
+        if([currentRecording owns:r[@"job"]])[currentRecording finishComputer];return ok();
+    }
+    if([cmd isEqual:@"speak"]){
+        if(currentRecording)return fail(@"正在收音");
+        NSString *text=r[@"text"];
+        if(![text isKindOfClass:NSString.class]||text.length==0||text.length>4096)return fail(@"请先选择一段短文本");
+        if(!speaker)speaker=[AVSpeechSynthesizer new];
+        [speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+        AVSpeechUtterance *speech=[AVSpeechUtterance speechUtteranceWithString:text];
+        speech.voice=[AVSpeechSynthesisVoice voiceWithLanguage:@"zh-CN"];
+        [speaker speakUtterance:speech];return ok();
+    }
+    if([cmd isEqual:@"voice_start"]){
+        if(currentRecording||!NSApp.active||!NSApp.keyWindow)return fail(@"请先回到轻遥并结束上一段");
+        [speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+        currentRecording=[MSRecorder new];
+        [currentRecording begin:r[@"source"] job:r[@"job"] input:r[@"input"]];
+        return ok();
+    }
+    return nil;
+}

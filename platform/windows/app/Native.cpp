@@ -216,9 +216,17 @@ JsonObject devices() {
     return out;
 }
 
-JsonObject dispatch(JsonObject const& request) {
+}
+
+#include "Voice.hpp"
+
+namespace {
+JsonObject dispatch(JsonObject const& request,Emitter callback) {
     auto kind=request.GetNamedString(L"type");
-    if(kind==L"ping") return done();
+    if(kind==L"ping") return signalTest()?done():error(L"解码检查失败");
+    if(kind==L"vaultGet"||kind==L"vaultSet"||kind==L"vaultForget")return credential(request);
+    if(kind==L"foreground"||kind==L"inputs"||kind==L"speech_stop"||kind==L"voice_start"||kind==L"voice_finish"||kind==L"voice_cancel"||kind==L"speak")
+        return voiceAction(request,callback);
     if(kind==L"invalidate"){clearInventory();return done();}
     if(kind==L"device")return devices();
     if(kind==L"windows") {
@@ -257,7 +265,7 @@ JsonObject dispatch(JsonObject const& request) {
 }
 }
 
-extern "C" size_t ms_dispatch(const uint8_t* input,size_t length,uint8_t* output,size_t capacity,Emitter) noexcept {
+extern "C" size_t ms_dispatch(const uint8_t* input,size_t length,uint8_t* output,size_t capacity,Emitter callback) noexcept {
     try {
         if(!input||!length||length>4194304||!output)return 0;
         static const bool ready=[] {
@@ -266,7 +274,7 @@ extern "C" size_t ms_dispatch(const uint8_t* input,size_t length,uint8_t* output
         }();
         if(!ready) return 0;
         auto text=to_hstring(std::string_view(reinterpret_cast<const char*>(input),length));
-        auto reply=to_string(dispatch(JsonObject::Parse(text)).Stringify());
+        auto reply=to_string(dispatch(JsonObject::Parse(text),callback).Stringify());
         if(reply.size()>capacity)return 0;
         std::memcpy(output,reply.data(),reply.size());
         return reply.size();

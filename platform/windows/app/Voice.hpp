@@ -1,0 +1,259 @@
+// Win32 recording and speech. A worker owns all waveIn buffers until reset.
+#include <wincred.h>
+#include <mmsystem.h>
+#include <mmddk.h>
+#include <sapi.h>
+#include <atomic>
+#include <thread>
+#include <chrono>
+#include <memory>
+#include <algorithm>
+#include <winrt/Windows.Security.Cryptography.h>
+#include <winrt/Windows.Storage.Streams.h>
+
+namespace {
+JsonObject credential(const JsonObject& request) {
+    const auto kind=request.GetNamedString(L"type");
+    std::wstring slot(request.GetNamedString(L"slot"));
+    if (slot.size()!=64 || slot.find_first_not_of(L"0123456789abcdef")!=std::wstring::npos)
+        return error(L"凭据引用无效");
+    slot=L"MoteShift/service/"+slot;
+    if(kind==L"vaultGet"){
+        PCREDENTIALW found=nullptr;
+        if(!CredReadW(slot.c_str(),CRED_TYPE_GENERIC,0,&found)) {
+            if(GetLastError()!=ERROR_NOT_FOUND) return error(L"无法读取凭据");
+            JsonObject absent;absent.SetNamedValue(L"missing",JsonValue::CreateBooleanValue(true));return absent;
+        }
+        std::string text(reinterpret_cast<const char*>(found->CredentialBlob),found->CredentialBlobSize);
+        CredFree(found);
+        JsonObject out;
+        put(out,L"value",to_hstring(text));
+        SecureZeroMemory(text.data(),text.size());
+        return out;
+    }
+    if(kind==L"vaultForget"){
+        bool ok=CredDeleteW(slot.c_str(),CRED_TYPE_GENERIC,0)!=FALSE;
+        return ok || GetLastError()==ERROR_NOT_FOUND ? done() : error(L"无法移除凭据");
+    }
+    if(kind!=L"vaultSet")return error(L"凭据操作不支持");
+    auto text=to_string(request.GetNamedString(L"value"));
+    if(text.empty() || text.size()>CRED_MAX_CREDENTIAL_BLOB_SIZE)return error(L"凭据长度错误");
+    CREDENTIALW entry{};
+    entry.Type=CRED_TYPE_GENERIC;
+    entry.TargetName=slot.data();
+    entry.CredentialBlob=reinterpret_cast<LPBYTE>(text.data());
+    entry.CredentialBlobSize=static_cast<DWORD>(text.size());
+    entry.Persist=CRED_PERSIST_LOCAL_MACHINE;
+    const auto written=CredWriteW(&entry,0);
+    SecureZeroMemory(text.data(),text.size());
+    return written?done():error(L"未能写入凭据");
+}
+
+bool isFront() {
+    DWORD pid=0;
+    auto active=GetForegroundWindow();
+    return active && GetWindowThreadProcessId(active,&pid)!=0 && pid==GetCurrentProcessId();
+}
+
+struct Microphone {UINT index; std::wstring path;};
+std::map<std::wstring,Microphone> inputs;
+std::wstring inputPath(UINT index){
+    DWORD bytes=0;
+    auto handle=reinterpret_cast<HWAVEIN>(static_cast<UINT_PTR>(index));
+    if(waveInMessage(handle,DRV_QUERYDEVICEINTERFACESIZE,reinterpret_cast<DWORD_PTR>(&bytes),0)
+       || bytes<sizeof(wchar_t) || bytes>65536)return {};
+    std::vector<wchar_t> data(bytes/sizeof(wchar_t)+1);
+    if(waveInMessage(handle,DRV_QUERYDEVICEINTERFACE,reinterpret_cast<DWORD_PTR>(data.data()),bytes))return {};
+    return data.data();
+}
+JsonObject microphoneList(){
+    inputs.clear();JsonArray list;
+    for(UINT index=0;index<waveInGetNumDevs();++index){
+        WAVEINCAPSW caps{};
+        if(waveInGetDevCapsW(index,&caps,sizeof(caps)))continue;
+        const auto path=inputPath(index);
+        if(path.empty())continue;
+        const auto key=std::to_wstring(++serial);
+        inputs.emplace(key,Microphone{index,path});
+        JsonObject item;put(item,L"id",key);put(item,L"name",caps.szPname);
+        list.Append(item);
+    }
+    JsonObject result;result.SetNamedValue(L"items",list);return result;
+}
+
+struct Recording {
+    HWND origin=GetForegroundWindow();
+    Microphone endpoint{};
+    bool active() const {return origin!=nullptr && origin==GetForegroundWindow() && isFront();}
+    void erase() {
+        if(!pcm.empty())SecureZeroMemory(pcm.data(),pcm.size());
+        pcm.clear();
+    }
+
+    Emitter emit;
+    std::wstring job;
+    std::atomic<bool> cancelled{false},stopping{false},finished{false};
+    std::vector<uint8_t> pcm;
+    Recording(Emitter callback,std::wstring token):emit(callback),job(std::move(token)){}
+    void send(const JsonObject& event) const {
+        auto value=to_string(event.Stringify());
+        emit(reinterpret_cast<const uint8_t*>(value.data()),value.size());
+    }
+    void state(std::wstring_view phase,std::wstring_view label,int level=0) const {
+        JsonObject event;
+        put(event,L"type",L"capture");put(event,L"phase",phase);put(event,L"job",job);
+        put(event,L"label",label);event.SetNamedValue(L"level",JsonValue::CreateNumberValue(level));
+        send(event);
+    }
+    void abort(std::wstring_view reason){
+        cancelled=true;erase();
+        if(!finished.exchange(true))state(L"cancelled",reason);
+    }
+    void deliver(){
+        if(cancelled || pcm.empty() || !active()) {abort(L"收音已取消或没有有效音频");return;}
+        using winrt::Windows::Security::Cryptography::CryptographicBuffer;
+        auto bytes=CryptographicBuffer::CreateFromByteArray(array_view<const uint8_t>(pcm));
+        JsonObject event;
+        put(event,L"type",L"pcm");put(event,L"job",job);
+        put(event,L"data",CryptographicBuffer::EncodeToBase64String(bytes));
+        erase();
+        if(!cancelled && !finished.exchange(true))send(event);
+    }
+    ~Recording(){if(!pcm.empty())SecureZeroMemory(pcm.data(),pcm.size());}
+};
+
+std::shared_ptr<Recording> capture;
+com_ptr<ISpVoice> speaker;
+void computerCapture(std::shared_ptr<Recording> op){
+    using namespace std::chrono;
+    HWAVEIN device=nullptr;
+    HANDLE pulse=nullptr;
+    struct Buffers {
+        std::array<std::array<int16_t,1600>,4> blocks{};
+        std::array<WAVEHDR,4> headers{};
+    };
+    auto storage=std::make_unique<Buffers>();
+    auto& blocks=storage->blocks;
+    auto& headers=storage->headers;
+    bool success=false;
+    try {
+        init_apartment(apartment_type::multi_threaded);
+        WAVEFORMATEX format{WAVE_FORMAT_PCM,1,16000,32000,2,16,0};
+        pulse=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        if(!pulse || !op->active() || op->cancelled || inputPath(op->endpoint.index)!=op->endpoint.path || waveInOpen(&device,op->endpoint.index,&format,
+                reinterpret_cast<DWORD_PTR>(pulse),0,CALLBACK_EVENT)!=MMSYSERR_NOERROR)
+            throw std::runtime_error("open");
+        for(size_t i=0;i<headers.size();++i) {
+            auto& header=headers[i];
+            header.lpData=reinterpret_cast<LPSTR>(blocks[i].data());
+            header.dwBufferLength=static_cast<DWORD>(blocks[i].size()*sizeof(int16_t));
+            if(waveInPrepareHeader(device,&header,sizeof(header)) || waveInAddBuffer(device,&header,sizeof(header)))
+                throw std::runtime_error("buffer");
+        }
+        if(op->cancelled||!op->active()||inputPath(op->endpoint.index)!=op->endpoint.path||waveInStart(device))throw std::runtime_error("start");
+        auto start=steady_clock::now(),lastPacket=start;
+        size_t next=0;
+        while(!op->cancelled && op->active() && steady_clock::now()-start<seconds(90)){
+            bool ending=op->stopping.load();
+            if(ending){
+                if(waveInStop(device)||waveInReset(device))throw std::runtime_error("stop");
+            }else if(WaitForSingleObject(pulse,60)==WAIT_FAILED){throw std::runtime_error("wait");}
+            if(steady_clock::now()-lastPacket>seconds(3))throw std::runtime_error("lost");
+            for(size_t i=0;i<headers.size();++i){
+                auto& h=headers[next];
+                if(!(h.dwFlags&WHDR_DONE))break;
+                if(op->cancelled||!op->active()||h.dwBytesRecorded>h.dwBufferLength || h.dwBytesRecorded%2 ||
+                   op->pcm.size()+h.dwBytesRecorded>2880000)throw std::runtime_error("cancel");
+                if(h.dwBytesRecorded){
+                    lastPacket=steady_clock::now();
+                    auto bytes=reinterpret_cast<uint8_t*>(h.lpData);
+                    op->pcm.insert(op->pcm.end(),bytes,bytes+h.dwBytesRecorded);
+                    int peak=0;
+                    for(size_t j=0;j<h.dwBytesRecorded/2;++j)peak=std::max(peak,std::abs(int(blocks[next][j])));
+                    op->state(L"listening",L"正在听 · 点击完成",std::min(100,peak/110));
+                }
+                if(!ending && waveInAddBuffer(device,&h,sizeof(h)))throw std::runtime_error("late");
+                next=(next+1)%headers.size();
+            }
+            if(ending){success=true;break;}
+        }
+    } catch(...) {success=false;}
+    if(device){
+        if(waveInReset(device)!=MMSYSERR_NOERROR) success=false;
+        for(auto& h:headers){
+            if((h.dwFlags&WHDR_PREPARED) && waveInUnprepareHeader(device,&h,sizeof(h))!=MMSYSERR_NOERROR)
+                success=false;
+        }
+        if(waveInClose(device)!=MMSYSERR_NOERROR){
+            // Never free a buffer a device may still own. Prevent another
+            // capture in this process until the driver returns everything.
+            op->cancelled=true;
+            op->erase();
+            try{op->state(L"cancelled",L"设备未确认关闭，请退出轻遥并检查系统录音状态");}catch(...){}
+            for(int retry=0;retry<10;retry++){
+                std::this_thread::sleep_for(milliseconds(100));
+                waveInReset(device);
+                for(auto& h:headers)
+                    if(h.dwFlags&WHDR_PREPARED)waveInUnprepareHeader(device,&h,sizeof(h));
+                if(waveInClose(device)==MMSYSERR_NOERROR){device=nullptr;break;}
+            }
+            if(device){(void)storage.release();return;}
+            success=false;
+        }
+    }
+    if(pulse)CloseHandle(pulse);
+    SecureZeroMemory(blocks.data(),sizeof(blocks));
+    try {
+        if(success && !op->cancelled && inputPath(op->endpoint.index)==op->endpoint.path)op->deliver();else op->abort(L"电脑麦克风不可用、已超时或失焦");
+    } catch(...) {op->erase();op->finished=true;}
+}
+
+} // namespace
+#include "Bluetooth.hpp"
+namespace {
+JsonObject voiceAction(const JsonObject& request,Emitter callback) {
+    auto kind=request.GetNamedString(L"type");
+    if(kind==L"inputs")return microphoneList();
+    if(kind==L"foreground"){JsonObject out;out.SetNamedValue(L"active",JsonValue::CreateBooleanValue(isFront()));return out;}
+    if(kind==L"speech_stop"){
+        if(speaker)speaker->Speak(nullptr,SPF_PURGEBEFORESPEAK,nullptr);
+        return done();
+    }
+    if(kind==L"voice_cancel"){
+        if(capture && (!request.HasKey(L"job") || capture->job==request.GetNamedString(L"job").c_str())) capture->cancelled=true;
+        if(speaker)speaker->Speak(nullptr,SPF_PURGEBEFORESPEAK,nullptr);
+        return done();
+    }
+    if(kind==L"voice_finish"){
+        if(capture && capture->job==request.GetNamedString(L"job",L"").c_str())capture->stopping=true;
+        return done();
+    }
+    if(kind==L"speak") {
+        if(capture&&!capture->finished)return error(L"收音中");
+        if(!speaker && FAILED(CoCreateInstance(CLSID_SpVoice,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(speaker.put()))))
+            return error(L"系统语音不可用");
+        auto text=request.GetNamedString(L"text");
+        if(text.empty() || text.size()>4096)return error(L"文字为空或过长");
+        return SUCCEEDED(speaker->Speak(text.c_str(),SPF_ASYNC|SPF_IS_NOT_XML|SPF_PURGEBEFORESPEAK,nullptr))
+            ?done():error(L"朗读失败");
+    }
+    if(!isFront() || (capture&&!capture->finished))return error(L"请回到轻遥并等待上一段停止");
+    if(speaker)speaker->Speak(nullptr,SPF_PURGEBEFORESPEAK,nullptr);
+    auto op=std::make_shared<Recording>(callback,std::wstring(request.GetNamedString(L"job")));
+    if(request.GetNamedString(L"source")==L"computer"){
+        auto selected=inputs.find(std::wstring(request.GetNamedString(L"input")));
+        if(selected==inputs.end())return error(L"请重新核对输入设备");
+        op->endpoint=selected->second;
+        inputs.clear();
+        capture=op;
+        std::thread(computerCapture,op).detach();
+        return done();
+    }
+    if(request.GetNamedString(L"source")==L"remote"){
+        capture=op;
+        mote_ble::start(op);
+        return done();
+    }
+    return error(L"未知音源");
+}
+}

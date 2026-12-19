@@ -80,7 +80,7 @@ impl Session {
             json!({"revision":self.revision,"preferences":self.preferences,
             "blocked":pending,"draft":if self.locked {""}else{&self.scratch},
             "locked":self.locked,"private":self.sensitive,"platform":std::env::consts::OS,
-            "version":env!("CARGO_PKG_VERSION")}),
+            "version":env!("CARGO_PKG_VERSION"),"capture":!self.testing,"readAloud":!self.testing}),
         )
     }
 
@@ -253,7 +253,7 @@ impl Session {
             }
             "diagnostics" => {
                 let status = self.call(json!({"type":"device"}))?;
-                let info = json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),
+                let info = json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"capture":!self.testing,"readAloud":!self.testing,
                     "os":std::env::consts::OS,"architecture":std::env::consts::ARCH,
                     "read":status["read"].as_bool(),"matched":status["matched"].as_bool(),
                     "pending":self.store.journal()?.blocked_count()});

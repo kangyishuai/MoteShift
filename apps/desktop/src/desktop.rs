@@ -1,4 +1,7 @@
-use crate::session::Session;
+use crate::{
+    media::{Media, Reply},
+    session::Session,
+};
 use moteshift::storage::{Result, Store};
 use serde_json::{Value, json};
 use std::{
@@ -21,14 +24,16 @@ const CSS: &str = include_str!("../ui/style.css");
 const SCRIPT: &str = concat!(
     include_str!("../ui/icons.js"),
     "\n",
+    include_str!("../ui/media.js"),
+    "\n",
     include_str!("../ui/app.js")
 );
 
-#[derive(Debug)]
 enum Message {
     Menu(String),
     Browser(u64, String, Arc<std::sync::atomic::AtomicUsize>),
     Native(String),
+    Media(Reply),
 }
 
 struct View {
@@ -92,7 +97,24 @@ fn open_view(
         .with_permission_handler(|_| wry::PermissionResponse::Deny)
         .with_ipc_handler(move |request| {
             use std::sync::atomic::Ordering::Relaxed;
-            if request.body().len() <= 524288 && pending.load(Relaxed) < 64 {
+            let n = pending.load(Relaxed);
+            let urgent = n >= 64
+                && request.body().len() <= 2048
+                && serde_json::from_str::<Value>(request.body()).is_ok_and(|r| {
+                    matches!(
+                        r["type"].as_str(),
+                        Some(
+                            "lock"
+                                | "private"
+                                | "emergency"
+                                | "voice_cancel"
+                                | "voice_discard"
+                                | "speech_stop"
+                                | "vault_remove"
+                        )
+                    )
+                });
+            if request.body().len() <= 524288 && (n < 64 || urgent && n < 72) {
                 pending.fetch_add(1, Relaxed);
                 if proxy
                     .send_event(Message::Browser(
@@ -215,6 +237,7 @@ pub fn launch() -> Result<()> {
     let mut view = None;
     let mut generation = 0;
     let mut opening = String::from("home");
+    let mut media = Media::default();
     let deadline = Instant::now() + Duration::from_secs(25);
     let mut outcome = 1;
     event_loop.run(move |event, target, flow| {
@@ -226,6 +249,9 @@ pub fn launch() -> Result<()> {
         if matches!(event, Event::LoopDestroyed) {
             view.take();
             menu.take();
+            if let Some(s) = owned_session.as_ref() {
+                media.stop(s, true);
+            }
             owned_session.take();
             guard.take();
             if testing {
@@ -240,6 +266,19 @@ pub fn launch() -> Result<()> {
         if testing && Instant::now() >= deadline {
             *flow = ControlFlow::ExitWithCode(1);
             return;
+        }
+        let task_proxy = proxy.clone();
+        let complete = move |result| {
+            let _ = task_proxy.send_event(Message::Media(result));
+        };
+        if let Some(until) = media.deadline() {
+            if Instant::now() >= until {
+                media.expire(session);
+                tell(&view, media.state());
+            }
+            if !testing && let Some(next) = media.deadline() {
+                *flow = ControlFlow::WaitUntil(next);
+            }
         }
         let display = |view: &mut Option<View>, generation: &mut u64| {
             if let Some(v) = view {
@@ -263,9 +302,23 @@ pub fn launch() -> Result<()> {
             }
             Event::WindowEvent {
                 window_id,
+                event: WindowEvent::Focused(false),
+                ..
+            } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
+                if media.needs_foreground() {
+                    media.stop(session, session.sensitive);
+                    tell(&view, media.state());
+                }
+                if session.sensitive {
+                    session.scratch.clear();
+                }
+            }
+            Event::WindowEvent {
+                window_id,
                 event: WindowEvent::CloseRequested,
                 ..
             } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
+                media.stop(session, session.sensitive);
                 session.end_view();
                 view.take();
                 if menu.is_none() {
@@ -283,6 +336,7 @@ pub fn launch() -> Result<()> {
                     if id == "lock" {
                         tell(&view, json!({"type":"mask"}));
                     }
+                    media.stop(session, id == "lock");
                     let _ = session.handle(&json!({"type":id}));
                     tell(&view, json!({"type":"refresh","message":"已停止当前操作"}));
                 } else {
@@ -314,16 +368,36 @@ pub fn launch() -> Result<()> {
                     }
                     return;
                 }
-                let result = session.handle(&request);
+                let result = match media.handle(session, &request, complete) {
+                    Ok(Some(event)) => Ok(event),
+                    Ok(None) => session.handle(&request),
+                    Err(reason) => Err(reason),
+                };
                 let event = match result {
                     Ok(data) => json!({"seq":seq,"data":data,"page":opening}),
                     Err(reason) => json!({"seq":seq,"error":reason}),
                 };
                 tell(&view, event);
             }
+            Event::UserEvent(Message::Media(reply)) => {
+                media.complete(session, reply);
+                if !session.locked && !session.sensitive {
+                    tell(&view, media.state());
+                    if let Some(next) = media.deadline() {
+                        *flow = ControlFlow::WaitUntil(next);
+                    }
+                }
+            }
             Event::UserEvent(Message::Native(raw)) => {
                 if let Ok(msg) = serde_json::from_str::<Value>(&raw) {
-                    tell(&view, msg);
+                    match media.native_event(session, &msg, complete) {
+                        Ok(true) => tell(&view, media.state()),
+                        Err(message) => {
+                            tell(&view, media.state());
+                            tell(&view, json!({"type":"error","message":message}));
+                        }
+                        _ => {}
+                    }
                 }
             }
             _ => {}

@@ -13,8 +13,11 @@ static Emitter receiver;
 static NSDictionary *ok(void) {return @{@"ok":@YES};}
 static NSDictionary *fail(NSString *reason) {return @{@"error":reason};}
 static void emitEvent(NSDictionary *event) {
-    NSData *data=[NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
+    NSData *data=[NSJSONSerialization dataWithJSONObject:event options:NSJSONWritingWithoutEscapingSlashes error:nil];
     if (data && data.length<=4194304 && receiver) receiver(data.bytes,data.length);
+    else if (receiver && [event[@"type"] isEqual:@"pcm"]) {
+        emitEvent(@{@"type":@"capture", @"job":event[@"job"], @"phase":@"cancelled", @"label":@"音频超过本段限制"});
+    }
 }
 
 static NSSet *remotes(void) {
@@ -45,6 +48,9 @@ static NSDictionary *deviceSummary(void) {
              @"microphone":@([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]==AVAuthorizationStatusAuthorized),
              @"isolation":@NO,@"os":@"macOS"};
 }
+
+#include "Voice.h"
+#include "Credential.h"
 
 static NSDictionary<NSString*,NSArray<NSString*>*> *knownApps(void) {
     return @{@"codex":@[@"com.openai.codex",@"com.openai.Codex"],
@@ -145,7 +151,9 @@ static NSDictionary *fileSheet(NSDictionary *request,BOOL save){
 
 static NSDictionary *dispatchMessage(NSDictionary *r) {
     NSString *cmd=r[@"type"];
-    if([cmd isEqual:@"ping"])return ok();
+    if([cmd isEqual:@"ping"])return signalTest()?ok():fail(@"解码自测未通过");
+    if([cmd hasPrefix:@"vault"])return credential(r);
+    NSDictionary *voiceReply=voiceAction(r);if(voiceReply)return voiceReply;
     if([cmd isEqual:@"invalidate"]){targets=nil;return ok();}
     if([cmd isEqual:@"device"])return deviceSummary();
     if([cmd isEqual:@"windows"])return @{@"items":listWindows()};

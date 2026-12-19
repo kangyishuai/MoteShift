@@ -1,0 +1,199 @@
+//! Explicit, bounded HTTP transfers. No automatic redirect, proxy, fallback or retry.
+use crate::config::{Boundary, Service};
+use crate::storage::{Result, local_ref};
+use serde_json::{Value, json};
+use std::io::{self, Read};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Duration;
+
+/// A cancellation belongs to one attempt. Check before sending each block and
+/// before accepting the reply. Already delivered bytes cannot be recalled.
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+impl Cancel {
+    /// Invalidate this attempt together with any clones held by workers.
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+    /// Operations are never re-enabled after cancellation.
+    pub fn stopped(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+    fn check(&self) -> Result<()> {
+        if self.stopped() {
+            Err("请求已取消")
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct Upload<'a> {
+    data: &'a [u8],
+    cancel: &'a Cancel,
+}
+impl Read for Upload<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.stopped() {
+            return Err(io::Error::other("cancelled"));
+        }
+        let n = self.data.len().min(buffer.len()).min(16 * 1024);
+        buffer[..n].copy_from_slice(&self.data[..n]);
+        self.data = &self.data[n..];
+        Ok(n)
+    }
+}
+
+/// The API credential is supplied just in time by the native vault. Never log
+/// this value, request contents, URI, provider error bodies or response text.
+pub struct Transfer<'a> {
+    /// Explicitly selected and previously reviewed endpoint.
+    pub service: &'a Service,
+    /// Effective boundary of all participating stages.
+    pub allowed: Boundary,
+    /// Credential fetched from this computer's secure store for this exact endpoint.
+    pub key: Option<&'a str>,
+    /// One cancellation token per request.
+    pub cancel: &'a Cancel,
+}
+
+impl Transfer<'_> {
+    fn request(&self, content_type: &str, data: &[u8], limit: u64) -> Result<Vec<u8>> {
+        self.cancel.check()?;
+        let endpoint = self.service.endpoint(self.allowed)?;
+        if data.is_empty() || data.len() > 8 * 1024 * 1024 {
+            return Err("请求内容为空或超过上限");
+        }
+
+        let config = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(u64::from(
+                self.service.timeout_secs,
+            ))))
+            .timeout_connect(Some(Duration::from_secs(6)))
+            .user_agent("MoteShift/desktop")
+            .build();
+        let agent = ureq::Agent::new_with_config(config);
+        let mut request = agent
+            .post(endpoint.as_str())
+            .header("content-type", content_type)
+            .header("content-length", data.len().to_string());
+        if let Some(key) = self.key.filter(|s| !s.is_empty()) {
+            if key.len() > 4096 || !key.bytes().all(|c| c.is_ascii_graphic()) {
+                return Err("凭据格式无效");
+            }
+            request = request.header("Authorization", format!("Bearer {key}"));
+        }
+        let mut reader = Upload {
+            data,
+            cancel: self.cancel,
+        };
+        self.cancel.check()?;
+        let mut response = request
+            .send(ureq::SendBody::from_reader(&mut reader))
+            .map_err(|_| "连接失败或超时。服务可能收到请求，请核对后决定是否重试。")?;
+        self.cancel.check()?;
+        match response.status().as_u16() {
+            200..=299 => {}
+            300..=399 => return Err("服务要求重定向，内容未转发"),
+            401 | 403 => return Err("服务未授权，请检查凭据"),
+            429 => return Err("服务繁忙或超出额度，已停止重试"),
+            _ => return Err("服务未成功处理，请检查接口和模型"),
+        }
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(limit)
+            .read_to_vec()
+            .map_err(|_| "响应过大或不完整")?;
+        self.cancel.check()?;
+        Ok(body)
+    }
+
+    /// A single approved WAV request. Hotwords are transmitted only when the caller supplies them.
+    pub fn transcribe(&self, pcm: &[u8], hotwords: &[String]) -> Result<String> {
+        if self.service.kind != "asr" {
+            return Err("服务类型不是语音识别");
+        }
+        let wav = wav(pcm)?;
+        let boundary = format!("MoteShift{:016x}", local_ref()?);
+        let mut data = Vec::with_capacity(wav.len() + 2048);
+        if hotwords.len() > 500 || hotwords.iter().map(String::len).sum::<usize>() > 8192 {
+            return Err("词表过大");
+        }
+        let terms = hotwords.join(",");
+        for (name, v) in [
+            ("model", self.service.model.as_str()),
+            ("response_format", "json"),
+            ("hotwords", terms.as_str()),
+        ] {
+            if !v.is_empty() {
+                data.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{v}\r\n").as_bytes());
+            }
+        }
+        data.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"utterance.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes());
+        data.extend_from_slice(&wav);
+        data.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let bytes = self.request(
+            &format!("multipart/form-data; boundary={boundary}"),
+            &data,
+            512 * 1024,
+        )?;
+        let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| "识别服务没有返回 JSON")?;
+        extract_text(&parsed["text"])
+    }
+
+    /// One explicitly requested text-only transformation, with no tools enabled.
+    pub fn rewrite(&self, source: &str, instruction: &str) -> Result<String> {
+        if self.service.kind != "llm" || self.service.model.trim().is_empty() {
+            return Err("请配置文字服务与模型");
+        }
+        if source.is_empty() || source.len() > 16384 || instruction.len() > 8192 {
+            return Err("正文为空或过长");
+        }
+        let body = json!({"model":self.service.model,"stream":false,
+            "messages":[{"role":"system","content":instruction},{"role":"user","content":source}]})
+        .to_string();
+        let bytes = self.request("application/json", body.as_bytes(), 1024 * 1024)?;
+        let reply: Value = serde_json::from_slice(&bytes).map_err(|_| "文字服务没有返回 JSON")?;
+        extract_text(&reply["choices"][0]["message"]["content"])
+    }
+}
+
+fn extract_text(value: &Value) -> Result<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 16384 && !s.contains('\0'))
+        .map(str::to_string)
+        .ok_or("没有可用文字，请检查响应格式或重说")
+}
+
+/// Wrap exact 16 kHz mono PCM16 little-endian samples without padding partial tails.
+pub fn wav(pcm: &[u8]) -> Result<Vec<u8>> {
+    if pcm.is_empty() || !pcm.len().is_multiple_of(2) || pcm.len() > 32000 * 90 {
+        return Err("无声音、采样格式错误或超过 90 秒");
+    }
+    let n = pcm.len() as u32;
+    let mut data = Vec::with_capacity(pcm.len() + 44);
+    data.extend_from_slice(b"RIFF");
+    data.extend_from_slice(&(n + 36).to_le_bytes());
+    data.extend_from_slice(b"WAVEfmt ");
+    data.extend_from_slice(&16u32.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&16000u32.to_le_bytes());
+    data.extend_from_slice(&32000u32.to_le_bytes());
+    data.extend_from_slice(&2u16.to_le_bytes());
+    data.extend_from_slice(&16u16.to_le_bytes());
+    data.extend_from_slice(b"data");
+    data.extend_from_slice(&n.to_le_bytes());
+    data.extend_from_slice(pcm);
+    Ok(data)
+}

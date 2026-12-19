@@ -31,6 +31,7 @@ fn main() {
             cc::Build::new()
                 .cpp(true)
                 .file("../../platform/windows/app/Native.cpp")
+                .file("../../platform/windows/app/DeviceKeys.cpp")
                 .flag("/std:c++20")
                 .flag("/utf-8")
                 .flag("/EHsc")
@@ -45,6 +46,9 @@ fn main() {
                 "ole32",
                 "windowsapp",
                 "winmm",
+                "cfgmgr32",
+                "sapi",
+                "uuid",
                 "oleaut32",
             ] {
                 println!("cargo:rustc-link-lib={name}");
