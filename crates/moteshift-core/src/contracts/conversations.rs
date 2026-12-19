@@ -9,7 +9,12 @@ const A: Conversation = Conversation {
     session: 1,
 };
 const B: Conversation = Conversation { device: 2, ..A };
-const INTENTS: [Intent; 3] = [Intent::Start, Intent::Queue, Intent::Steer];
+const INTENTS: [Intent; 4] = [
+    Intent::Start,
+    Intent::Queue,
+    Intent::Steer,
+    Intent::Configure,
+];
 const LIMIT: usize = 3;
 type Image = (u64, Vec<(Operation, Evidence)>);
 
@@ -83,7 +88,7 @@ fn invariant(m: &Model) -> Result<(), &'static str> {
 
 #[derive(Clone, Copy, Debug)]
 enum Event {
-    Issue(Conversation, Intent, bool),
+    Issue(Conversation, Intent, bool, bool),
     Report(usize, Evidence, bool),
     WrongTarget(usize),
     Restart,
@@ -92,22 +97,18 @@ enum Event {
 fn step(m: &mut Model, event: Event) -> Checks {
     let mut covered = 0;
     match event {
-        Event::Issue(target, intent, commit) => {
+        Event::Issue(target, intent, busy, commit) => {
             let blocked = m.blocked(target);
             if m.history.len() == LIMIT && !blocked {
                 return Ok(0);
             }
             let mut image = None;
-            let outbound = m.journal.reserve(
-                target,
-                intent != Intent::Start,
-                Some(intent),
-                &INTENTS,
-                |next| {
+            let outbound = m
+                .journal
+                .reserve(target, busy, Some(intent), &INTENTS, |next| {
                     image = Some(next.snapshot());
                     commit
-                },
-            );
+                });
             require(
                 outbound.is_some() == (!blocked && commit),
                 "new outbound permission with no durable authority",
@@ -204,7 +205,10 @@ fn loss_of_receipt_never_authorizes_a_retry() -> Result<(), String> {
     for target in [A, B] {
         for action in INTENTS {
             for saved in [true, false] {
-                events.push(Event::Issue(target, action, saved));
+                events.push(Event::Issue(target, action, action != Intent::Start, saved));
+                if action == Intent::Configure {
+                    events.push(Event::Issue(target, action, false, saved));
+                }
             }
         }
     }

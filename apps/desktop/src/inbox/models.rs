@@ -141,6 +141,90 @@ impl Inbox {
     }
 }
 
+/// A single immutable choice and the exact connection which produced it.
+pub(super) struct Switch {
+    source: Read,
+    change: opencode::Change,
+    pub(super) until: Instant,
+}
+impl Switch {
+    pub(super) fn summary(&self) -> Value {
+        json!({"source":self.source.summary(),"choice":self.change.preview()})
+    }
+
+    pub(super) fn start(
+        self,
+        session: &Session,
+        task: Task,
+        gate: Gate,
+        dir: &Path,
+        send: impl FnOnce(Completion) + Send + 'static,
+    ) -> Result<()> {
+        if !eligible(session, &task)? || self.until <= Instant::now() {
+            return Err(EXPIRED);
+        }
+        let secret = self.source.secret(session, &gate)?;
+        if !gate.valid()
+            || !eligible(session, &task)?
+            || self.until <= Instant::now()
+            || session.call(json!({"type":"foreground"}))?["active"] != true
+        {
+            return Err(EXPIRED);
+        }
+        let dir = dir.to_path_buf();
+        let rev = session.revision;
+        std::thread::Builder::new()
+            .name("opencode-choice".into())
+            .spawn(move || {
+                let result = Store::open(&dir).and_then(|mut db| {
+                    self.change.apply(
+                        &mut db,
+                        &task,
+                        &self.source.service,
+                        rev,
+                        secret.as_ref().map(|v| v.as_str()),
+                        &gate,
+                    )
+                });
+                send(Completion::Done(result));
+            })
+            .map_err(|_| "无法启动会话核对")?;
+        Ok(())
+    }
+}
+
+fn eligible(s: &Session, t: &Task) -> Result<bool> {
+    Ok(!s.testing
+        && !s.private_context()
+        && s.preferences.boundary == moteshift::config::Boundary::Cloud
+        && t.entry.provider == "opencode"
+        && !matches!(t.entry.state.as_str(), "approval" | "question" | "offline")
+        && !s.store.journal()?.blocked(t.target()?)
+        && s.store.settings()?.0 == s.revision)
+}
+
+impl Inbox {
+    pub(super) fn choose_model(&mut self, s: &Session, t: &Task, r: &Value) -> Result<Box<Switch>> {
+        if !eligible(s, t)?
+            || r["reference"] != t.entry.reference
+            || r["config"] != s.revision
+            || s.call(json!({"type":"foreground"}))?["active"] != true
+        {
+            return Err(EXPIRED);
+        }
+        let snapshot = self
+            .catalog
+            .take_if(|v| v.matches(t) && v.valid(s) && r["catalog"] == v.identity)
+            .ok_or(EXPIRED)?;
+        let change = snapshot.catalog.propose(&r["next"])?;
+        Ok(Box::new(Switch {
+            source: snapshot.source,
+            change,
+            until: snapshot.expires,
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

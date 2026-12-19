@@ -47,6 +47,32 @@ function modelReview(info){
         '<p>仅请求此会话的基本信息和本机服务的模型列表。不发送草稿，不读取消息历史或更改模型。</p>'+
         '<p class="small">会把上面的会话编号交给此地址。外部程序可能按自己的配置刷新模型。回复中的其他元数据只在内存中筛选。</p>';
 }
+function modelSwitchControls(t,attrs){
+    const sheet=t.catalog,info=sheet.models;
+    if(t.pending)return '<p class="small">可以读取选项，不能借此解冻。</p>';
+    if(!Number.isFinite(sheet.until)||sheet.until-performance.now()<=17000)return '<p class="small">时间不足，请重新读取模型。</p>';
+    if(state.preferences.boundary!=='cloud')return '<p class="small">当前范围仅可查看。更改会话模型需允许外部服务。</p>';
+    if(['offline','approval','question'].includes(t.state))return '<p class="small">请在宿主核对任务状态和未完成的请求。</p>';
+    if(!info.selected)return '<p class="small">未读到当前选择，请在宿主核对。</p>';
+    const choices=Object.fromEntries(info.choices.flatMap((v,i)=>modelLabel(v)===modelLabel(info.selected)?[]:[['m'+i,modelLabel(v)]]));
+    if(!Object.keys(choices).length)return '<p class="small">没有其他可核对的选项。</p>';
+    return '<div class="stack">'+field('更改此会话的模型或档位',select('nextModel',{'':'请选择新模型或档位',...choices},''))+
+        btn('modelSwitch','核对变更','right','chip',attrs+' data-selection="'+h(sheet.identity)+'"')+'</div>';
+}
+function startModelSwitch(button){
+    const task=taskAt(button),sheet=task.catalog,value=$('#nextModel')?.value;
+    if(!sheet||sheet.until<=performance.now()+17000||button.dataset.selection!==sheet.identity||!/^m[0-9]+$/.test(value||''))throw Error('请重新读取模型并选择有效选项');
+    const next=sheet.models.choices[Number(value.slice(1))];
+    if(!next||modelLabel(next)===modelLabel(sheet.models.selected))throw Error('请选择其他模型或档位');
+    return prepareTask(button,'switch_model',{catalog:sheet.identity,next,reference:task.reference,config:state.revision});
+}
+function modelChangePreview(info){
+    const {choice,source}=info;
+    return '<div class="panel inset" id="modelChangePreview"><small>'+h(source.url)+' · '+h(choice.fingerprint)+'</small><p>当前 · '+h(modelLabel(choice.from))+
+        '</p><p><b>改为 · '+h(modelLabel(choice.to))+'</b></p><small>'+(source.withPassword?'再次使用此地址的独立密码':'不使用密码')+'</small></div>'+
+        '<p class="alert">可能影响这条会话的后续模型调用，包括正在进行的任务。当前步骤或重试仍可能用旧模型。可能把已有上下文发往外部提供方并产生费用。不会更改全局设置。</p>'+
+        '<p>不会代发草稿。其他客户端的并发设置可能互相覆盖。没有明确成功回执和一致的回读时，轻遥将冻结后续变更，本版无法解除这项冻结。请回宿主管理。</p>';
+}
 function modelSection(t,attrs){
     if(t.provider!=='opencode')return '';
     const sheet=t.catalog;
@@ -58,7 +84,7 @@ function modelSection(t,attrs){
         '<p>查询时已选 · '+h(modelLabel(info.selected))+'</p><p class="small">当前步骤实际使用 · 未知</p>'+
         '<details><summary>可用模型和档位 · '+info.choices.length+'</summary><ul class="model-list">'+
         info.choices.map(v=>'<li>'+h(modelLabel(v))+'</li>').join('')+'</ul></details>'+
-        '<small>仅列本次可核对的启用项。请在原会话检查实际生效时间。</small></div>';
+        '<small>仅列本次可核对的启用项。请在原会话检查实际生效时间。</small>'+modelSwitchControls(t,attrs)+'</div>';
 }
 let catalogExpiry;
 function catalogTimer(list,began){
@@ -80,5 +106,5 @@ function catalogTimer(list,began){
     },left);
 }
 function modelActions(){
-    return {addModelHost:()=>modelHostDialog(),taskModels:modelSource};
+    return {addModelHost:()=>modelHostDialog(),taskModels:modelSource,modelSwitch:startModelSwitch};
 }

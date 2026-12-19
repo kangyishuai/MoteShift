@@ -43,6 +43,18 @@ async function checkLocalView(){
     check(!!$('#probeStatus')&&!!$('[data-action="addModelHost"]'),'service-list');
     check(modelLabel({id:'demo',providerID:'sample',variant:'tiny'})==='sample · demo · tiny','model-label');
     check(!isModelHost(service)&&modelHosts().length===0,'no-auto-host');
+    const sample={id:'example',providerID:'demo'},other={...sample,variant:'light'};
+    const modelTask={state:'running',catalog:{identity:'demo',until:performance.now()+55000,models:{selected:sample,choices:[sample,other]}}};
+    const boundary=state.preferences.boundary;
+    check(!modelSwitchControls(modelTask,'').includes('nextModel'),'model-local');
+    state.preferences.boundary='cloud';
+    const box=document.createElement('div');
+    box.innerHTML=modelSwitchControls(modelTask,'');
+    check(box.querySelector('select')?.value===''&&box.querySelectorAll('option').length===2&&!box.querySelector('[value="m0"]'),'model-explicit');
+    check(!modelSwitchControls({...modelTask,pending:{}},'').includes('nextModel')&&!modelSwitchControls({...modelTask,state:'approval'},'').includes('nextModel'),'model-hold');
+    modelTask.catalog.until=performance.now()+50;
+    check(!modelSwitchControls(modelTask,'').includes('nextModel'),'model-expiry');
+    state.preferences.boundary=boundary;
     modelHostDialog();
     check(!!$('#ocOrigin')&&!$('#ocOrigin').value,'no-default-port');dismiss();
     serviceDialog(service.id,true);
