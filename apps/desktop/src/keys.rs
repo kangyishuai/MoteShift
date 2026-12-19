@@ -36,6 +36,13 @@ pub struct KeyEvent {
     when: Instant,
 }
 
+impl KeyEvent {
+    pub fn is_emergency(&self) -> bool {
+        self.down
+            && self.code == HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::F8).id()
+    }
+}
+
 #[derive(Default)]
 pub struct Keys {
     observer: Option<Counter>,

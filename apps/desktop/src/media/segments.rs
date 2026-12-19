@@ -59,11 +59,15 @@ impl Media {
         }
         let s = &mut self.slots[i];
         let id = format!("{:016x}", local_ref()?);
+        let permit = self.gate.arm(self.entered, &id, &s.service.id);
+        if permit.stopped() {
+            return Err(STALE);
+        }
         let previous = self.book.preview(s.ticket).is_some();
         s.ticket = self.book.rerecord(s.ticket).ok_or(STALE)?;
         s.job = id.clone();
         s.token.stop();
-        s.token = Cancel::default();
+        s.token = permit;
         s.prior = s
             .sample
             .take()
@@ -113,7 +117,7 @@ impl Media {
                 s.started = old.started;
                 s.hints = old.hints;
                 s.failure = old.reason;
-                s.token = Cancel::default();
+                s.token = self.gate.arm(self.entered, &s.job, &s.service.id);
             }
         }
     }

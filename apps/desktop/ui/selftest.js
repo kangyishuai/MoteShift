@@ -12,6 +12,17 @@ async function checkLocalView(){
         check($('h1')?.textContent===pages[key],'render-'+key);
         check($$('button[data-action]').every(b=>typeof actions[b.dataset.action]==='function'),'button-'+key);
     }
+    const service=state.preferences.services[0];
+    page='settings';tab='service';render();
+    check(!!$('#probeStatus'),'service-list');
+    serviceDialog(service.id,true);
+    $('#svcResult').value='/data/0/output';
+    $('#svcSample').value=JSON.stringify({data:[{output:'<b>only text</b>'}]});
+    await actions.serviceSample();
+    check(!$('#parsedSample b')&&$('#parsedSample').textContent==='<b>only text</b>','sample');
+    await denied('service_sample',{service,sample:'{}'});
+    await denied('service_probe',{service:service.id,confirmed:true,revision:state.revision});
+    dismiss();tab='general';
     check((await api('shortcut_state')).value==='off','idle-hotkey');
     await denied('shortcut_save',{value:'M',confirmed:true});
     await denied('practice_start',{confirmed:true});

@@ -1,0 +1,109 @@
+//! Interrupt live uploads as soon as a stop is observed, including while the
+//! application thread is inside a native credential prompt. No I/O under lock.
+use super::Cancel;
+use std::sync::{Arc, Mutex, Weak};
+
+#[derive(Default)]
+struct State {
+    epoch: u64,
+    jobs: Vec<Weak<Permit>>,
+}
+
+#[derive(Default, Clone)]
+pub struct Gate(Arc<Mutex<State>>);
+
+pub(super) struct Permit {
+    job: String,
+    service: String,
+    cancel: Cancel,
+}
+
+impl std::ops::Deref for Permit {
+    type Target = Cancel;
+    fn deref(&self) -> &Cancel {
+        &self.cancel
+    }
+}
+
+impl Gate {
+    pub fn epoch(&self) -> u64 {
+        self.0.lock().map_or(u64::MAX, |g| g.epoch)
+    }
+
+    pub(super) fn arm(&self, epoch: u64, job: &str, service: &str) -> Arc<Permit> {
+        let permit = Arc::new(Permit {
+            job: job.into(),
+            service: service.into(),
+            cancel: Cancel::default(),
+        });
+        if let Ok(mut state) = self.0.lock()
+            && state.epoch == epoch
+            && epoch != u64::MAX
+        {
+            state.jobs.retain(|j| j.strong_count() > 0);
+            if state.jobs.len() < 32 {
+                state.jobs.push(Arc::downgrade(&permit));
+                return permit;
+            }
+        }
+        permit.stop();
+        permit
+    }
+
+    fn invalidate(&self, all: bool, matching: impl Fn(&Permit) -> bool) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if all {
+            state.epoch = state.epoch.saturating_add(1);
+        }
+        for current in state.jobs.iter().filter_map(Weak::upgrade) {
+            if all || matching(&current) {
+                current.stop();
+            }
+        }
+    }
+
+    pub fn revoke(&self) {
+        self.invalidate(true, |_| true);
+    }
+
+    pub fn incoming(&self, r: &serde_json::Value) {
+        match r["type"].as_str() {
+            Some("lock" | "private" | "emergency" | "rollback" | "import_apply" | "save") => {
+                self.revoke()
+            }
+            Some("voice_cancel" | "voice_discard" | "service_stop") => {
+                self.invalidate(false, |p| r["job"] == p.job)
+            }
+            Some("vault_remove") if r["confirmed"] == true => {
+                self.invalidate(false, |p| r["id"] == p.service)
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn urgent_stop_reaches_workers_before_the_dispatcher_returns() {
+        let g = Gate::default();
+        let stamp = g.epoch();
+        let a = g.arm(stamp, "a", "one");
+        let b = g.arm(stamp, "b", "two");
+        g.incoming(&json!({"type":"service_stop","job":"a"}));
+        assert!(a.stopped() && !b.stopped());
+        let next = g.arm(stamp, "c", "one");
+        g.incoming(&json!({"type":"vault_remove","id":"one","confirmed":true}));
+        assert!(next.stopped() && !b.stopped());
+        let other = g.clone();
+        let thread = std::thread::spawn(move || other.revoke());
+        assert!(thread.join().is_ok());
+        assert!(b.stopped());
+        assert!(g.arm(stamp, "late", "two").stopped());
+        for _ in 0..100 {
+            assert!(!g.arm(g.epoch(), "new", "two").stopped());
+        }
+    }
+}

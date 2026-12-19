@@ -1,5 +1,6 @@
 //! Explicit, bounded HTTP transfers. No automatic redirect, proxy, fallback or retry.
-use crate::config::{Boundary, Service};
+mod response;
+use crate::config::{Boundary, Fields, Service};
 use crate::storage::{Result, local_ref};
 use serde_json::{Value, json};
 use std::io::{self, Read};
@@ -100,7 +101,7 @@ impl Transfer<'_> {
         limit: u64,
     ) -> Result<(Vec<u8>, Measurement)> {
         self.cancel.check()?;
-        let endpoint = self.service.endpoint(self.allowed)?;
+        let endpoint = self.service.transfer_url(self.allowed)?;
         if data.is_empty() || data.len() > 8 * 1024 * 1024 {
             return Err("请求内容为空或超过上限");
         }
@@ -179,35 +180,63 @@ impl Transfer<'_> {
         pcm: &[u8],
         hotwords: &[String],
     ) -> Result<(String, Measurement)> {
+        let (bytes, metrics) = self.upload_audio(pcm, hotwords)?;
+        Ok((extract_result(self.service, &bytes)?, metrics))
+    }
+
+    /// Test only the configured request and response shape. Neither recording nor
+    /// user text is accepted here. A silent test can legitimately return "".
+    pub fn test_format(&self) -> Result<Measurement> {
+        match self.service.kind.as_str() {
+            "asr" => {
+                let (bytes, metrics) = self.upload_audio(&[0; 16000], &[])?;
+                read_response(self.service, &bytes, true)?;
+                Ok(metrics)
+            }
+            "llm" => {
+                let (_, metrics) = self.rewrite_timed("OK", "Reply OK.")?;
+                Ok(metrics)
+            }
+            _ => Err("这类服务没有可用的测试协议"),
+        }
+    }
+
+    fn upload_audio(&self, pcm: &[u8], hotwords: &[String]) -> Result<(Vec<u8>, Measurement)> {
         if self.service.kind != "asr" {
             return Err("服务类型不是语音识别");
         }
         let wav = wav(pcm)?;
         let boundary = format!("MoteShift{:016x}", local_ref()?);
         let mut data = Vec::with_capacity(wav.len() + 2048);
-        if hotwords.len() > 500 || hotwords.iter().map(String::len).sum::<usize>() > 8192 {
-            return Err("词表过大");
-        }
+        let fields = self
+            .service
+            .mapping
+            .clone()
+            .unwrap_or_else(|| Fields::standard("asr"));
+        fields.check("asr")?;
+        check_terms(&fields, hotwords)?;
         let terms = hotwords.join(",");
         for (name, v) in [
             ("model", self.service.model.as_str()),
-            ("response_format", "json"),
-            ("hotwords", terms.as_str()),
+            (
+                "response_format",
+                if fields.request_json { "json" } else { "" },
+            ),
+            ("language", fields.language.as_str()),
+            (fields.hints.as_str(), terms.as_str()),
         ] {
             if !v.is_empty() {
                 data.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{v}\r\n").as_bytes());
             }
         }
-        data.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"utterance.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes());
+        data.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"utterance.wav\"\r\nContent-Type: audio/wav\r\n\r\n",fields.file).as_bytes());
         data.extend_from_slice(&wav);
         data.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let (bytes, metrics) = self.request(
+        self.request(
             &format!("multipart/form-data; boundary={boundary}"),
             &data,
             512 * 1024,
-        )?;
-        let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| "识别服务没有返回 JSON")?;
-        Ok((extract_text(&parsed["text"])?, metrics))
+        )
     }
 
     /// One explicitly requested text-only transformation, with no tools enabled.
@@ -227,12 +256,76 @@ impl Transfer<'_> {
             "messages":[{"role":"system","content":instruction},{"role":"user","content":source}]})
         .to_string();
         let (bytes, metrics) = self.request("application/json", body.as_bytes(), 1024 * 1024)?;
-        let reply: Value = serde_json::from_slice(&bytes).map_err(|_| "文字服务没有返回 JSON")?;
-        Ok((
-            extract_text(&reply["choices"][0]["message"]["content"])?,
-            metrics,
-        ))
+        Ok((extract_result(self.service, &bytes)?, metrics))
     }
+}
+
+/// Apply exactly the same parser to an offline sample and to a live reply.
+/// The selected value must be a bounded, nonempty string.
+pub fn extract_result(service: &Service, bytes: &[u8]) -> Result<String> {
+    read_response(service, bytes, false)
+}
+
+fn read_response(service: &Service, bytes: &[u8], silent: bool) -> Result<String> {
+    if !matches!(service.kind.as_str(), "asr" | "llm") || bytes.len() > 1024 * 1024 {
+        return Err("服务类型或响应长度无效");
+    }
+    let fields = service
+        .mapping
+        .clone()
+        .unwrap_or_else(|| Fields::standard(&service.kind));
+    fields.check(&service.kind)?;
+    let value = response::parse(bytes)?;
+    let mut out = &value;
+    for field in fields.result.split('/').skip(1) {
+        check_meta(out, service.kind == "asr")?;
+        out = out
+            .pointer(&format!("/{field}"))
+            .ok_or("返回文字位置不存在，请检查字段映射")?;
+    }
+    if silent && out.as_str() == Some("") {
+        return Ok(String::new());
+    }
+    extract_text(out)
+}
+
+fn check_meta(value: &Value, audio: bool) -> Result<()> {
+    if value.get("error").is_some_and(|e| !e.is_null()) {
+        return Err("服务返回错误，未接受正文");
+    }
+    if audio {
+        for (name, expected) in [
+            ("sample_rate", 16000),
+            ("sample_rate_hz", 16000),
+            ("channels", 1),
+        ] {
+            if value
+                .get(name)
+                .is_some_and(|v| v.as_u64() != Some(expected))
+            {
+                return Err("服务回报的采样率或声道不是 16 kHz 单声道");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate the encoded form, including delimiter bytes, before collecting audio.
+pub fn check_terms(fields: &Fields, hotwords: &[String]) -> Result<()> {
+    if fields.hints == "off" && !hotwords.is_empty() {
+        return Err("该服务不接受热词");
+    }
+    if hotwords.len() > 100
+        || hotwords.iter().map(String::len).sum::<usize>() + hotwords.len().saturating_sub(1) > 8192
+    {
+        return Err("热词最多 100 个，总长度不能超过 8 KiB");
+    }
+    if hotwords.iter().any(|term| {
+        term.trim().is_empty() || term.chars().any(char::is_control) || term.contains(',')
+    }) {
+        return Err("热词包含分隔逗号、空白项或不支持的字符");
+    }
+    Ok(())
 }
 
 fn extract_text(value: &Value) -> Result<String> {

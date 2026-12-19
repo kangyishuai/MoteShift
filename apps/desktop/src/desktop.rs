@@ -42,6 +42,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/segments.js"),
     "\n",
+    include_str!("../ui/services.js"),
+    "\n",
     include_str!("../ui/media.js"),
     "\n",
     include_str!("../ui/peer.js"),
@@ -54,7 +56,7 @@ const SCRIPT: &str = concat!(
 enum Message {
     Menu(String),
     Key(crate::keys::KeyEvent),
-    Browser(u64, String, Arc<std::sync::atomic::AtomicUsize>, u64),
+    Browser(u64, String, Arc<std::sync::atomic::AtomicUsize>, u64, u64),
     Native(String),
     Media(Reply),
     Inbox(crate::inbox::Completion),
@@ -93,6 +95,7 @@ fn open_view(
     testing: bool,
     barrier: crate::actions::Signal,
     audio_guard: crate::cable::Feed,
+    service_gate: crate::media::Gate,
 ) -> Result<View> {
     let mut builder = WindowBuilder::new()
         .with_title("轻遥  ·  MoteShift")
@@ -223,6 +226,12 @@ fn open_view(
                 barrier.cancel();
                 audio_guard.revoke();
             }
+            if request.body().len() <= 524288
+                && let Ok(r) = serde_json::from_str::<Value>(request.body())
+            {
+                service_gate.incoming(&r);
+            }
+            let service_epoch = service_gate.epoch();
             let entered = barrier.current();
             let n = pending.load(Relaxed);
             let urgent = n >= 64
@@ -237,6 +246,7 @@ fn open_view(
                                 | "voice_cancel"
                                 | "voice_discard"
                                 | "speech_stop"
+                                | "service_stop"
                                 | "cable_stop"
                                 | "pointer_stop"
                                 | "player_stop"
@@ -256,6 +266,7 @@ fn open_view(
                         request.into_body(),
                         pending.clone(),
                         entered,
+                        service_epoch,
                     ))
                     .is_err()
                 {
@@ -281,6 +292,7 @@ fn tray(
     proxy: EventLoopProxy<Message>,
     barrier: crate::actions::Signal,
     audio_guard: crate::cable::Feed,
+    service_gate: crate::media::Gate,
 ) -> Result<TrayIcon> {
     let menu = Menu::new();
     for (id, title) in [
@@ -305,6 +317,9 @@ fn tray(
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         barrier.cancel();
         audio_guard.revoke();
+        if matches!(event.id.0.as_str(), "emergency" | "lock" | "quit") {
+            service_gate.revoke();
+        }
         let _ = proxy.send_event(Message::Menu(event.id.0));
     })));
     let mut pixels = Vec::new();
@@ -394,18 +409,23 @@ pub fn launch() -> Result<()> {
     let mut pointer = crate::pointer::Pointer::default();
     let mut actions = crate::actions::Actions::default();
     let barrier = actions.control.clone();
+    let mut media = Media::default();
+    let service_gate = media.gate.clone();
     let mut keys = crate::keys::Keys::default();
     if !testing {
         let keys_proxy = proxy.clone();
         let hot_stop = barrier.clone();
         let stop_feed = audio_guard.clone();
+        let service_stop = service_gate.clone();
         keys.listen(move |e| {
+            if e.is_emergency() {
+                service_stop.revoke();
+            }
             hot_stop.cancel();
             stop_feed.revoke();
             let _ = keys_proxy.send_event(Message::Key(e));
         });
     }
-    let mut media = Media::default();
     let mut peer = crate::peer::Peer::default();
     let mut inbox = crate::inbox::Inbox::default();
     let deadline = Instant::now() + Duration::from_secs(40);
@@ -470,7 +490,7 @@ pub fn launch() -> Result<()> {
                 v.window.set_focus();
             } else {
                 *generation += 1;
-                *view = open_view(target, proxy.clone(), *generation, testing,barrier.clone(),audio_guard.clone()).ok();
+                *view = open_view(target, proxy.clone(), *generation, testing,barrier.clone(),audio_guard.clone(),service_gate.clone()).ok();
             }
         };
         let event=match event{
@@ -495,7 +515,7 @@ pub fn launch() -> Result<()> {
         match event {
             Event::NewEvents(StartCause::Init) => {
                 if !testing {
-                    menu = tray(proxy.clone(),barrier.clone(),audio_guard.clone()).ok();
+                    menu = tray(proxy.clone(),barrier.clone(),audio_guard.clone(),service_gate.clone()).ok();
                 }
                 display(&mut view, &mut generation);
                 if view.is_none() {
@@ -507,6 +527,7 @@ pub fn launch() -> Result<()> {
                 event: WindowEvent::Focused(false),
                 ..
             } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
+                service_gate.revoke();
                 if let Some(report)=cable.stop(session,"窗口已失焦，已停止转接"){tell(&view,report);}
                 if let Some(report)=pointer.stop(session,"已失焦，停止指针控制"){tell(&view,report);}
                 if let Some(report)=players.stop(session,"失焦已断开，请在原播放器核对"){tell(&view,report);}
@@ -537,6 +558,7 @@ pub fn launch() -> Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
+                service_gate.revoke();
                 media.stop(session, session.no_retention());
                 keys.stop(session,"窗口关闭，已停止观察");
                 peer.stop(true);
@@ -590,7 +612,7 @@ pub fn launch() -> Result<()> {
                     }
                 }
             }
-            Event::UserEvent(Message::Browser(epoch, msg, pending,entered))
+            Event::UserEvent(Message::Browser(epoch, msg, pending,entered,service_epoch))
                 if view.as_ref().is_some_and(|v| v.generation == epoch) =>
             {
                 pending.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
@@ -630,6 +652,9 @@ pub fn launch() -> Result<()> {
                 if !cmd.starts_with("cable_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state") &&
                     let Some(report)=cable.stop(session,"当前操作已变化，停止转接"){tell(&view,report);}
                 let result = (|| {
+                    media.entered=service_epoch;
+                    if service_epoch!=service_gate.epoch() && matches!(cmd,"voice_start"|"voice_retake"|"voice_retry"|"rewrite"|"service_probe"|"vault_save"|"vault_remove"){return Err("本次请求已取消");}
+                    if cmd=="service_probe" && (before||keys.deadline().is_some()||inbox.busy()){return Err("请先关闭双机连接或等待当前操作结束");}
                     if matches!(cmd,"cable_start"|"cable_list"|"cable_plan"|"cable_network"|"cable_link") && cancelled{return Err("转接已取消");}
                     if let Some(value)=cable.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy())?{
                         if matches!(cmd,"cable_start"|"cable_link"){media.close_group();}

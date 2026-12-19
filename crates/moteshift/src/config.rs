@@ -100,9 +100,105 @@ pub struct Service {
     pub model: String,
     /// Limit one request.
     pub timeout_secs: u16,
+    /// Optional declarative adapter. An old configuration retains the original contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping: Option<Fields>,
+}
+
+/// A constrained, portable description of the payload shape. No templates,
+/// expression evaluation, custom code or extra headers are accepted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fields {
+    /// Multipart file parameter, used only for speech services.
+    pub file: String,
+    /// Optional ISO language hint, empty to let the provider decide.
+    pub language: String,
+    /// One of hotwords, prompt or off.
+    pub hints: String,
+    /// Request a JSON response explicitly when supported.
+    pub request_json: bool,
+    /// Path to the output string using a small subset of JSON Pointer.
+    pub result: String,
+}
+impl Fields {
+    /// Defaults for the two supported response types.
+    pub fn standard(kind: &str) -> Self {
+        Self {
+            file: "file".into(),
+            language: String::new(),
+            hints: "hotwords".into(),
+            request_json: true,
+            result: if kind == "llm" {
+                "/choices/0/message/content".into()
+            } else {
+                "/text".into()
+            },
+        }
+    }
+    /// Reject embedded header characters, ambiguous parameters, selectors,
+    /// code and unknown modes before any transport can be opened.
+    pub fn check(&self, kind: &str) -> Result<(), &'static str> {
+        let simple = |field: &str| {
+            !field.is_empty()
+                && field.len() <= 64
+                && field
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        };
+        let parts = self
+            .result
+            .strip_prefix('/')
+            .ok_or("返回字段请使用 /text 或 /data/0/text 格式")?;
+        if self.result.len() > 256 || parts.split('/').count() > 10 || !parts.split('/').all(simple)
+        {
+            return Err("返回位置仅支持属性名和不超过 10 层的数组下标");
+        }
+        if !simple(&self.file)
+            || !self.file.starts_with(|c: char| c.is_ascii_alphabetic())
+            || matches!(
+                self.file.as_str(),
+                "model" | "language" | "response_format" | "hotwords" | "prompt" | "stream"
+            )
+            || !matches!(self.hints.as_str(), "off" | "prompt" | "hotwords")
+            || self.language.len() > 20
+            || !self
+                .language
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err("上传字段、热词字段或语言不受支持");
+        }
+        match kind {
+            "asr" => Ok(()),
+            "llm"
+                if self.file == "file"
+                    && self.language.is_empty()
+                    && self.hints == "hotwords"
+                    && self.request_json =>
+            {
+                Ok(())
+            }
+            _ => Err("这类服务不支持指定的字段映射"),
+        }
+    }
 }
 
 impl Service {
+    /// Only use an address exactly as reviewed. Old noncanonical settings remain
+    /// editable and their old vault slot can still be deleted.
+    pub fn transfer_url(&self, policy: Boundary) -> Result<Url, &'static str> {
+        let url = self.endpoint(policy)?;
+        if (url.as_str() != self.url
+            && !(url.path() == "/" && url.as_str() == format!("{}/", self.url)))
+            || url.path().contains('%')
+            || url.path().contains("//")
+        {
+            return Err("请使用规范地址，域名用小写，移除默认端口、路径跳转和编码字符");
+        }
+        Ok(url)
+    }
+
     /// Check the scheme, host and effective data boundary before each request.
     /// Only numeric loopback addresses support unencrypted HTTP. No user info,
     /// query, anchors or trailing routing overrides are allowed.
@@ -118,6 +214,9 @@ impl Service {
             || self.url.chars().any(char::is_whitespace)
         {
             return Err("服务配置包含不支持的字段");
+        }
+        if let Some(mapping) = &self.mapping {
+            mapping.check(&self.kind)?;
         }
         let url = Url::parse(&self.url).map_err(|_| "服务地址格式不正确")?;
         if !url.username().is_empty()
@@ -186,6 +285,7 @@ impl Default for Preferences {
                 boundary: Boundary::Local,
                 model: String::new(),
                 timeout_secs: 45,
+                mapping: None,
             }],
             selected: BTreeMap::from([("asr".into(), "local-asr".into())]),
             dictionaries: BTreeMap::from([("默认".into(), Vec::new())]),

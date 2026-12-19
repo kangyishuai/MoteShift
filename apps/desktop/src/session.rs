@@ -339,6 +339,11 @@ impl Session {
                 let revision = r["revision"].as_u64().ok_or("缺少版本")?;
                 let next: Preferences =
                     serde_json::from_value(r["preferences"].clone()).map_err(|_| "设置格式错误")?;
+                for item in &next.services {
+                    if !self.preferences.services.contains(item) {
+                        item.transfer_url(moteshift::config::Boundary::Cloud)?;
+                    }
+                }
                 self.store.save(revision, &next)?;
                 self.undo = None;
                 self.import = None;

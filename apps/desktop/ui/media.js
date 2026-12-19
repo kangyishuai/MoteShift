@@ -1,4 +1,11 @@
 // Drafts remain local. A model reply is a suggestion, never an instruction.
+function audioRoute(){
+    const p=state.preferences;
+    const live=voiceStatus.job&&voiceStatus.rows?.find(s=>s.job===voiceStatus.job);
+    const selected=p.services.find(s=>s.id===p.selected.asr);
+    const destination=live?live.service:(selected?'默认用'+selected.name:'未设置识别服务');
+    return (p.microphone==='remote'?'遥控器麦克风':'电脑麦克风')+' → '+destination;
+}
 function mediaButtons(){
     const live=voiceStatus.phase!=='idle',mic=state.preferences.microphone;
     const stop=live&&mic==='computer'&&voiceStatus.phase==='listening'?btn('finishAudio','完成','check','primary'):'';
@@ -21,7 +28,9 @@ function mediaRows(){
 function voiceEvent(event){
     if(!state||state.private||state.locked)return;
     const previous=voiceStatus;voiceStatus=event;
+    if($('#probeStatus'))$('#probeStatus').innerHTML=probeResult();
     if(page==='voice'&&$('#captureState')){
+        $('#captureRoute').textContent=audioRoute();
         $('#captureState').textContent=event.label||'等待开始';
         $('#level').style.width=Math.min(100,Math.max(0,event.level||0))+'%';
         if(previous.phase!==event.phase)$('#captureButtons').innerHTML=mediaButtons();
@@ -35,17 +44,22 @@ function sourceSummary(kind){
     const p=state.preferences;
     const item=p.services.find(v=>v.id===p.selected[kind]);
     if(!item)throw Error('请先在服务设置中添加并选用对应接口');
-    return '<div class="tip"><b>'+h(item.name)+'</b> · '+h(modeNames[item.boundary])+
-        '<p class="small">'+h(item.url)+'</p>'+(item.model?'<p class="small">'+h(item.model)+'</p>':'')+'</div>';
+    return serviceSummary(item);
 }
 async function transferPrompt(kind,job){
-    const rev=state.revision;
+    const rev=state.revision,context=contextVersion,view=activeView;
     const retry=kind==='voice_retry',retake=kind==='voice_retake';
-    const p=state.preferences;
+    const p=state.preferences,slot=job&&voiceStatus.rows?.find(s=>s.job===job);
+    if(job&&(!slot||!slot.serviceId||slot.adopted))throw Error('片段已变化，请重新选择');
+    const current=p.services.find(s=>s.kind==='asr'&&s.id===(slot?slot.serviceId:p.selected.asr));
+    if(!current)throw Error('请在设置中选用一项识别服务');
+    const order=['local','lan','cloud'];
+    const scope=Math.min(order.indexOf(p.boundary),order.indexOf(current.boundary));
+    const available=p.services.filter(s=>s.kind==='asr'&&order.indexOf(s.boundary)<=scope&&(retry||s.id===current.id));
+    if(!available.includes(current))throw Error('所选服务超出当前处理范围');
     const source=p.microphone==='remote'?'遥控器':'电脑麦克风';
     const action=retry?'重新识别':retake?'仅重说这段':'开始听写';
-    const hint=
-        retry?'只重试所选片段。前一次可能已经计费，请先核对。':
+    const hint=retry?'只重试第 '+slot.order+' 段。可切到同范围或更小范围的服务。上一次可能已计费，请先核对。':
         source==='遥控器'?'请等准备完成，再按住遥控器语音键，说完松开。只在轻遥前台收音。':
         '确认后开始使用电脑麦克风。说完点击完成，离开窗口将自动取消。';
     let sources='';
@@ -54,16 +68,28 @@ async function transferPrompt(kind,job){
         if(!items.length)throw Error('没有可核对的电脑麦克风');
         sources=field('输入设备',select('inputDevice',Object.fromEntries(items.map(x=>[x.id,x.name])),items[0].id));
     }
-    if(state.revision!==rev||state.private||state.locked||page!=='voice')return;
-    const terms=p.dictionaries[p.dictionary]?.length?
-        '<label class="toggle"><span>同时提交当前词表的热词（最多 100 个）</span><input type="checkbox" id="sendTerms"></label>':'';
-    confirmDialog(action,(retake?'<p class="alert">这段新录音将替换选中片段，原有文字可以恢复。</p>':'')+'<p>'+hint+'</p>'+sourceSummary('asr')+sources+terms+
+    const stale=()=>state.revision!==rev||contextVersion!==context||activeView!==view||state.private||state.locked||page!=='voice';
+    if(stale())return;
+    const words=(p.dictionaries[p.dictionary]||[]).slice(0,100).map(t=>t.source);
+    const destination=s=>{
+        const terms=!words.length?'':s.mapping?.hints==='off'?'<p class="small">此服务不发送词表。</p>':
+            '<label class="toggle"><span>同时提交「'+h(p.dictionary)+'」的 '+words.length+' 个热词</span><input type="checkbox" id="sendTerms"></label>'+
+            '<details><summary>核对热词</summary><p class="limit">'+h(words.join('，'))+'</p></details>';
+        return serviceSummary(s)+terms;
+    };
+    const picker=available.length>1?field('本次识别服务',select('retryService',Object.fromEntries(available.map(s=>[s.id,s.name+' · '+modeNames[s.boundary]])),current.id)):'';
+    let chosenService=current;
+    confirmDialog(action,(retake?'<p class="alert">这段新录音将替换选中片段，原有文字可以恢复。</p>':'')+'<p>'+hint+'</p>'+picker+
+        '<div id="destination" class="stack">'+destination(current)+'</div>'+sources+
         '<p class="small">本次仅授权所选服务。收费由服务方决定。已交付的内容无法承诺召回。</p>',action,async()=>{
-            if(state.revision!==rev||state.locked||state.private)throw Error('设置已变化，请重新确认');
-
-            const event=await api(kind,{revision:rev,confirmed:true,job,input:$('#inputDevice')?.value,terms:!!$('#sendTerms')?.checked}).catch(async error=>{if(!state.private&&!state.locked)voiceEvent(await api('voice_state'));throw error;});
-            voiceEvent(event);
+            if(stale()||($('#retryService')&&$('#retryService').value!==chosenService.id))throw Error('设置已变化，请重新确认');
+            const event=await api(kind,{revision:rev,confirmed:true,job,attempt:slot?.attempt,service:chosenService.id,input:$('#inputDevice')?.value,terms:!!$('#sendTerms')?.checked}).catch(async error=>{if(!state.private&&!state.locked)voiceEvent(await api('voice_state'));throw error;});
+            if(!stale())voiceEvent(event);
         });
+    $('#retryService')?.addEventListener('change',e=>{
+        const next=available.find(s=>s.id===e.target.value);
+        if(next){chosenService=next;$('#destination').innerHTML=destination(next);}
+    });
 }
 function manageKey(id){
     const s=state.preferences.services.find(v=>v.id===id);
@@ -76,7 +102,7 @@ function manageKey(id){
         '保存凭据',async()=>{
             const secret=$('#apiSecret').value;$('#apiSecret').value='';
             if(!secret)throw Error('请输入新密钥');
-            await api('vault_save',{confirmed:true,id,revision:rev,value:secret});
+            voiceEvent(await api('vault_save',{confirmed:true,id,revision:rev,value:secret}));
             notify('已交给系统凭据库');
         });
 }
@@ -101,8 +127,8 @@ function mediaActions(){return {
     read:async()=>{const span=editorSpan();await api('speak',{span});notify(span.selected?'已请求朗读选区':'已请求朗读全文');},
     stopRead:()=>api('speech_stop'),
     credentials:b=>manageKey(b.dataset.key),
-    forgetKey:b=>confirmDialog('移除服务凭据','<p>删除后，再次请求可能需要重新输入密钥。</p>','移除',async()=>{
-        await api('vault_remove',{confirmed:true,id:b.dataset.key,revision:state.revision});notify('凭据已移除');
+    forgetKey:b=>confirmDialog('移除服务凭据','<p>将停止这项服务的请求并清除相关失败片段的录音。再次请求可能需要重新输入密钥。</p>','移除',async()=>{
+        voiceEvent(await api('vault_remove',{confirmed:true,id:b.dataset.key,revision:state.revision}));notify('凭据已移除');
     },true),
     adopt:async b=>{
         const s=voiceStatus.rows.find(v=>v.job===b.dataset.key);
