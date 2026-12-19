@@ -114,6 +114,8 @@ static NSArray *listWindows(void) {
     return rows;
 }
 
+#include "Pointer.h"
+
 static NSDictionary *focusTarget(NSString *key) {
     NSDictionary *ref=targets[key];
     NSRunningApplication *app=ref[@"app"];
@@ -156,6 +158,7 @@ static NSDictionary *dispatchMessage(NSDictionary *r) {
     NSString *cmd=r[@"type"];
     if([cmd isEqual:@"chooseApp"]||[cmd isEqual:@"openLocalApp"]||[cmd isEqual:@"openSite"])return launchAction(r);
     if([cmd isEqual:@"playerList"]||[cmd isEqual:@"playerCommand"]||[cmd isEqual:@"playerStop"])return playerAction(r);
+    if([cmd isEqual:@"pointer"])return pointerAction(r);
     if([cmd isEqual:@"practiceStart"])return practiceStart(r[@"epoch"]);
     if([cmd isEqual:@"practiceStop"]){return practiceEnd(nil)?ok():fail(@"未确认释放，请退出轻遥");}
     if([cmd isEqual:@"ping"])return signalTest()?ok():fail(@"解码自测未通过");

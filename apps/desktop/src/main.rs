@@ -15,6 +15,8 @@ mod media;
 mod peer;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod players;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod pointer;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod session;
 

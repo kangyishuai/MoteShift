@@ -70,7 +70,7 @@ function redrawSteps(){
     $('#routineSteps').innerHTML=list.map((step,i)=>{
         const tag='data-index="'+i+'"';
         let control;
-        if(step.kind==='page')control=select('stepValue'+i,Object.fromEntries(Object.entries(pages).filter(([k])=>!['routines','players'].includes(k))),step.value,tag+' data-role="value" aria-label="第 '+(i+1)+' 步页面"');
+        if(step.kind==='page')control=select('stepValue'+i,Object.fromEntries(Object.entries(pages).filter(([k])=>!['routines','players','pointer'].includes(k))),step.value,tag+' data-role="value" aria-label="第 '+(i+1)+' 步页面"');
         else if(step.kind==='app')control='<div class="line"><p class="small">'+h(step.value||'未选择')+'</p>'+btn('pickProgram','选择程序','folder','chip',tag)+'</div>';
         else{
             const type=step.kind==='wait'?'type="number" min="200" max="15000"':'maxlength="'+(step.kind==='draft'?4096:2048)+'"';

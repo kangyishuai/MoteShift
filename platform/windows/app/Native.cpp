@@ -18,6 +18,8 @@
 #include <string>
 #include <cstring>
 #include <vector>
+#include <atomic>
+#include <memory>
 extern "C" {
 #include <hidsdi.h>
 }
@@ -41,18 +43,19 @@ JsonObject done() {
 void put(JsonObject const& dest, const wchar_t* field, std::wstring_view text) {
     dest.SetNamedValue(field,JsonValue::CreateStringValue(text));
 }
-struct WindowRef {HWND window;DWORD pid;DWORD thread;ULONGLONG until;};
+struct WindowRef {HWND window;DWORD pid;DWORD thread;ULONGLONG until;std::shared_ptr<std::atomic<bool>> life;};
 std::map<std::wstring,WindowRef> windows;
 HWINEVENTHOOK lifecycle=nullptr;
 void clearInventory(){
     if(lifecycle)UnhookWinEvent(lifecycle);
     lifecycle=nullptr;
+    for(auto& pair:windows)*pair.second.life=false;
     windows.clear();
 }
 void CALLBACK destroyed(HWINEVENTHOOK watcher,DWORD,HWND hwnd,LONG object,LONG child,DWORD,DWORD){
     if(lifecycle!=watcher || object!=OBJID_WINDOW || child!=0)return;
     for(auto it=windows.begin();it!=windows.end();){
-        if(it->second.window==hwnd)it=windows.erase(it);else ++it;
+        if(it->second.window==hwnd){*it->second.life=false;it=windows.erase(it);}else ++it;
     }
 }
 unsigned long long serial=0;
@@ -75,7 +78,7 @@ static BOOL CALLBACK enumerate(HWND hwnd,LPARAM opaque) {
             if(ok) app=fs::path(full).stem().wstring();
         }
         std::wstring id=std::to_wstring(++serial);
-        windows.emplace(id,WindowRef{hwnd,pid,thread,GetTickCount64()+30000});
+        windows.emplace(id,WindowRef{hwnd,pid,thread,GetTickCount64()+30000,std::make_shared<std::atomic<bool>>(true)});
         JsonObject row;
         put(row,L"id",id);put(row,L"app",app);put(row,L"bundle",app);
         put(row,L"title",title);
@@ -222,12 +225,14 @@ JsonObject devices() {
 #include "Practice.hpp"
 #include "Launcher.hpp"
 #include "Players.hpp"
+#include "Pointer.hpp"
 
 namespace {
 JsonObject dispatch(JsonObject const& request,Emitter callback) {
     auto kind=request.GetNamedString(L"type");
     if(kind==L"chooseApp"||kind==L"openLocalApp"||kind==L"openSite")return launchers::run(request);
     if(kind==L"playerList"||kind==L"playerCommand"||kind==L"playerStop")return ms_players::handle(request,callback);
+    if(kind==L"pointer")return ms_point::action(request,callback);
     if(kind==L"practiceStart")return mote_practice::start(std::wstring(request.GetNamedString(L"epoch")),callback);
     if(kind==L"practiceStop"){return mote_practice::stop()?done():error(L"未确认释放，请退出轻遥");}
     if(kind==L"ping") return signalTest()?done():error(L"解码检查失败");
