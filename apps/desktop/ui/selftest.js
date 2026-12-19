@@ -51,6 +51,7 @@ async function checkLocalView(){
     check(!$('.task-list b b')&&$('.task-list b')?.textContent===item.title,'escape');
     const key=taskKey(list.items[0]);
     await denied('task_probe',{...key,confirmed:true});
+    await denied('pointer_list',{confirmed:true});
     await denied('player_command',{action:'list',confirmed:true});
     await denied('peer_prepare',{revision:state.revision});
     await denied('inputs');

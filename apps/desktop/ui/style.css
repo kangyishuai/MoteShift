@@ -270,3 +270,13 @@ dialog:has(#routineSteps) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;bor
 #deckKeys:focus{outline:3px solid var(--ring);background:var(--wash)}
 .progress-track{height:.45rem;border-radius:1rem;background:var(--line);overflow:hidden}
 .progress-track i{display:block;height:100%;background:var(--accent);border-radius:inherit}
+
+select.point-speed{width:auto}
+#pointKeys:focus{outline:3px solid var(--ring)}
+.pad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.55rem;max-width:27rem;width:100%;justify-self:center}
+.pad button{flex-wrap:wrap;font-size:.94rem;padding:.58rem .45rem}
+.pad button:first-child{grid-column:2;grid-row:1}
+.pad button:nth-child(2){grid-column:1;grid-row:2}
+.pad button:nth-child(3){grid-column:2;grid-row:2}
+.pad button:nth-child(4){grid-column:3;grid-row:2}
+.pad button:last-child{grid-column:2;grid-row:3}
