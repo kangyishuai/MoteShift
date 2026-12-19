@@ -1,0 +1,43 @@
+# 开发与协作
+
+## 本机准备
+
+从可信源克隆仓库，按 [Rust 安装说明](https://www.rust-lang.org/tools/install)准备 rustup，确保 Git 与 Python 可用。工具脚本兼容 Python 3.9 及以上，建议使用仍获安全维护的 Python 3.12。Rust 版本以 [rust-toolchain.toml](rust-toolchain.toml) 为准。
+
+- macOS 需要 Apple Silicon 和 Command Line Tools。正式打包和签名时另验 Xcode 与 Developer ID。
+- Windows 需要 x64 MSVC 构建工具和 Windows SDK。全程保留安全启动。普通工程检查不需要管理员权限、蓝牙、显卡或音频设备。
+- Linux 用于可移植逻辑和仓库工具检查。产品支持范围仍为前述两个桌面平台。
+
+```sh
+git clone https://github.com/kangyishuai/MoteShift.git
+cd MoteShift
+python3 -B tools/dev.py doctor
+python3 -B tools/dev.py check
+```
+
+Windows 将 `python3` 换为 `py -3 -X utf8`。工具脚本只依赖标准库。若本机有可信的项目独立工具链，脚本可使用 `local/tools/cargo` 和 `local/tools/rustup`。CI 忽略该目录。首次按固定版本安装组件需要访问 Rust 发行站点。不要运行来源不明的本地二进制。
+
+## 日常命令
+
+| 命令参数，前缀为 `python3 tools/dev.py` | 检查内容 |
+|---|---|
+| `doctor` | Git、Python、Rust 主机目标、Cargo、rustfmt 和 Clippy |
+| `verify` | Git 索引中已有路径的工作区内容、需求原文、场景关系、反例清单、本地链接、工作流引用和隐私提示 |
+| `staged` | 读取暂存区真实字节，可识别工作区改过但暂存区未改的敏感内容 |
+| `test` | 仓库工具的单元测试，正向与拒绝样例 |
+| `rust` | 格式检查、Clippy、工作区测试与文档构建，使用锁文件 |
+| `check` | verify、test 和 rust，未提交的新文件需先选择性加入 Git |
+| `source-check` | 检验已提交 HEAD 的临时源代码包，结束后自动清理 |
+| `release-check --manifest <路径>` | 只检查发布清单、证据引用与制品摘要。准备版本必须失败 |
+
+仓库钩子可选。先审阅 [.githooks/pre-commit](.githooks/pre-commit) 与 [.githooks/pre-push](.githooks/pre-push)。没有现成钩子时可运行 `git config --local core.hooksPath .githooks`。撤销用 `git config --local --unset core.hooksPath`。如已有本地配置，先保留它，按需串接，别覆盖。钩子只是本地反馈，实际推送的提交由远端 CI 独立重查。
+
+## 一次变更怎么走
+
+1. **定范围。** 问题或任务描述写清复现、需求编号、关联场景、正向结果、反向约束和不做的部分。安全问题走[私密报告](SECURITY.md)。重大决定先写简短 ADR。
+2. **开短分支。** 从最新 `main` 开 `feat/<topic>`、`fix/<topic>`、`docs/<topic>` 或 `chore/<topic>`。一个分支处理一个明确问题。
+3. **先记录失败。** 使用假时钟、测试窗口和合成消息。补充失败、取消、重连、过期和权限变化。实现只覆盖当前任务。涉及外设的真实验证单列。
+4. **验证后提交。** 逐个选择文件。运行 `git diff --cached --check`、`python3 tools/dev.py staged` 与 `python3 tools/dev.py check`。提交标题使用 `type(scope): 简短动宾短语`，例如 `fix(audio): 丢弃取消后的尾帧`。正文说明兼容性、影响和回退。
+5. **发起 PR。** 采用[模板](.github/pull_request_template.md)，说明实际验证与未测项。行为变化同步 [CHANGELOG](CHANGELOG.md)。有新依赖就记录来源、许可证、版本、锁文件及删除方法。删除用户数据、扩权、签名和发布独立确认。
+6. **评审合并。** 先看误操作、隐私与恢复，再看性能、维护与格式。关键路径应独立复核，自动报告不能代替维护者判断。要求 Gate 成功、讨论解决、分支最新。使用 squash，保留需求和证据引用。合并后核对主分支 CI。回退使用单独 revert PR，不重写公开历史。
+7. **阶段结束。** 补充回归结果与未决事项，已关闭需求须有对应证据。未验收的内容维持关闭或实验状态。只有[发布流程](docs/engineering/release.md)能把已验证版本对外交付。

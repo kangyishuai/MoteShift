@@ -1,0 +1,30 @@
+# 版本、发版与发布
+
+**当前处于准备阶段，0.0.0 不是发行版本。** CI 只做检查和临时源码包演练。没有自动建立标签、上传制品、改系统设置、分发签名或发布市场的工作流。发布需要针对具体版本的明确授权。
+
+## 发版前
+
+1. 从通过 CI 的 main 切短分支，确定版本与兼容范围。按 [SemVer](https://semver.org/) 分别记录修复、兼容新增和不兼容变化，预发布用 `1.2.3-rc.1` 这类格式。应用、用户数据、传输协议、模板与插件独立版本。将版本与对应 CHANGELOG 项在同一 PR 更新。
+2. 在候选提交锁定依赖和构建环境。记录实际 Git 提交、工具链、依赖清单和来源、许可证、最低 OS、开发签名与正式签名区别。不能把调试构建当最终包。真实目标需另立构建说明，当前没有客户端打包命令。
+3. 对同一提交在授权的干净机器上分别构建 macOS arm64、Windows x64。Mac 按实际渠道核验 [Developer ID 与公证](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)。Windows 核验[包签名](https://learn.microsoft.com/en-us/windows/msix/package/signing-package-overview)、时间戳和发行者。驱动如引入须按[硬件签名要求](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-reqs)另审，不能关闭安全启动。
+4. 安装最终签名包，按[验收计划](../verification/README.md)完成冷启动、两端真机、升级、覆盖、回滚、卸载和断电恢复。复核隐私、依赖与权限差异。签名后计算完整文件 SHA-256。任何改动都生成新摘要并重测。
+5. 在 Git 外的本机目录保存候选与 `manifest.json`。从候选提交的干净检出运行 `python3 tools/dev.py check`、`python3 tools/dev.py source-check` 和 `python3 tools/dev.py release-check --manifest local/release/manifest.json`。准备期最后一条预期拒绝。预检只能证明清单格式与文件对应，不能代替证书真实性和证据内容复核。
+
+## 清单约定
+
+顶层只含 `version`、`commit`（40 位小写提交号）与 `artifacts`。后者必须同时包含 `macos-arm64` 与 `windows-x64`。每个目标都是以下三个字段的对象。
+
+| 字段 | 要求 |
+|---|---|
+| name | 同目录下的普通文件，名称如 `MoteShift-1.2.3-rc.1-macos-arm64.dmg`。Mac 使用 dmg 或 pkg，Windows 使用 msix、msi 或 exe |
+| sha256 | 最终文件的 64 位小写十六进制摘要，不能以临时包代替 |
+| evidence | 按 hardware、upgrade、rollback、privacy、signature、permissions 给出逐项证据编号。如 `EV-20261219-MAC-01`。编号指向本地独立记录，模板见[验证记录](../verification/evidence-template.md) |
+
+由另一位复核者对照原始证据和签名日志，检查提交、版本和附件一致。保密证据只给脱敏结论。不通过的版本禁止发布。没有真机结果的目标不能写成已支持。
+
+## 发布与恢复
+
+1. 明确审核目标版本、发行说明、支持范围、已知限制、升级与回退指引。维护者确认后，签署对应提交的 `vX.Y.Z` 或预发布标签，创建 **草稿**，上传双端制品、校验和、组件与许可说明。签名凭据只在受保护环境提供，不能进入 PR 任务。
+2. 发布前从草稿重新取包，独立核对字节和签名。预发布明确勾选，稳定版另行确认。启用[不可变发行](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases)时，必须在发布前放齐附件。禁止覆盖已有版本或移动已发标签。
+3. 发布后使用公开下载地址复核附件与校验和。更新渠道先小范围手动启用。监测启动故障、错投、音频异常和权限变化，只使用经同意的脱敏记录。
+4. 出现误投、误批、数据泄露、无法恢复或签名异常，立即暂停分发和升级推荐，发布风险提示。二进制与兼容快照一起回退。无法安全降级时停用相关能力，发布更高修订号的修复包。记录影响范围与回归证据。不得借回滚恢复撤销的信任或重放旧任务。

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 私下报告安全问题
+    url: https://github.com/kangyishuai/MoteShift/security/advisories/new
+    about: 敏感信息、越权或泄露请用私密渠道，切勿附带真实凭据和录音。

@@ -1,0 +1,24 @@
+name: 需求或设计提案
+description: 描述希望解决的问题、取舍和验证标准
+title: "[Proposal] "
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: 在哪个实际场景碰到了什么麻烦
+      description: 请标注相关需求编号、系统和现有操作，不要贴私密信息。
+    validations:
+      required: true
+  - type: textarea
+    id: choice
+    attributes:
+      label: 建议、替代路径和新增成本
+      description: 包括拒权、断开、取消、数据去向与兼容性。
+    validations:
+      required: true
+  - type: textarea
+    id: success
+    attributes:
+      label: 怎么判断成功，什么情况应停止
+    validations:
+      required: true

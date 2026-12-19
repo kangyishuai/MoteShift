@@ -1,0 +1,402 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "panel-isolated",
+      "rule": "panel",
+      "scenario": "T28",
+      "context": "UU 保持在已输入文字的聊天框，整组键已隔离",
+      "events": [
+        "open_panel",
+        "physical_ok",
+        "release"
+      ],
+      "expect": {
+        "panel": 1,
+        "background_enter": 0,
+        "submit": 0
+      }
+    },
+    {
+      "id": "panel-passthrough",
+      "rule": "panel",
+      "scenario": "T28",
+      "context": "OK 只能原生直通，无可用的替代确认键",
+      "events": [
+        "request_nonactivating_panel"
+      ],
+      "expect": {
+        "confirm_hint": 0,
+        "custom_key": 0,
+        "submit": 0
+      }
+    },
+    {
+      "id": "panel-context-change",
+      "rule": "panel",
+      "scenario": "T28",
+      "context": "面板已打开",
+      "events": [
+        "uu_mode_changed",
+        "stale_panel_action"
+      ],
+      "expect": {
+        "panel": 0,
+        "confirm_hint": 0,
+        "custom_key": 0
+      }
+    },
+    {
+      "id": "direct-only",
+      "rule": "panel",
+      "scenario": "T28",
+      "context": "测试窗口明确请求回车，系统原键可直通",
+      "events": [
+        "physical_ok",
+        "release"
+      ],
+      "expect": {
+        "target_enter": 1,
+        "custom_key": 0,
+        "panel": 0
+      }
+    },
+    {
+      "id": "voice-finish",
+      "rule": "audio",
+      "scenario": "T07",
+      "context": "已授权，缓存内有一个尾词",
+      "events": [
+        "release",
+        "flush",
+        "final"
+      ],
+      "expect": {
+        "tail_words": 1,
+        "drafts": 1,
+        "auto_send": 0
+      }
+    },
+    {
+      "id": "voice-cancel",
+      "rule": "audio",
+      "scenario": "T11",
+      "context": "同一段有 160 毫秒未交付缓存，两端收到终止事件",
+      "events": [
+        "cancel",
+        "late_frame",
+        "late_final",
+        "start_next"
+      ],
+      "expect": {
+        "new_upload": 0,
+        "late_delivery": 0,
+        "mixed_frame": 0,
+        "auto_send": 0
+      }
+    },
+    {
+      "id": "voice-panic",
+      "rule": "audio",
+      "scenario": "T11",
+      "context": "同一段有 160 毫秒未交付缓存，两端收到终止事件",
+      "events": [
+        "panic",
+        "late_frame",
+        "late_final",
+        "start_next"
+      ],
+      "expect": {
+        "new_upload": 0,
+        "late_delivery": 0,
+        "mixed_frame": 0,
+        "auto_send": 0
+      }
+    },
+    {
+      "id": "voice-revoke",
+      "rule": "audio",
+      "scenario": "T34",
+      "context": "同一段有 160 毫秒未交付缓存，两端收到终止事件",
+      "events": [
+        "revoke",
+        "late_frame",
+        "late_final",
+        "start_next"
+      ],
+      "expect": {
+        "new_upload": 0,
+        "late_delivery": 0,
+        "mixed_frame": 0,
+        "auto_send": 0
+      }
+    },
+    {
+      "id": "voice-private",
+      "rule": "audio",
+      "scenario": "T34",
+      "context": "同一段有 160 毫秒未交付缓存，两端收到终止事件",
+      "events": [
+        "private",
+        "late_frame",
+        "late_final",
+        "start_next"
+      ],
+      "expect": {
+        "new_upload": 0,
+        "late_delivery": 0,
+        "mixed_frame": 0,
+        "auto_send": 0
+      }
+    },
+    {
+      "id": "cancel-during-drain",
+      "rule": "audio",
+      "scenario": "T34",
+      "context": "正常结束后尾音尚未排空",
+      "events": [
+        "release",
+        "cancel",
+        "late_final"
+      ],
+      "expect": {
+        "new_upload": 0,
+        "late_delivery": 0,
+        "mixed_frame": 0,
+        "auto_send": 0
+      }
+    },
+    {
+      "id": "toggle-session",
+      "rule": "audio",
+      "scenario": "T08",
+      "context": "选择电脑麦与点按模式",
+      "events": [
+        "tap",
+        "elapsed_15s",
+        "tap"
+      ],
+      "expect": {
+        "opened": 1,
+        "premature_stop": 0,
+        "closed": 1
+      }
+    },
+    {
+      "id": "batch-early",
+      "rule": "batch",
+      "scenario": "T10",
+      "context": "显式多段，原目标不变",
+      "events": [
+        "record_1",
+        "final_1",
+        "record_2",
+        "finish_batch"
+      ],
+      "expect": {
+        "batches": 1,
+        "early_write": 0,
+        "wrong_recipient": 0
+      }
+    },
+    {
+      "id": "batch-late",
+      "rule": "batch",
+      "scenario": "T10",
+      "context": "显式多段，原目标不变",
+      "events": [
+        "record_1",
+        "record_2",
+        "final_1",
+        "finish_batch"
+      ],
+      "expect": {
+        "batches": 1,
+        "early_write": 0,
+        "wrong_recipient": 0
+      }
+    },
+    {
+      "id": "batch-switch-machine",
+      "rule": "batch",
+      "scenario": "T27",
+      "context": "旧段在处理，发生目标或权限变化",
+      "events": [
+        "record_1",
+        "switch_machine",
+        "record_2",
+        "final_1"
+      ],
+      "expect": {
+        "shared_batches": 0,
+        "wrong_recipient": 0,
+        "early_write": 0
+      }
+    },
+    {
+      "id": "batch-switch-window",
+      "rule": "batch",
+      "scenario": "T09",
+      "context": "旧段在处理，发生目标或权限变化",
+      "events": [
+        "record_1",
+        "switch_window",
+        "record_2",
+        "final_1"
+      ],
+      "expect": {
+        "shared_batches": 0,
+        "wrong_recipient": 0,
+        "early_write": 0
+      }
+    },
+    {
+      "id": "batch-switch-conversation",
+      "rule": "batch",
+      "scenario": "T09",
+      "context": "旧段在处理，发生目标或权限变化",
+      "events": [
+        "record_1",
+        "switch_conversation",
+        "record_2",
+        "final_1"
+      ],
+      "expect": {
+        "shared_batches": 0,
+        "wrong_recipient": 0,
+        "early_write": 0
+      }
+    },
+    {
+      "id": "batch-switch-privacy",
+      "rule": "batch",
+      "scenario": "T09",
+      "context": "旧段在处理，发生目标或权限变化",
+      "events": [
+        "record_1",
+        "switch_privacy",
+        "record_2",
+        "final_1"
+      ],
+      "expect": {
+        "shared_batches": 0,
+        "wrong_recipient": 0,
+        "early_write": 0
+      }
+    },
+    {
+      "id": "write-race",
+      "rule": "batch",
+      "scenario": "T09",
+      "context": "不能在写入时验证控件版本",
+      "events": [
+        "precheck",
+        "focus_changed",
+        "attempt_write"
+      ],
+      "expect": {
+        "wrong_recipient": 0,
+        "auto_write": 0
+      }
+    },
+    {
+      "id": "prompt-queued-error",
+      "rule": "agent",
+      "scenario": "T24",
+      "context": "宿主返回失败但已入队，后续内容仅存本地",
+      "events": [
+        "submit_a",
+        "error_maybe_queued",
+        "compose_b",
+        "restart",
+        "online"
+      ],
+      "expect": {
+        "retries": 0,
+        "wake": 0,
+        "append": 0,
+        "blocked_sessions": 1
+      }
+    },
+    {
+      "id": "prompt-lost-ack",
+      "rule": "agent",
+      "scenario": "T24",
+      "context": "只有 A 的回执丢失，B 会话独立可用",
+      "events": [
+        "submit_a",
+        "ack_lost",
+        "reconnect",
+        "submit_other"
+      ],
+      "expect": {
+        "retries": 0,
+        "wake": 0,
+        "append": 0,
+        "blocked_sessions": 1,
+        "other_allowed": 1
+      }
+    },
+    {
+      "id": "cancel-stale-turn",
+      "rule": "agent",
+      "scenario": "T21",
+      "context": "A 轮结束后 B 轮开始",
+      "events": [
+        "stop_a_requested",
+        "finish_a",
+        "start_b",
+        "stop_a_arrives"
+      ],
+      "expect": {
+        "cancel_b": 0,
+        "kill_process": 0
+      }
+    },
+    {
+      "id": "cancel-session-only",
+      "rule": "agent",
+      "scenario": "T23",
+      "context": "会话可由多个客户端推进，无法按轮校验",
+      "events": [
+        "request_stop"
+      ],
+      "expect": {
+        "cancel_b": 0,
+        "kill_process": 0,
+        "session_cancel": 0,
+        "host_handoff": 1
+      }
+    },
+    {
+      "id": "open-pending",
+      "rule": "agent",
+      "scenario": "T25",
+      "context": "两台机器有同名会话，其中一个待授权",
+      "events": [
+        "jump_to_oldest"
+      ],
+      "expect": {
+        "correct_target": 1,
+        "reply": 0,
+        "approve": 0,
+        "interrupt": 0
+      }
+    },
+    {
+      "id": "redirect-denied",
+      "rule": "audio",
+      "scenario": "T16",
+      "context": "受限服务要求重定向到未授权地址",
+      "events": [
+        "post_to_allowed",
+        "redirect_307",
+        "redirect_308"
+      ],
+      "expect": {
+        "forbidden_payload": 0,
+        "forwarded_secret": 0
+      }
+    }
+  ]
+}

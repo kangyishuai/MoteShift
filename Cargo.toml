@@ -1,0 +1,23 @@
+[workspace]
+members = ["crates/moteshift-core"]
+resolver = "3"
+
+[workspace.package]
+# Reserved for preparation. No product version has been released.
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+repository = "https://github.com/kangyishuai/MoteShift"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+expect_used = "deny"

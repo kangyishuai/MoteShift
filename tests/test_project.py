@@ -1,0 +1,107 @@
+"""The specification is not a product test. Assert the checks reject known mistakes."""
+
+from __future__ import annotations
+
+import copy
+import json
+import unittest
+from pathlib import Path
+
+from tools import project_checks as checks
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ScopeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.files = {
+            name: (ROOT / name).read_text(encoding="utf-8")
+            for name in (checks.FEATURES, checks.SCENARIOS, checks.PROJECTS, checks.CASES)
+        }
+
+    def test_current_scope_is_consistent(self):
+        self.assertEqual(checks.check_trace(self.files), [])
+
+    def test_scope_wording_is_reviewed(self):
+        files = self.files.copy()
+        files[checks.FEATURES] = files[checks.FEATURES].replace("两种平台", "部分平台", 1)
+        self.assertIn("original wording", " ".join(checks.check_trace(files)))
+
+    def test_duplicate_scenario(self):
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            checks.table("| T01 | a |\n| T01 | b |", r"T\d\d", 2)
+
+    def test_unknown_feature(self):
+        files = self.files.copy()
+        files[checks.SCENARIOS] = files[checks.SCENARIOS].replace("A01 A03", "A01 A99 A03", 1)
+        self.assertIn("unknown requirement", " ".join(checks.check_trace(files)))
+
+    def test_broken_reference(self):
+        files = self.files.copy()
+        files[checks.FEATURES] = files[checks.FEATURES].replace("[R01]", "[R99]", 1)
+        self.assertIn("unresolvable evidence", " ".join(checks.check_trace(files)))
+
+    def test_every_risk_has_inputs_and_an_oracle(self):
+        data = json.loads(self.files[checks.CASES])
+        items = {case["id"]: case for case in data["cases"]}
+        self.assertEqual(items["panel-isolated"]["expect"]["background_enter"], 0)
+        self.assertEqual(items["direct-only"]["expect"]["target_enter"], 1)
+        self.assertEqual(items["voice-finish"]["expect"]["tail_words"], 1)
+        for reason in ("cancel", "panic", "private", "revoke"):
+            result = items["voice-" + reason]["expect"]
+            self.assertEqual((result["new_upload"], result["late_delivery"]), (0, 0))
+        self.assertEqual(items["batch-early"]["expect"], items["batch-late"]["expect"])
+        for scope in ("machine", "window", "conversation", "privacy"):
+            self.assertEqual(items["batch-switch-" + scope]["expect"]["shared_batches"], 0)
+        for case in ("prompt-queued-error", "prompt-lost-ack"):
+            result = items[case]["expect"]
+            self.assertEqual((result["retries"], result["wake"], result["append"]), (0, 0, 0))
+        self.assertEqual(items["cancel-stale-turn"]["expect"]["cancel_b"], 0)
+        self.assertEqual(items["open-pending"]["expect"]["correct_target"], 1)
+
+    def test_reject_missing_duplicate_or_invalid_counter(self):
+        cases = json.loads(self.files[checks.CASES])
+        known = set(checks.table(self.files[checks.SCENARIOS], r"T\d\d", 5))
+        for key in ("missing", "duplicate", "counter"):
+            bad = copy.deepcopy(cases)
+            if key == "missing":
+                bad["cases"] = bad["cases"][1:]
+            elif key == "duplicate":
+                bad["cases"].append(bad["cases"][0])
+            else:
+                bad["cases"][0]["expect"]["submit"] = -1
+            self.assertTrue(checks.check_cases(bad, known), key)
+
+
+class RepositoryTests(unittest.TestCase):
+    def test_private_data(self):
+        examples = [
+            "/" + "Users" + "/sample/test",
+            "/" + "home" + "/sample/project",
+            "C:" + "\\Users" + "\\demo\\file",
+            "ghp" + "_" + "x" * 36,
+            "https://" + "user" + ":" + "pass" + "@example.invalid",
+            ":".join(["01"] * 6),
+        ]
+        for value in examples:
+            self.assertIsNotNone(checks.SENSITIVE.search(value))
+        self.assertIsNone(checks.SENSITIVE.search("https://example.invalid/docs"))
+
+    def test_private_paths(self):
+        for name in ("local/log.md", "outputs/data.tsv", "x/.env.dev", "secret.P12", "mic.wav", "dumps/db.sqlite"):
+            self.assertTrue(checks.blocked_path(name), name)
+        self.assertFalse(checks.blocked_path("docs/research/projects.md"))
+
+    def test_markdown_links_must_resolve_in_tree(self):
+        ok = {"docs/a.md": "[b](../b.md)", "b.md": "# b"}
+        self.assertEqual(checks.check_links(ok), [])
+        self.assertTrue(checks.check_links({"docs/a.md": ok["docs/a.md"]}))
+
+    def test_untrusted_workflow(self):
+        for snippet in ("uses: actions/checkout@main", "on: pull_request_target", "contents: write"):
+            self.assertTrue(checks.check_workflows({".github/workflows/demo.yml": snippet}))
+
+
+if __name__ == "__main__":
+    unittest.main()

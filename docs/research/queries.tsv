@@ -1,0 +1,66 @@
+编号	GitHub 入口	实际查询	报告命中	取回条数	取得页数	检索边界
+Q01	仓库	RC003 in:name,description,readme	206	206	3	已取回
+Q02	仓库	"小米遥控器" in:name,description,readme	128	128	2	已取回
+Q03	仓库	"小米蓝牙语音遥控器" in:name,description,readme	103	103	2	已取回
+Q04	仓库	"小米遥控器 2 Pro" in:name,description,readme	19	19	1	已取回
+Q05	仓库	"MI-RC003" in:name,description,readme	4	4	1	已取回
+Q06	仓库	"Xiaomi remote" Bluetooth in:name,description,readme	66	66	1	已取回
+Q07	仓库	"Mi TV remote" HID in:name,description,readme	3	3	1	已取回
+Q08	仓库	"小米蓝牙遥控器" in:name,description,readme	150	150	2	已取回
+Q09	仓库	"xiaomi" "ATVV" in:name,description,readme	83	83	1	已取回
+Q10	仓库	RC003 fork:only in:name,description,readme	698	698	7	已取回
+Q11	仓库	"小米遥控器" "语音" fork:only in:name,description,readme	482	482	5	已取回
+Q12	仓库	"RC001" "Xiaomi" in:name,description,readme	23	23	1	已取回
+Q13	仓库	"Mi TV remote" BLE voice in:readme	0	0	1	已取回
+Q14	仓库	"小米" "语音遥控器" "麦克风" in:readme	111	111	2	已取回
+Q15	仓库	"小米" "遥控器" "键位映射" in:readme	6	6	1	已取回
+Q16	仓库	"xiaomi remote" "windows" in:name,description,readme	70	70	1	已取回
+Q17	仓库	"xiaomi remote" "macOS" in:name,description,readme	57	57	1	已取回
+Q18	仓库	"遥控器" "语音解码" "小米" in:readme	15	15	1	已取回
+Q19	仓库	xiaomi "remote" "RC003" agent in:readme	28	28	1	已取回
+Q20	仓库	"遥控器" "远程控制" "RC003" in:readme	0	0	1	已取回
+Q21	仓库	"2717" "32B8" in:readme	39	39	1	已取回
+Q22	仓库	"Xiaomi Bluetooth Remote" in:name,description,readme	72	72	1	已取回
+Q23	仓库	"小米蓝牙遥控器2Pro" in:name,description,readme	3	3	1	已取回
+Q24	仓库	"遥控器" "Codex" "小米" in:name,description,readme	159	158	2	比报告总数少一条，改排序复查仍有差额
+Q25	仓库	"Mi Remote" "ATVV" in:name,description,readme	34	34	1	已取回
+Q26	仓库	"Xiaomi" "遥控器" "蓝牙" in:name,description	20	20	1	已取回
+Q27	仓库	"Xiaomi" "voice remote" "HID" in:readme	23	23	1	已取回
+Q28	仓库	"RC003-MS" in:name,description,readme	18	18	1	已取回
+Q29	仓库	"Mi TV Stick" "voice remote" microphone in:readme	0	0	1	已取回
+Q30	仓库	"MI RC" "遥控器" in:readme	35	35	1	已取回
+Q31	议题和 PR	"RC003" "遥控器"	421	421	5	已取回
+Q32	议题和 PR	"小米蓝牙遥控器" macOS	94	94	1	已取回
+Q33	议题和 PR	"RC003" Windows	479	479	5	已取回
+Q34	议题和 PR	"ATVV" "xiaomi"	61	61	1	已取回
+Q35	议题和 PR	"MI-RC003"	8	8	1	已取回
+Q36	议题和 PR	"小米遥控器" "语音"	296	296	3	已取回
+Q37	议题和 PR	"小米" "HID" "遥控器"	175	175	2	已取回
+Q38	议题和 PR	"RC003" BLE	215	215	3	已取回
+Q39	代码	RC003 ATVV			0	未登录返回 401，改为逐仓查源码
+Q40	代码	"RC003" language:Swift			0	未登录返回 401，改为逐仓查源码
+Q41	提交	"RC003" "Xiaomi"	114	114	2	已取回
+Q42	提交	"小米蓝牙遥控器"	45	45	1	首次标不完整，改排序再查，45 个提交相同
+Q43	提交	"RC003" "ATVV"	95	95	1	已取回
+Q44	仓库	"Xiaomi remote" in:name,description	36	36	1	已取回
+Q45	仓库	"Mi TV remote" in:name,description	17	17	1	已取回
+Q46	仓库	"小米" "遥控器" "Agent" in:readme	209	208	3	比报告总数少一条，改排序复查仍有差额
+Q47	仓库	"小米" "遥控器" "BLE" "Windows" in:readme	115	115	2	已取回
+Q48	仓库	"Xiaomi" "remote" "ATVV" "macOS" in:readme	46	46	1	已取回
+Q49	仓库	"Xiaomi" "Bluetooth remote 2" in:name,description,readme	47	47	1	已取回
+Q50	仓库	"小米" "遥控器" "会话" "Codex" in:readme	57	56	1	比报告总数少一条，改排序复查仍有差额
+Q51	仓库	"小米遥控器" "双机" in:readme	2	2	1	已取回
+Q52	仓库	"MI RC" "HID" "xiaomi" in:readme	28	28	1	已取回
+Q53	仓库	"HOGP" "小米" "麦克风" in:readme	13	13	1	已取回
+Q54	仓库	"语音遥控器" "macOS" "RC003" fork:only in:readme	420	420	5	已取回
+Q55	仓库	"RC003" in:name,description fork:true	252	252	3	已取回
+Q56	仓库	"ATVV" "voice" in:name,description	19	19	1	已取回
+Q57	仓库	"蓝牙遥控器" "按键" "语音" in:name,description	15	15	1	已取回
+Q58	仓库	"xiaomi" "遥控器" "UU" in:readme	4	4	1	已取回
+Q59	仓库	"小米" "遥控器" "OpenCode" in:readme	32	31	1	比报告总数少一条，改排序复查仍有差额
+Q60	仓库	"小米" "遥控器" "Antigravity" in:readme	31	31	1	已取回
+Q61	仓库	"小米" "遥控器" "DeepSeek Harness" in:readme	30	30	1	已取回
+Q62	仓库	"小米" "遥控器" "Claude Code" in:readme	114	113	2	比报告总数少一条，改排序复查仍有差额
+Q63	仓库	"遥控器" "虚拟麦克风" "macOS" in:readme	90	90	1	已取回
+Q64	仓库	"遥控器" "虚拟麦克风" "Windows" in:readme	60	60	1	已取回
+Q65	仓库	"小米" "遥控器" "2 Pro" "跨平台" in:readme	18	17	1	比报告总数少一条，改排序复查仍有差额

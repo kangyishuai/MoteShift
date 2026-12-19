@@ -1,0 +1,37 @@
+name: 问题或回归
+description: 记录文档冲突、工具失败或后续实机回归
+title: "[Bug] "
+body:
+  - type: input
+    id: scope
+    attributes:
+      label: 版本或提交，以及需求或场景编号
+      placeholder: "提交短号，I04 / T28"
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: 环境
+      options:
+        - 文档或工程工具
+        - macOS
+        - Windows
+        - Windows 控制 Mac
+        - Mac 控制 Windows
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 最短复现与差异
+      description: 操作、预期、实际、副作用、复现次数与恢复方法。涉及设备时填写系统与固件版本、音源和 UU 模式。用合成样本。
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 可公开性
+      options:
+        - label: 已移除个人路径、凭据、会话内容、设备地址、录音和私有日志。
+          required: true
