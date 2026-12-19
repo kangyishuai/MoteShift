@@ -6,7 +6,7 @@ use crate::{
     idle::{Step, Trial},
     session::native,
 };
-use moteshift::storage::Result;
+use moteshift::storage::{Exclusive, Result};
 use serde_json::json;
 use std::io::{Read, Write};
 use std::sync::mpsc::{self, Sender};
@@ -26,7 +26,7 @@ const FLAG: &str = "light-menu-v1";
 const NOT_READY: &str = "轻遥 · 工作区未就绪。请先解锁重试，或用 --single 启动。";
 const DEFAULT: &str = "轻遥 · 轻量常驻";
 
-pub fn guard(dir: &Path, name: &str) -> Result<File> {
+pub fn guard(dir: &Path, name: &str) -> Result<Exclusive> {
     if dir.is_symlink() {
         return Err("工作区位置无效");
     }
@@ -48,9 +48,7 @@ pub fn guard(dir: &Path, name: &str) -> Result<File> {
         .truncate(false)
         .open(path)
         .map_err(|_| "不能打开工作区锁")?;
-    file.try_lock()
-        .map_err(|_| "轻遥已经运行，请从菜单栏或托盘打开")?;
-    Ok(file)
+    Exclusive::acquire(file).map_err(|_| "轻遥已经运行，请从菜单栏或托盘打开")
 }
 
 pub fn enabled(dir: &Path) -> Result<bool> {
@@ -294,7 +292,7 @@ impl Policy {
 /// Hidden test paths never create a tray item or register power notifications.
 /// An exited worker must return IDLE to enable another launch. A clean quit
 /// ends both processes. A crash requires a local unlock, never auto-relaunch.
-pub fn run(lock: Option<File>, mode: Option<&str>) -> Result<()> {
+pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
     let mut trial = if mode == Some("--split-cycle-test") {
         Some(Trial::new(std::env::args().nth(2))?)
     } else {
@@ -528,6 +526,7 @@ mod tests {
             b"unrelated"
         );
         drop(f);
+        drop(guard(&dir, "resident.lock")?);
         fs::remove_dir_all(dir).map_err(|_| "fixture")
     }
 }
