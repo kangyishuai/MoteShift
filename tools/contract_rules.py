@@ -18,6 +18,10 @@ NO_REPLAY = dict(retries=0, wake=0, append=0)
 FROZEN = dict(blocked_sessions=1, new_submit=0, **NO_REPLAY)
 RESOLVED = dict(blocked_sessions=0, new_submit=1, **NO_REPLAY)
 REQUIRED = {
+    "one-window-twice": case("panel", "T27", "select_a select_b commit commit",
+        setup="one_window", selected=1, wrong_window=0, requested=1),
+    "one-window-revoke": case("panel", "T27", "select_a revoke commit refocus select_b commit",
+        setup="one_window", selected=1, wrong_window=0, requested=0),
     "wait-one-reply": case("audio", "T37",
         "ready elapsed_day physical_start first_frame sealed_pcm sealed_pcm",
         setup="voice_wait", ready=1, first_audio=1, accepted=1),

@@ -9,6 +9,7 @@ pub use discovery::{Announcement, interfaces, route as validate_route};
 pub use identity::{Card, Identity, Pair};
 pub use route::{
     Acknowledgement, Command, Direction, Grants, Incoming, Receipt, Receiver, Selection, Sender,
+    WindowChoice,
 };
 pub use wire::sound;
 pub use wire::{

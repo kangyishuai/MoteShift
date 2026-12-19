@@ -765,6 +765,44 @@
         "first_audio": 1,
         "accepted": 0
       }
+    },
+    {
+      "id": "one-window-twice",
+      "rule": "panel",
+      "scenario": "T27",
+      "context": "已选定 A 后又收到 B 和重复提交，仅能请求原窗口一次",
+      "setup": "one_window",
+      "events": [
+        "select_a",
+        "select_b",
+        "commit",
+        "commit"
+      ],
+      "expect": {
+        "selected": 1,
+        "wrong_window": 0,
+        "requested": 1
+      }
+    },
+    {
+      "id": "one-window-revoke",
+      "rule": "panel",
+      "scenario": "T27",
+      "context": "失焦后撤销一次切窗，重新聚焦不能复活旧请求",
+      "setup": "one_window",
+      "events": [
+        "select_a",
+        "revoke",
+        "commit",
+        "refocus",
+        "select_b",
+        "commit"
+      ],
+      "expect": {
+        "selected": 1,
+        "wrong_window": 0,
+        "requested": 0
+      }
     }
   ]
 }

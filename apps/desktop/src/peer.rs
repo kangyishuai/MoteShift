@@ -1,5 +1,6 @@
 //! Own the current connection generation on the foreground UI thread.
 //! No network listener, discovery, key generation or vault access at boot.
+mod windows;
 use crate::session::Session;
 use moteshift::{
     config::Boundary,
@@ -12,9 +13,10 @@ use moteshift::{
 use serde_json::{Value, json};
 use std::{
     net::Ipv4Addr,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use windows::{Inventory, WindowSet};
 
 const CHANGED: &str = "目标或许可已变化，请重新核对";
 const DISABLED: &str = "请先允许局域网处理，并保持轻遥在前台";
@@ -27,6 +29,7 @@ pub enum Event {
     Error(&'static str),
     Closed(&'static str),
     Inbound(Incoming),
+    Reserved,
     Outbound(Result<Acknowledgement>),
 }
 
@@ -53,7 +56,49 @@ struct Parcel {
 }
 
 #[derive(Default)]
+struct Live {
+    epoch: u64,
+    route: Option<Switch>,
+}
+/// Allows the platform ingress to invalidate an enrolled route before
+/// slower UI events, discovery, review or transport receipts are dispatched.
+#[derive(Clone, Default)]
+pub struct Interlock(Arc<Mutex<Live>>);
+impl Interlock {
+    pub fn epoch(&self) -> u64 {
+        self.0.lock().map_or(u64::MAX, |s| s.epoch)
+    }
+    pub fn revoke(&self) {
+        let mut s = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        s.epoch = s.epoch.saturating_add(1);
+        if let Some(v) = s.route.take() {
+            v.stop();
+        }
+    }
+    fn bind(&self, epoch: u64, gate: &Switch) {
+        if let Ok(mut s) = self.0.lock()
+            && s.epoch == epoch
+            && epoch != u64::MAX
+        {
+            s.route = Some(gate.clone());
+        } else {
+            gate.stop();
+        }
+    }
+    pub fn incoming(&self, r: &Value) {
+        if matches!(
+            r["type"].as_str(),
+            Some("peer_stop" | "lock" | "private" | "emergency" | "peer_forget")
+        ) {
+            self.revoke();
+        }
+    }
+}
+
+#[derive(Default)]
 pub struct Peer {
+    pub cancel: Interlock,
+    pub entered: u64,
     local: Option<Ipv4Addr>,
     remote: Option<Ipv4Addr>,
     checked: bool,
@@ -64,6 +109,8 @@ pub struct Peer {
     candidate: Option<Candidate>,
     nearby: Vec<Ipv4Addr>,
     receiver: Option<Grants>,
+    listing: Option<Inventory>,
+    shared: Option<WindowSet>,
     channel: Option<Channel>,
     selected: Option<Selection>,
     control: String,
@@ -173,6 +220,20 @@ fn receive(
                 let outcome = link::receive(raw, &pair, &gate, &mut target, |request| {
                     transmit(Event::Inbound(request), &gate, &post)
                 });
+                if outcome == Ok(Receipt::Reserved) {
+                    // The reply was handed to the transport. Only now may the
+                    // foreground controller consume the short reservation.
+                    transmit(Event::Reserved, &gate, &post);
+                    break;
+                }
+                if target.spent() {
+                    transmit(
+                        Event::Closed("本次切窗已结束，未确认执行。请重新选择。"),
+                        &gate,
+                        &post,
+                    );
+                    break;
+                }
                 if outcome.is_err() {
                     transmit(
                         Event::Error("未完成双向核验或没有收到完整回执"),
@@ -206,6 +267,8 @@ impl Peer {
         self.selected = None;
         self.sending = false;
         self.receiver = None;
+        self.listing = None;
+        self.shared = None;
         self.invitation = None;
         self.candidate = None;
         self.nearby.clear();
@@ -224,6 +287,8 @@ impl Peer {
     pub fn deadline(&self) -> Option<Instant> {
         [
             self.gate.as_ref().map(Switch::expires),
+            self.listing.as_ref().map(|v| v.until),
+            self.shared.as_ref().and_then(WindowSet::deadline),
             self.selected.as_ref().map(Selection::expires),
             self.pending.as_ref().map(|p| p.expires),
             self.review.as_ref().map(|v| v.deadline),
@@ -233,6 +298,20 @@ impl Peer {
         .min()
     }
     pub fn expire(&mut self) -> bool {
+        if self
+            .listing
+            .as_ref()
+            .is_some_and(|v| v.until <= Instant::now())
+            || self
+                .shared
+                .as_ref()
+                .and_then(WindowSet::deadline)
+                .is_some_and(|t| t <= Instant::now())
+        {
+            self.stop(false);
+            self.status = "一次切窗已过期，请重新选择";
+            return true;
+        }
         if self
             .review
             .as_ref()
@@ -277,6 +356,7 @@ impl Peer {
             "local":self.local,"remote":self.remote,"offering":self.invitation.is_some(),
             "mine":this.map(describe),"other":other.map(describe),"nearby":self.nearby,
             "candidate":offer.is_some(),"incoming":self.received.as_ref().map(|p|json!({"token":p.token,"text":p.text})),
+            "listing":self.listing.is_some(),"choices":self.selected.as_ref().map(Selection::choices),"sharing":self.shared.as_ref().map(|v|&v.public),
             "previewing":self.pending.is_some(),"reviewing":self.review.is_some(),"receiving":self.receiver,"selected":self.selected.as_ref().map(Selection::grants),
             "control":self.control,"sending":self.sending,"status":self.status,
             "remaining":self.selected.as_ref().map(|s|seconds(s.expires())).or_else(||self.gate.as_ref().map(|g|seconds(g.expires())))})
@@ -324,6 +404,7 @@ impl Peer {
         self.local = Some(ip);
         self.remote = remote;
         let gate = Switch::window(span);
+        self.cancel.bind(self.entered, &gate);
         self.gate = Some(gate.clone());
         gate
     }
@@ -373,7 +454,12 @@ impl Peer {
                     self.page = Some((id.clone(), request));
                     return Some(json!({"type":"peerStep","token":id}));
                 }
+                let until = Instant::now() + request.remaining();
                 request.apply(&gate, |c| match c {
+                    Command::Focus { ticket } => self
+                        .shared
+                        .as_mut()
+                        .is_some_and(|list| list.reserve(ticket, until)),
                     Command::Select {} => {
                         self.status = "对方已连接，可在允许范围内操作";
                         true
@@ -390,6 +476,16 @@ impl Peer {
                     }
                     _ => false,
                 });
+            }
+            Event::Reserved => {
+                let set = self.shared.take()?;
+                let ok = set.activate(s, &gate);
+                self.stop(false);
+                self.status = if ok {
+                    "已向系统请求切换指定窗口。一次授权已结束。"
+                } else {
+                    "窗口或授权已改变，未确认切换。请回到本机核对。"
+                };
             }
             Event::Outbound(result) => {
                 if !self.sending {
@@ -408,6 +504,10 @@ impl Peer {
                             Receipt::Ready => "已确认这台电脑，可以开始操作",
                             Receipt::Stored => "文字已放进对方的轻遥收件区",
                             Receipt::Moved => "对方已接收翻页请求",
+                            Receipt::Reserved => {
+                                self.stop(false);
+                                "对方已受理一次切窗请求。请在对方屏幕核对，控制已回本机。"
+                            }
                             Receipt::Refused => "对方拒绝了请求",
                         };
                     }
@@ -418,6 +518,9 @@ impl Peer {
                 }
             }
             Event::Error(e) => {
+                if self.shared.is_some() {
+                    self.stop(false);
+                }
                 self.status = e;
             }
             Event::Closed(e) => {
@@ -517,6 +620,26 @@ impl Peer {
         recording: bool,
     ) -> Result<Option<Value>> {
         let kind = r["type"].as_str().unwrap_or("");
+        if (self.shared.is_some() || self.listing.is_some())
+            && !matches!(
+                kind,
+                "peer_state"
+                    | "peer_stop"
+                    | "peer_review"
+                    | "peer_receive"
+                    | "peer_cancel_review"
+                    | "peer_windows"
+                    | "peer_release_windows"
+                    | "snapshot"
+                    | "device"
+                    | "key_profile"
+                    | "shortcut_state"
+                    | "voice_state"
+            )
+        {
+            self.stop(false);
+            self.status = "本机操作已变化，已取消切窗许可";
+        }
         if self.received.is_some()
             && matches!(
                 kind,
@@ -561,6 +684,17 @@ impl Peer {
             return Ok(None);
         }
         self.expire();
+        if !matches!(
+            kind,
+            "peer_state"
+                | "peer_stop"
+                | "peer_release_windows"
+                | "peer_cancel_review"
+                | "peer_decline"
+        ) && self.entered != self.cancel.epoch()
+        {
+            return Err(CHANGED);
+        }
         if kind == "peer_stop" {
             self.stop(false);
             return Ok(Some(self.state()));
@@ -583,6 +717,7 @@ impl Peer {
                 "peer_invite"
                     | "peer_exchange"
                     | "peer_receive"
+                    | "peer_focus"
                     | "peer_select"
                     | "peer_forget"
                     | "peer_trust"
@@ -607,8 +742,25 @@ impl Peer {
             });
             return Ok(Some(json!({"grant":grant})));
         }
+        if kind == "peer_release_windows" {
+            if !self.listing.as_ref().is_some_and(|v| v.matches(&r["list"])) {
+                return Ok(Some(self.state()));
+            }
+            self.listing = None;
+            if self
+                .review
+                .as_ref()
+                .is_some_and(|r| r.action == "peer_receive")
+            {
+                self.review = None;
+            }
+            return Ok(Some(self.state()));
+        }
         if kind == "peer_cancel_review" {
-            self.review = None;
+            if self.review.as_ref().is_some_and(|v| r["grant"] == v.token) {
+                self.review = None;
+                self.listing = None;
+            }
             return Ok(Some(self.state()));
         }
         let verified;
@@ -617,6 +769,7 @@ impl Peer {
             "peer_invite"
                 | "peer_exchange"
                 | "peer_receive"
+                | "peer_focus"
                 | "peer_select"
                 | "peer_forget"
                 | "peer_trust"
@@ -649,6 +802,40 @@ impl Peer {
             return Err(BUSY);
         }
         match kind {
+            "peer_windows" => {
+                confirm(r)?;
+                if self.gate.is_some()
+                    || self.pair.is_none()
+                    || !self.checked
+                    || self.review.is_some()
+                {
+                    return Err(CHANGED);
+                }
+                self.listing = None;
+                let list = Inventory::query(s)?;
+                let result = list.view();
+                self.listing = Some(list);
+                return Ok(Some(result));
+            }
+            "peer_focus" => {
+                confirm(r)?;
+                let selected = self.selected.as_ref().ok_or(CHANGED)?;
+                let ticket = r["ticket"].as_str().ok_or(CHANGED)?;
+                if r["control"] != self.control
+                    || !selected
+                        .choices()
+                        .iter()
+                        .any(|w| w.ticket == ticket && w.label == r["label"])
+                {
+                    return Err(CHANGED);
+                }
+                self.send(
+                    Command::Focus {
+                        ticket: ticket.into(),
+                    },
+                    post,
+                )?;
+            }
             "peer_prepare" => {
                 self.load(s)?;
                 let mut state = self.state();
@@ -710,14 +897,26 @@ impl Peer {
                         text: r["text"] == true,
                         pages: r["pages"] == true,
                     };
-                    let rx = Receiver::new(grants)?;
-                    let gate = self.begin(s, ip, Some(remote), WINDOW);
+                    let offer = if r.get("windows").is_some() {
+                        let list = self.listing.take().ok_or(CHANGED)?;
+                        Some(list.pin(s, r)?)
+                    } else {
+                        None
+                    };
+                    let (rx, span) = if let Some(set) = &offer {
+                        (Receiver::windows(set.public.clone())?, windows::WINDOW_TTL)
+                    } else {
+                        (Receiver::new(grants)?, WINDOW)
+                    };
+                    self.refresh_allowed(s, r)?;
+                    let gate = self.begin(s, ip, Some(remote), span);
                     let listener = Listener::secured(ip, &gate)?;
                     std::thread::Builder::new()
                         .name("mote-receive".into())
                         .spawn(move || receive(listener, remote, pair, rx, gate, post))
                         .map_err(|_| "无法开启接收")?;
                     self.receiver = Some(grants);
+                    self.shared = offer;
                     self.status = "等待这台电脑。失焦、锁定或手动停止都会关闭接收。";
                 } else {
                     let channel = Channel::new(pair, ip, remote)?;
@@ -826,6 +1025,24 @@ mod tests {
         }
     }
     #[test]
+    fn an_ingress_stop_retires_the_route_even_before_the_ui_sees_the_click() {
+        let gate = Interlock::default();
+        let old = gate.epoch();
+        let live = Switch::window(Duration::from_secs(3));
+        gate.bind(old, &live);
+        gate.incoming(&json!({"type":"peer_stop"}));
+        assert!(live.check().is_err());
+        let from_queue = Switch::window(Duration::from_secs(3));
+        gate.bind(old, &from_queue);
+        assert!(from_queue.check().is_err());
+        let next = Switch::window(Duration::from_secs(3));
+        gate.bind(gate.epoch(), &next);
+        assert!(next.check().is_ok());
+        gate.incoming(&json!({"type":"lock"}));
+        assert!(next.check().is_err());
+    }
+
+    #[test]
     fn required_grant_can_only_redeem_the_reviewed_operation() -> Result<()> {
         let mut p = Peer::default();
         p.review = Some(proof());
@@ -857,6 +1074,8 @@ mod tests {
         let mut p = Peer::default();
         for command in [
             "peer_prepare",
+            "peer_windows",
+            "peer_focus",
             "peer_review",
             "peer_forget",
             "peer_receive",

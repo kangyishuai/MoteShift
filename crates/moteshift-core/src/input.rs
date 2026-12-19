@@ -204,3 +204,45 @@ impl Lease {
         id == self.active && self.until.take().is_some()
     }
 }
+
+/// One receiver-issued, session-local window choice. Never copied or reused.
+/// Native handles and user-readable names are held by the calling adapter.
+pub struct WindowPermit<T> {
+    choices: Vec<T>,
+    chosen: Option<T>,
+    spent: bool,
+}
+impl<T: Eq> WindowPermit<T> {
+    /// The caller has reviewed one to three different aliases as a group.
+    pub fn offer(choices: Vec<T>) -> Option<Self> {
+        if !(1..=3).contains(&choices.len())
+            || choices
+                .iter()
+                .enumerate()
+                .any(|(i, t)| choices[..i].contains(t))
+        {
+            return None;
+        }
+        Some(Self {
+            choices,
+            chosen: None,
+            spent: false,
+        })
+    }
+    /// Reserve an offered identifier exactly once, without acting on the OS.
+    pub fn reserve(&mut self, target: T) -> bool {
+        if self.spent || self.chosen.is_some() || !self.choices.contains(&target) {
+            return false;
+        }
+        self.chosen = Some(target);
+        true
+    }
+    /// Consumes even on a failed recheck. The caller must still verify the
+    /// native instance and application focus immediately before the request.
+    pub fn take(&mut self, authorized: bool) -> Option<T> {
+        self.spent = true;
+        self.choices.clear();
+        let choice = self.chosen.take();
+        choice.filter(|_| authorized)
+    }
+}

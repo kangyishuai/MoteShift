@@ -102,7 +102,8 @@ dom.dialog.addEventListener('close',()=>{
     routineEdit=null;
     if(routinePreview){routinePreview=null;api('routine_stop').catch(()=>{});}
     if(taskPreview)abortTask();
-    if(peerReview){peerReview='';peerApi('cancel_review').catch(()=>{});}
+    releaseWindowList();
+    if(peerReview){const grant=peerReview;peerReview='';peerApi('cancel_review',{grant}).catch(()=>{});}
     if(peerConfirm){peerConfirm='';peerApi('decline').catch(()=>{});}
     closePractice();dom.dialog.replaceChildren();dialogCommit=null;
     delete actions.restoreText;
@@ -147,7 +148,9 @@ function go(key){
     if(page==='voice'&&key!=='voice'&&voiceStatus.phase!=='idle'){api('voice_cancel',{job:voiceStatus.job}).then(voiceEvent).catch(report);}
     if(page==='windows'&&key!=='windows'){api('leave_windows').catch(()=>{});}
     peerPress=null;
-    if(page==='peer'&&key!=='peer'&&peers.offering)peerDo('stop').catch(report);
+    if(page==='peer'&&key!=='peer'&&(windowGrantPending||peers.offering||peers.sharing?.length||peers.choices?.length)){
+        windowGrantPending=null;peerDo('stop').catch(report);
+    }
     if(page==='agents'){if(key!==page)abortTask();clearTasks();}
     cancelGestures();
     dismiss();page=key;activeView++;
