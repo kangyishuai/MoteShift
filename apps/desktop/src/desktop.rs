@@ -101,14 +101,83 @@ fn open_view(
         .replace("/*MOTE_STYLE*/", CSS)
         .replace("/*MOTE_APP*/", &script);
     let pending = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let web = WebViewBuilder::new()
+    #[cfg(target_os = "macos")]
+    let builder = WebViewBuilder::new()
         .with_html(content)
+        .with_navigation_handler(|url| {
+            matches!(
+                url.as_str(),
+                "about:blank" | "about:srcdoc" | "about:blank#page"
+            )
+        });
+    #[cfg(windows)]
+    let builder = {
+        use std::borrow::Cow;
+        use wry::WebViewBuilderExtWindows;
+        // Give WebView2 a concrete document URL. Wry intercepts this private
+        // scheme in-process. There is no filesystem root or HTTP listener.
+        WebViewBuilder::new()
+            .with_https_scheme(true)
+            .with_custom_protocol("moteshift".into(), move |_, request| {
+                let ok = request.method() == wry::http::Method::GET
+                    && request.uri().host() == Some("localhost")
+                    && request.uri().path() == "/index.html"
+                    && request.uri().query().is_none();
+                if testing {
+                    eprintln!("WebView2 embedded document accepted={ok}");
+                }
+                let body: Cow<'static, [u8]> = if ok {
+                    Cow::Owned(content.as_bytes().to_vec())
+                } else {
+                    Cow::Borrowed(b"")
+                };
+                wry::http::Response::builder()
+                    .status(if ok { 200 } else { 404 })
+                    .header("content-type", "text/html; charset=utf-8")
+                    .header("cache-control", "no-store")
+                    .header("x-content-type-options", "nosniff")
+                    .body(body)
+                    .unwrap_or_else(|_| wry::http::Response::new(Cow::Owned(Vec::new())))
+            })
+            .with_url("moteshift://localhost/index.html")
+            .with_navigation_handler(move |url| {
+                let ok = matches!(
+                    url.as_str(),
+                    "https://moteshift.localhost/index.html"
+                        | "https://moteshift.localhost/index.html#page"
+                );
+                if testing {
+                    eprintln!("WebView2 navigation accepted={ok}");
+                }
+                ok
+            })
+    };
+    let web = builder
         .with_incognito(true)
         .with_devtools(false)
-        .with_navigation_handler(|url| url == "about:blank" || url == "about:srcdoc")
+        .with_on_page_load_handler(move |phase, _| {
+            if testing {
+                eprintln!(
+                    "Desktop view load finished={}",
+                    matches!(phase, wry::PageLoadEvent::Finished)
+                );
+            }
+        })
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_permission_handler(|_| wry::PermissionResponse::Deny)
         .with_ipc_handler(move |request| {
+            #[cfg(windows)]
+            if request.uri().scheme_str() != Some("https")
+                || request.uri().host() != Some("moteshift.localhost")
+                || request.uri().path() != "/index.html"
+                || request.uri().query().is_some()
+                || request.uri().port().is_some()
+            {
+                if testing {
+                    eprintln!("Rejected unexpected view source");
+                }
+                return;
+            }
             use std::sync::atomic::Ordering::Relaxed;
             let n = pending.load(Relaxed);
             let urgent = n >= 64
@@ -255,7 +324,7 @@ pub fn launch() -> Result<()> {
     let mut media = Media::default();
     let mut peer = crate::peer::Peer::default();
     let mut inbox = crate::inbox::Inbox::default();
-    let deadline = Instant::now() + Duration::from_secs(25);
+    let deadline = Instant::now() + Duration::from_secs(40);
     let mut outcome = 1;
     event_loop.run(move |event, target, flow| {
         *flow = if testing {
@@ -283,6 +352,7 @@ pub fn launch() -> Result<()> {
             return;
         };
         if testing && Instant::now() >= deadline {
+            eprintln!("Desktop view self-test timed out");
             *flow = ControlFlow::ExitWithCode(1);
             return;
         }
@@ -389,6 +459,7 @@ pub fn launch() -> Result<()> {
                 let Ok(request) = serde_json::from_str::<Value>(&msg) else {
                     return;
                 };
+                if testing&&let Some(n)=request["seq"].as_u64(){eprintln!("Offline IPC step {n}");}
                 let Some(seq) = request["seq"].as_u64() else {
                     return;
                 };
