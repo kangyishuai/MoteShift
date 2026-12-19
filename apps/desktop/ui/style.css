@@ -307,3 +307,10 @@ dialog:has(#svcFields) .dialog-body>.actions{margin:0;padding:1rem 1.45rem;borde
 .window-slot label,.window-slot input,.window-slot select{min-width:0}
 dialog:has(.window-slot){max-width:min(96vw,42rem)}
 @media (max-width:36rem){.window-slot{grid-template-columns:minmax(0,1fr)}}
+.destination-row{border-top:1px solid var(--line);padding-top:.9rem;min-width:0}
+.destination-row .line{min-width:0;overflow-wrap:anywhere}
+.destination-row .line>svg,.destination-row button{flex-shrink:0}
+.destination-row .line small{display:block;margin-top:.2rem}
+.destination-row .actions,.destination-row p{margin-top:.65rem}
+.destination-row.spread{flex-wrap:wrap}
+#returnTarget:empty{display:none}

@@ -1,7 +1,7 @@
 //! Own the current connection generation on the foreground UI thread.
 //! No network listener, discovery, key generation or vault access at boot.
-mod windows;
 use crate::session::Session;
+use crate::targets as windows;
 use moteshift::{
     config::Boundary,
     link::{

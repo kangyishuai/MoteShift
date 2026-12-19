@@ -11,14 +11,15 @@ impl Media {
         self.book.finish();
     }
 
-    pub(super) fn identify(session: &Session) -> Target {
+    pub(super) fn identify(session: &Session, destination: u64) -> Target {
         // The only writable field is the in-process scratch editor. A view
         // change retires the old context independently of text equality.
         Target {
             machine: 1,
             app: 1,
             window: session.view,
-            field: 1,
+            // A new logical scratch field for each return destination.
+            field: destination,
             edit: session.edit,
             selection: session.edit,
             assistant: None,
@@ -216,10 +217,11 @@ impl Media {
         if r["words"] != json!(expected) {
             return Err(STALE);
         }
+        let current = Self::identify(session, self.destination_number());
         let result = self
             .book
             .write(batch, Writer::Conditional, |target, words| {
-                if target != Self::identify(session) {
+                if target != current {
                     return WriteResult::Refused;
                 }
                 let mut text = session.scratch.clone();

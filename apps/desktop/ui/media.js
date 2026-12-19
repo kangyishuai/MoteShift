@@ -9,7 +9,7 @@ function audioRoute(){
 function mediaButtons(){
     const live=voiceStatus.phase!=='idle',mic=state.preferences.microphone;
     const stop=live&&mic==='computer'&&voiceStatus.phase==='listening'?btn('finishAudio','完成','check','primary'):'';
-    const wait=!live&&mic==='remote'&&state.capture?btn('standby','等下一句','','quiet',state.private?'disabled':''):'';
+    const wait=!live&&mic==='remote'&&state.capture&&!voiceStatus.destination?.bound?btn('standby','等下一句','','quiet',state.private?'disabled':''):'';
     return stop+wait+btn(live?'cancelAudio':'record',live?'取消':state.capture?'准备听写':'音源未就绪',live?'stop':'voice',live?'danger':'primary',state.private||!state.capture?'disabled':'');
 }
 function mediaRows(){
@@ -19,22 +19,23 @@ function mediaRows(){
             const data='data-key="'+h(s.job)+'"';
             const body=s.deferred?'<p class="tip">'+h(s.error)+'</p>':s.error?'<p class="badtext">'+h(s.error)+'</p>':s.text?'<p class="limit">'+h(s.text)+'</p>':'<p class="small">'+(s.capturing?'收音中':'处理中…')+'</p>';
             const before=s.original?'<details><summary>处理前</summary><p class="limit">'+h(s.original)+'</p></details>':'';
-            const risk=s.risk?.length?'<div class="alert">'+h(s.risk.join('、'))+'</div>':'';
-            const adopt=s.text&&!s.adopted&&!s.group?btn('adopt',s.original?'核对改写':'添加到草稿','plus','chip',data):s.adopted?badge('已采用','good'):'';
+            const risk=s.risk?.length?'<div class="alert">'+h((s.risk||[]).join('、'))+'</div>':'';
+            const adopt=s.text&&!s.adopted&&!s.group?btn('adopt',s.moved?'核对去向':s.original?'核对改写':'添加到草稿','plus','chip',data):s.adopted?badge('已采用','good'):'';
             return (s.group?groupActions(s):'')+'<article class="panel inset stack"><div class="spread"><strong>第 '+h(s.order)+' 段</strong><small>'+h(s.service)+'</small></div>'+
-                before+body+risk+timeInfo(s.time)+'<div class="actions">'+adopt+takeControls(s,data)+(s.retry?btn('retryAudio',s.deferred?'确认识别':'重新识别','refresh','chip',data):'')+
+                (s.moved&&!s.adopted?'<p class="alert">原去向 · '+h(s.intended)+'，当前去向已变。</p>':'')+before+body+risk+timeInfo(s.time)+'<div class="actions">'+adopt+takeControls(s,data)+(s.retry?btn('retryAudio',s.deferred?'确认识别':'重新识别','refresh','chip',data):'')+
                 btn(s.retaking?'cancelRetake':'discardAudio',s.retaking?'取消重说':s.text||s.error?'移除':'取消此段','close','quiet chip',data)+'</div></article>';
         }).join('')+'</section>';
 }
 function voiceEvent(event){
     if(!state||state.private||state.locked)return;
     const previous=voiceStatus;voiceStatus=event;
+    checkDestination(previous.destination,event.destination,previous.phase!==event.phase);
     if($('#probeStatus'))$('#probeStatus').innerHTML=probeResult();
     if(page==='voice'&&$('#captureState')){
         $('#captureRoute').textContent=audioRoute();
         $('#captureState').textContent=event.label||'等待开始';
         $('#level').style.width=Math.min(100,Math.max(0,event.level||0))+'%';
-        if(previous.phase!==event.phase)$('#captureButtons').innerHTML=mediaButtons();
+        if(previous.phase!==event.phase||previous.destination?.tag!==event.destination?.tag)$('#captureButtons').innerHTML=mediaButtons();
         if($('#grouping')&&(previous.group!==event.group||previous.phase!==event.phase||previous.rows?.length!==event.rows?.length))$('#grouping').innerHTML=grouping();
         if(previous.group!==event.group||previous.phase!==event.phase||JSON.stringify(previous.rows)!==JSON.stringify(event.rows))$('#segments').innerHTML=mediaRows();
         $('#segments').hidden=!event.rows?.length;
@@ -50,6 +51,8 @@ function sourceSummary(kind){
 async function transferPrompt(kind,job){
     const rev=state.revision,context=contextVersion,view=activeView;
     const retry=kind==='voice_retry',retake=kind==='voice_retake';
+    const assigned=voiceStatus.destination;
+    if(!assigned)throw Error('请等待去向核对完成');
     const p=state.preferences,slot=job&&voiceStatus.rows?.find(s=>s.job===job);
     if(job&&(!slot||!slot.serviceId||slot.adopted))throw Error('片段已变化，请重新选择');
     const current=p.services.find(s=>s.kind==='asr'&&s.id===(slot?slot.serviceId:p.selected.asr));
@@ -69,7 +72,7 @@ async function transferPrompt(kind,job){
         if(!items.length)throw Error('没有可核对的电脑麦克风');
         sources=field('输入设备',select('inputDevice',Object.fromEntries(items.map(x=>[x.id,x.name])),items[0].id));
     }
-    const stale=()=>state.revision!==rev||contextVersion!==context||activeView!==view||state.private||state.locked||page!=='voice';
+    const stale=()=>voiceStatus.destination?.tag!==assigned.tag||state.revision!==rev||contextVersion!==context||activeView!==view||state.private||state.locked||page!=='voice';
     if(stale())return;
     const words=(p.dictionaries[p.dictionary]||[]).slice(0,100).map(t=>t.source);
     const destination=s=>{
@@ -80,11 +83,12 @@ async function transferPrompt(kind,job){
     };
     const picker=available.length>1?field('本次识别服务',select('retryService',Object.fromEntries(available.map(s=>[s.id,s.name+' · '+modeNames[s.boundary]])),current.id)):'';
     let chosenService=current;
-    confirmDialog(action,(retake?'<p class="alert">这段新录音将替换选中片段，原有文字可以恢复。</p>':'')+'<p>'+hint+'</p>'+picker+
+    const target=slot?.moved?'原去向 · '+slot.intended:assigned.bound?assigned.bound.app+' · '+assigned.bound.title:'仅留在轻遥';
+    confirmDialog(action,'<p class="small">最终去向 · '+h(target)+'。识别后仍留在本机草稿。</p>'+(retake?'<p class="alert">这段新录音将替换选中片段，原有文字可以恢复。</p>':'')+'<p>'+hint+'</p>'+picker+
         '<div id="destination" class="stack">'+destination(current)+'</div>'+sources+
         '<p class="small">本次仅授权所选服务。收费由服务方决定。已交付的内容无法承诺召回。</p>',action,async()=>{
             if(stale()||($('#retryService')&&$('#retryService').value!==chosenService.id))throw Error('设置已变化，请重新确认');
-            const event=await api(kind,{revision:rev,confirmed:true,job,attempt:slot?.attempt,service:chosenService.id,input:$('#inputDevice')?.value,terms:!!$('#sendTerms')?.checked}).catch(async error=>{if(!state.private&&!state.locked)voiceEvent(await api('voice_state'));throw error;});
+            const event=await api(kind,{revision:rev,confirmed:true,job,destination:assigned.tag,attempt:slot?.attempt,service:chosenService.id,input:$('#inputDevice')?.value,terms:!!$('#sendTerms')?.checked}).catch(async error=>{if(!state.private&&!state.locked)voiceEvent(await api('voice_state'));throw error;});
             if(!stale())voiceEvent(event);
         });
     $('#retryService')?.addEventListener('change',e=>{
@@ -145,21 +149,24 @@ function mediaActions(){return {
     adopt:async b=>{
         const s=voiceStatus.rows.find(v=>v.job===b.dataset.key);
         if(!s||s.adopted)return;
-        const revision=userEdit,scope=contextVersion;
+        const revision=userEdit,scope=contextVersion,route=voiceStatus.destination?.tag;
+        const anchor=voiceStatus.destination?.bound;
+        const to=anchor?anchor.app+' · '+anchor.title:'轻遥草稿';
         const take=async()=>{
-            if(scope!==contextVersion||revision!==userEdit||state.locked||state.private)throw Error('草稿已变化，请重新核对');
+            if(scope!==contextVersion||revision!==userEdit||state.locked||state.private||voiceStatus.destination?.tag!==route)throw Error('草稿已变化，请重新核对');
             const replace=!!s.original;
             const text=(replace||!state.draft?'':state.draft+'\n')+s.text;
             if(new TextEncoder().encode(text).length>65536)throw Error('草稿过长，请先另存内容');
-            const result=await api('voice_adopt',{job:s.job,before:state.draft,expected:s.text,confirmed:true});
+            const result=await api('voice_adopt',{job:s.job,before:state.draft,expected:s.text,confirmed:true,move:!!s.moved,move_edit:state.edit,from:s.from,to:route});
             if(scope!==contextVersion||revision!==userEdit||state.locked||state.private)return;
             adoptResult(result);restoreSpan(s.span,s.text);
         };
-        if(s.original||s.risk?.length){
+        if(s.original||s.risk?.length||s.moved){
             const label=s.span?.selected?'替换原选区':'替换草稿';
             const body=s.original?comparison(s.original,s.text,s.risk):
-                '<b>待采用文字</b><p class="limit">'+h(s.text)+'</p><p class="alert">'+h(s.risk.join('、'))+'</p>';
-            confirmDialog(s.span?.selected?'核对选区修改':'核对后采用',body,s.original?label:'添加到草稿',take);
+                '<b>待采用文字</b><p class="limit">'+h(s.text)+'</p><p class="alert">'+h((s.risk||[]).join('、'))+'</p>';
+            const change=s.moved?'<p class="alert">原去向「'+h(s.intended)+' · '+h(s.from)+'」已解除。确认把这一段改到「'+h(to)+' · '+h(route)+'」的本机草稿吗？不会切窗或写入外部应用。</p>':'';
+            confirmDialog(s.moved?'核对改投':s.span?.selected?'核对选区修改':'核对后采用',change+body,s.original?label:'添加到草稿',take);
 
         }else await take();
     }

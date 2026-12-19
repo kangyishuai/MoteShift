@@ -19,19 +19,19 @@ function groupActions(s){
     const rows=groupRows(s.group);
     if(rows[0]?.job!==s.job||s.adopted)return '';
     const gathering=s.group===voiceStatus.group;
-    const ready=rows.every(t=>t.text&&!t.error&&!t.adopted);
+    const ready=rows.every(t=>t.text&&!t.error&&!t.adopted&&!t.moved);
     const attrs='data-group="'+h(s.group)+'"';
     const buttons=gathering?btn('groupToggle','结束本批','check','chip',voiceStatus.phase==='idle'?'':'disabled'):
         btn('mergeGroup','核对合并','plus','primary chip',attrs+(ready&&!voiceStatus.group?'':' disabled'))+btn('splitGroup','拆为单段','','quiet chip',attrs);
     return '<div class="batch-head spread"><div><b>连续口述 · '+rows.length+' 段</b><p class="small">'+
-        (gathering?'本批仍在接收新段':ready?'请核对后一次采用':'请先补齐缺口或明确移除该段')+'</p></div><div class="actions">'+buttons+'</div></div>';
+        (gathering?'本批仍在接收新段':rows.some(t=>t.moved)?'原去向已变。请拆分后逐段核对。':ready?'请核对后一次采用':'请先补齐缺口或明确移除该段')+'</p></div><div class="actions">'+buttons+'</div></div>';
 }
 function takeControls(s,data){
     if(s.retaking&&s.undo)return btn('undoTake','撤销重说','back','chip',data);
     if(s.adopted||s.capturing||(!s.text&&!s.error))return '';
     return btn('editTake',s.text?'修订':'手动补齐','edit','chip',data)+
         (s.undo?btn('undoTake','恢复上一版','back','quiet chip',data):'')+
-        (s.kind==='asr'?btn('retake','重说','voice','quiet chip',data+(voiceStatus.phase==='idle'?'':' disabled')):'');
+        (s.kind==='asr'&&!s.moved?btn('retake','重说','voice','quiet chip',data+(voiceStatus.phase==='idle'?'':' disabled')):'');
 }
 function adoptResult(result){
     voiceEvent(result.state);

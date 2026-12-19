@@ -47,6 +47,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/services.js"),
     "\n",
+    include_str!("../ui/destination.js"),
+    "\n",
     include_str!("../ui/media.js"),
     "\n",
     include_str!("../ui/peer.js"),
@@ -275,6 +277,7 @@ fn open_view(
                                 | "private"
                                 | "emergency"
                                 | "voice_cancel"
+                                | "destination_cancel"
                                 | "voice_discard"
                                 | "speech_stop"
                                 | "service_stop"
@@ -707,7 +710,7 @@ pub fn launch() -> Result<()> {
         };
         // Decide before any close handler clears volatile state. A stopped
         // transfer, retained result or active shortcut may still need this host.
-        let releasable=managed&&session.clean_workspace()&&!media.has_local_work()&&!inbox.busy()&&
+        let releasable=managed&&!media.destination_active()&&session.clean_workspace()&&!media.has_local_work()&&!inbox.busy()&&
             !keys.in_use()&&peer.deadline().is_none()&&pointer.deadline().is_none()&&
             players.deadline().is_none()&&actions.deadline().is_none()&&cable.deadline().is_none();
         let wait_offer=match &event{
@@ -809,6 +812,10 @@ pub fn launch() -> Result<()> {
                     tell(&view, peer.state());
                 }
                 media.close_group();
+                if media.destination_active(){
+                    media.leave_destination(session);
+                    if !session.private_context(){tell(&view,media.state());}
+                }
                 if media.needs_foreground() {
                     media.stop(session, session.no_retention());
                     if !session.private_context(){tell(&view, media.state());}
@@ -902,7 +909,7 @@ pub fn launch() -> Result<()> {
                                 return;
                             }
                             keys.forget_context();
-                            inbox.invalidate();media.close_group();session.end_view();
+                            inbox.invalidate();media.leave_destination(session);media.close_group();session.end_view();
                             actions.stop(true);peer.stop(true);
                             let _=session.call(json!({"type":"speech_stop"}));
                             panel=Some(p);
@@ -1040,6 +1047,13 @@ pub fn launch() -> Result<()> {
                         proxy.send_event(Message::Menu("quit".into())).map_err(|_|"无法退出")?;
                         return Ok(Value::Null);
                     }
+                    if cmd.starts_with("destination_") && cmd!="destination_cancel"&&
+                        (before||inbox.busy()||keys.deadline().is_some()){
+                        return Err("请先关闭互联，结束当前任务或按键观察");
+                    }
+                    if media.destination_active()&&matches!(cmd,"peer_windows"|"peer_receive"|"peer_select"|"pointer_list"|"windows"|"compact_open"|"standby_open"){
+                        return Err("请先在语音草稿里解除窗口去向");
+                    }
                     if cmd=="resident_save"{
                         if session.private_context()||request["confirmed"]!=true||request["revision"]!=session.revision||
                             (!testing&&session.call(json!({"type":"foreground"}))?["active"]!=true){
@@ -1110,6 +1124,10 @@ pub fn launch() -> Result<()> {
                     closing=None;view.take();
                     if menu.is_none(){display(&mut view,&mut generation);}
                     return;
+                }
+                if result.is_err()&&!session.private_context()&&
+                    (cmd.starts_with("destination_")||matches!(cmd,"voice_start"|"voice_retake"|"voice_retry"|"rewrite"|"rewrite_preview")){
+                    tell(&view,media.state());
                 }
                 if result.is_err()&&cmd=="draft"&&closing==Some(epoch){
                     closing=None;

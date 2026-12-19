@@ -119,7 +119,7 @@ JsonObject focus(std::wstring const& key) {
     return out;
 }
 
-JsonObject copyText(std::wstring text) {
+JsonObject copyText(std::wstring text,PermitCheck check=nullptr) {
     if (text.empty() || text.size()>65536 || text.find(L'\0')!=std::wstring::npos)
         return error(L"文字内容为空或超长");
     size_t bytes=(text.size()+1)*sizeof(wchar_t);
@@ -131,6 +131,7 @@ JsonObject copyText(std::wstring text) {
     GlobalUnlock(h);
     HWND active=GetActiveWindow();
     if(!active || active!=GetForegroundWindow() || !OpenClipboard(active)) {GlobalFree(h);return error(L"剪贴板被占用");}
+    if(check&&(GetForegroundWindow()!=active||!check())){CloseClipboard();GlobalFree(h);return error(L"复制已取消");}
     bool copied=EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,h)!=nullptr;
     CloseClipboard();
     if(!copied){GlobalFree(h);return error(L"复制失败");}
@@ -298,6 +299,7 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
         JsonObject out;out.SetNamedValue(L"items",items);return out;
     }
     if(kind==L"focus")return focus(std::wstring(request.GetNamedString(L"id")));
+    if(kind==L"targetCopy"&&check)return copyText(std::wstring(request.GetNamedString(L"text")),check);
     if(kind==L"copy")return copyText(std::wstring(request.GetNamedString(L"text")));
     if(kind==L"export" || kind==L"import")return fileDialog(request,kind==L"export");
     if(kind==L"apps"){

@@ -71,6 +71,12 @@ impl Gate {
             Some("lock" | "private" | "emergency" | "rollback" | "import_apply" | "save") => {
                 self.revoke()
             }
+            Some("destination_cancel") => self.invalidate(false, |p| {
+                p.service == "@return-window" && r["token"] == p.job
+            }),
+            Some("voice_leave" | "destination_clear") => {
+                self.invalidate(false, |p| p.service == "@return-window")
+            }
             Some("voice_cancel" | "voice_discard" | "service_stop") => {
                 self.invalidate(false, |p| r["job"] == p.job)
             }

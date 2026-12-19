@@ -22,6 +22,7 @@ impl Media {
     pub fn standby_check(&self, session: &Session, seconds: u64) -> Result<()> {
         Wait::new(seconds, Instant::now())?;
         if session.preferences.microphone != "remote"
+            || self.destination_active()
             || self.needs_foreground()
             || !session.monitored
             || session.private_context()

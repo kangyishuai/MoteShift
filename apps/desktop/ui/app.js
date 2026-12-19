@@ -17,7 +17,7 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const native=(type,data={})=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_cancel','voice_discard','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','peer_stop'].includes(type);
+    const urgent=['lock','private','emergency','voice_cancel','voice_discard','destination_cancel','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_abort','peer_stop'].includes(type);
     if(!['practice_stop','routine_stop','player_stop'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
     const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},120000);
     calls.set(id,{resolve,reject,timeout});
@@ -102,7 +102,7 @@ dom.dialog.addEventListener('close',()=>{
     routineEdit=null;
     if(routinePreview){routinePreview=null;api('routine_stop').catch(()=>{});}
     if(taskPreview)abortTask();
-    releaseWindowList();
+    releaseWindowList();clearDestinationReview();
     if(peerReview){const grant=peerReview;peerReview='';peerApi('cancel_review',{grant}).catch(()=>{});}
     if(peerConfirm){peerConfirm='';peerApi('decline').catch(()=>{});}
     closePractice();dom.dialog.replaceChildren();dialogCommit=null;
@@ -144,7 +144,7 @@ function go(key){
     if(page==='pointer')leavePointer();
     if(page==='players')leavePlayers();
     if(page==='routines')routineExit();
-    if(page==='voice'&&key!=='voice'&&voiceStatus.group)api('voice_leave').then(voiceEvent).catch(report);
+    if(page==='voice'&&key!=='voice'&&(voiceStatus.group||voiceStatus.destination?.bound||destinationReview))api('voice_leave').then(voiceEvent).catch(report);
     if(page==='voice'&&key!=='voice'&&voiceStatus.phase!=='idle'){api('voice_cancel',{job:voiceStatus.job}).then(voiceEvent).catch(report);}
     if(page==='windows'&&key!=='windows'){api('leave_windows').catch(()=>{});}
     peerPress=null;
@@ -169,10 +169,19 @@ async function refresh(){
     device=await api('device').catch(()=>({}));
     render();
 }
-async function save(prefs){
-    const updated=await api('save',{revision:state.revision,preferences:prefs});
+async function save(prefs,clearSession=false){
+    let updated;
+    try{updated=await api('save',{revision:state.revision,preferences:prefs,clear_session:clearSession});}
+    catch(e){
+        if(clearSession){
+            contextVersion++;userEdit++;state.draft='';state.undo=false;voiceStatus={phase:'idle'};clearTasks();peerClear();
+            try{state=await api('snapshot');}catch{state.locked=true;}
+            render();
+        }
+        throw e;
+    }
     if(updated.private||updated.enforced||JSON.stringify(updated.preferences.private_apps)!==JSON.stringify(state.preferences.private_apps)){leaveLayer();keySource=null;keyScope='global';}
-    if(updated.private!==state.private||updated.enforced!==state.enforced){
+    if(clearSession||updated.private!==state.private||updated.enforced!==state.enforced){
         contextVersion++;userEdit++;voiceStatus={phase:'idle'};clearTasks();peerClear();state=updated;
     }else{
         state.preferences=updated.preferences;state.revision=updated.revision;state.undo=updated.undo;state.edit=updated.edit;
@@ -261,6 +270,7 @@ function voice(){
         '<div class="stack"><section class="panel stack"><div class="voicebar">'+tile('wave')+'<div class="body"><h2 id="captureState">'+
         h(voiceStatus.label||'等待开始')+'</h2><div class="small" id="captureRoute">'+h(audioRoute())+'</div><div class="level"><i id="level" style="width:0"></i></div></div>'+
         '<div class="actions" id="captureButtons">'+mediaButtons()+'</div></div>'+
+        '<div id="returnTarget">'+destinationTile()+'</div>'+
         '<div id="grouping">'+grouping()+'</div>'+
         '<div class="cols">'+field('本次工作流',select('flowSelect',workflowOptions,p.workflow))+field('处理范围',select('boundary',modeNames,p.boundary))+'</div>'+
         (state.private?'<div class="alert">隐私模式已打开。暂停收音、外发、复制和历史记录。</div>':'')+'</section>'+
@@ -317,7 +327,7 @@ function settings(){
     }else if(tab==='privacy'){
         body='<section class="panel stack"><h2>隐私与留存</h2>'+field('本机历史保留',select('retention',{0:'关闭',5:'5 分钟',30:'半小时',1440:'1 天',10080:'7 天'},p.history_minutes))+
         field('私密应用（每行一个应用标识）',area('privateApps',p.private_apps.join('\n'),'应用标识或可执行文件名'))+
-        '<p class="small">缩短留存期限、关闭历史或变更私密清单会清空旧记录。备份不转移此授权。</p>'+
+        '<p class="small">变更私密清单会清空草稿、片段和历史。缩短或关闭留存会清空旧记录。备份不转移此授权。</p>'+
         '<div class="actions end">'+btn('privacySave','保存隐私选项','check','primary')+'</div></section>';
     }else{
         body='<section class="panel"><h2>配置与诊断</h2>'+row('backup','download','导出配置','包含词表、模板和可迁移键位，不含设备、凭据与历史')+
@@ -377,7 +387,15 @@ const actions={
     ...layerActions(),
     timing:()=>update({double_ms:Number($('#double').value),hold_ms:Number($('#hold').value)}),
     generalSave:()=>update({theme:$('#theme').value,scale:Number($('#scale').value),microphone:$('#mic').value,reduce_motion:$('#motion').checked}),
-    privacySave:()=>confirmDialog('应用隐私设置','<p>修改私密清单或缩短时限将清空原有历史记录。</p>','确认保存',()=>update({history_minutes:Number($('#retention').value),private_apps:$('#privateApps').value.split('\n').map(v=>v.trim()).filter(Boolean)})),
+    privacySave:()=>{
+        const prefs=state.preferences;
+        const history_minutes=Number($('#retention').value);
+        const private_apps=$('#privateApps').value.split('\n').map(v=>v.trim()).filter(Boolean);
+        const clear=JSON.stringify(prefs.private_apps)!==JSON.stringify(private_apps);
+        const changes=clear?'更改私密应用清单会清空未保存的草稿、片段、待处理录音和历史，解除窗口绑定。需要保留的内容请先处理。':
+            history_minutes<prefs.history_minutes?'缩短留存期限会清空原有历史记录。':'只调整今后的留存时限。';
+        confirmDialog('应用隐私设置','<p>'+changes+'</p>',clear?'清空并保存':'确认保存',()=>save({...prefs,history_minutes,private_apps},clear),clear);
+    },
     termsSave:async()=>{
         const p=state.preferences;
         const terms=$('#terms').value.split('\n').map(t=>t.trim()).filter(Boolean).map(t=>{
@@ -438,7 +456,7 @@ const actions={
     ...peerActions(),
     ...taskActions(),
     ...segmentActions(),
-    ...mediaActions()
+    ...destinationActions(),...mediaActions()
 };
 document.addEventListener('click',e=>{
     const b=e.target.closest('button[data-action]');
