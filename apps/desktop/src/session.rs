@@ -66,6 +66,38 @@ impl Unlock {
     }
 }
 
+// Presence, permissions and service health are distinct observations. A
+// successful local configuration check never sends a request or reads a key.
+fn service_status(p: &Preferences) -> &'static str {
+    let Some(id) = p.selected.get("asr") else {
+        return "missing";
+    };
+    let Some(endpoint) = p.services.iter().find(|s| &s.id == id && s.kind == "asr") else {
+        return "missing";
+    };
+    if endpoint.transfer_url(p.boundary).is_err() {
+        "blocked"
+    } else {
+        "configured"
+    }
+}
+
+fn device_status(mut status: Value) -> Result<Value> {
+    if !status.is_object() {
+        return Err("设备状态未知");
+    }
+    let identity = match status["count"].as_u64() {
+        Some(n) if n > 1 => "multiple",
+        _ if status["inventory_complete"] == false => "uncertain",
+        Some(0) if status["matched"] == false => "absent",
+        Some(1) if status["matched"] == true => "single",
+        _ => "uncertain",
+    };
+    status["identity"] = json!(identity);
+    status["matched"] = json!(identity == "single");
+    Ok(status)
+}
+
 pub struct Session {
     release: Unlock,
     pub store: Store,
@@ -130,15 +162,18 @@ impl Session {
         self.cancel_unlock();
         // Validate the current settings and receipt journal before releasing
         // either the UI mask or the host-side operation guard.
-        let next = self.snapshot();
+        let next = self.snapshot_for(false);
         self.commit_unlock(next)
     }
     fn commit_unlock(&mut self, next: Result<Value>) -> Result<Value> {
-        let mut snapshot = next?;
+        let snapshot = next?;
+        if snapshot["locked"] != false
+            || snapshot["revision"] != self.revision
+            || self.revision == 0
+        {
+            return Err("请先核对工作区状态");
+        }
         self.locked = false;
-        snapshot["locked"] = json!(false);
-        snapshot["draft"] = json!(self.scratch);
-        snapshot["undo"] = json!(self.undo.is_some() && !self.private_context());
         Ok(snapshot)
     }
     pub fn end_view(&mut self) {
@@ -152,6 +187,12 @@ impl Session {
     }
 
     pub fn snapshot(&mut self) -> Result<Value> {
+        self.snapshot_for(self.locked)
+    }
+
+    // Build the first post-unlock view in full before lifting the host guard.
+    // A masked view has no valid configuration or editor revision to save.
+    fn snapshot_for(&mut self, masked_view: bool) -> Result<Value> {
         let (revision, prefs) = self.store.settings()?;
         let old = self.no_retention();
         self.revision = revision;
@@ -175,16 +216,19 @@ impl Session {
             reduce_motion: self.preferences.reduce_motion,
             ..Preferences::default()
         };
-        let prefs = if self.locked {
+        let prefs = if masked_view {
             &masked
         } else {
             &self.preferences
         };
-        let pending = if self.locked { Vec::new() } else { pending };
-        Ok(json!({"revision":self.revision,"preferences":prefs,
-            "blocked":pending,"edit":self.edit.to_string(),"undo":self.undo.is_some()&&!self.private_context(),"draft":if self.locked {""}else{&self.scratch},
-            "locked":self.locked,"private":self.no_retention(),"enforced":self.listed(),"platform":std::env::consts::OS,
-            "version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"light":self.lightweight,"nextLight":self.light_pref,"capture":!self.testing,"readAloud":!self.testing}))
+        let pending = if masked_view { Vec::new() } else { pending };
+        let asr = (!masked_view && !self.no_retention()).then(|| service_status(prefs));
+        Ok(
+            json!({"revision":if masked_view{0}else{self.revision},"preferences":prefs,"asrStatus":asr,
+            "blocked":pending,"edit":if masked_view{"0".into()}else{self.edit.to_string()},"undo":self.undo.is_some()&&!masked_view&&!self.no_retention(),"draft":if masked_view {""}else{&self.scratch},
+            "locked":masked_view,"private":self.no_retention(),"enforced":self.listed(),"platform":std::env::consts::OS,
+            "version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"light":self.lightweight,"nextLight":self.light_pref,"capture":!self.testing,"readAloud":!self.testing}),
+        )
     }
 
     pub fn private_context(&self) -> bool {
@@ -246,7 +290,8 @@ impl Session {
         match cmd {
             "snapshot" => self.snapshot(),
             "leave_windows" => self.call(json!({"type":"invalidate"})),
-            "device" | "windows" | "apps" => self.call(json!({"type":cmd})),
+            "device" => device_status(self.call(json!({"type":cmd}))?),
+            "windows" | "apps" => self.call(json!({"type":cmd})),
             "focus" => self.call(json!({"type":"focus","id":value(r,"id",128)?})),
             "launch" => {
                 let app = value(r, "app", 30)?;
@@ -255,7 +300,19 @@ impl Session {
                 }
                 self.call(json!({"type":"launch","app":app}))
             }
-            "help" => self.call(json!({"type":"help","key":value(r,"key",30)?})),
+            "help" => {
+                let key = value(r, "key", 30)?;
+                if !matches!(
+                    key,
+                    "pairing" | "read" | "accessibility" | "bluetooth" | "microphone"
+                ) {
+                    return Err("未知系统设置入口");
+                }
+                if self.testing || self.call(json!({"type":"foreground"}))?["active"] != true {
+                    return Err("请在轻遥前台打开系统设置");
+                }
+                self.call(json!({"type":"help","key":key}))
+            }
             "copy" => {
                 if self.no_retention() {
                     return Err("隐私模式中不复制");
@@ -478,6 +535,35 @@ impl Session {
 mod tests {
     use super::*;
     #[test]
+    fn offline_check_never_infers_service_or_device_access_from_labels() -> Result<()> {
+        let mut p = Preferences::default();
+        assert_eq!(service_status(&p), "configured");
+        p.services[0].url = "https://example.org/transcribe".into();
+        p.services[0].boundary = moteshift::config::Boundary::Cloud;
+        assert_eq!(service_status(&p), "blocked");
+        p.selected.clear();
+        assert_eq!(service_status(&p), "missing");
+        assert!(device_status(Value::Null).is_err());
+        for (v, expected) in [
+            (json!({}), "uncertain"),
+            (
+                json!({"count":1,"matched":true,"inventory_complete":false}),
+                "uncertain",
+            ),
+            (json!({"count":1,"matched":false}), "uncertain"),
+            (json!({"count":0,"matched":true}), "uncertain"),
+            (json!({"count":0,"matched":false}), "absent"),
+            (json!({"count":2,"matched":true}), "multiple"),
+            (json!({"count":1,"matched":true}), "single"),
+        ] {
+            let status = device_status(v)?;
+            assert_eq!(status["identity"], expected);
+            assert_eq!(status["matched"], expected == "single");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn short_repeated_or_expired_sequences_cannot_unlock() {
         use std::time::{Duration, Instant};
         let now = Instant::now();
@@ -533,6 +619,43 @@ mod tests {
         drop(s);
         std::fs::remove_dir_all(path).map_err(|_| "fixture")
     }
+    #[test]
+    fn the_first_unlocked_reply_restores_settings_and_receipts_before_edits() -> Result<()> {
+        use moteshift_core::agent::{Conversation, Intent};
+        let path =
+            std::env::temp_dir().join(format!("mote-return-{}", moteshift::storage::local_ref()?));
+        let mut s = Session::new(Store::open(&path)?, true)?;
+        s.preferences.microphone = "computer".into();
+        s.preferences.services[0].name = "test custom service".into();
+        s.preferences.custom_prompt = "fixture-only".into();
+        s.revision = s.store.save(s.revision, &s.preferences)?;
+        s.store.reserve(
+            Conversation {
+                device: 2,
+                host: 2,
+                session: 2,
+            },
+            true,
+            Intent::Queue,
+            &[Intent::Queue],
+        )?;
+        s.replace_draft("retained".into(), true)?;
+        let before = s.snapshot()?;
+        let hidden = s.handle(&json!({"type":"lock"}))?;
+        assert!(
+            hidden["draft"] == ""
+                && hidden["blocked"] == json!([])
+                && !hidden.to_string().contains("fixture-only")
+        );
+        let after = s.tray_unlock()?;
+        assert_eq!(after["preferences"]["microphone"], "computer");
+        assert_eq!(after, before);
+        assert!(s.handle(&json!({"type":"save","preferences":hidden["preferences"],"revision":hidden["revision"]})).is_err());
+        assert_eq!(s.snapshot()?, before);
+        drop(s);
+        std::fs::remove_dir_all(path).map_err(|_| "fixture")
+    }
+
     #[test]
     fn private_or_locked_cannot_access_output_or_hidden_history() -> Result<()> {
         let dir =

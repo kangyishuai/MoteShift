@@ -350,7 +350,7 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
     }
     if(kind==L"help"){
         auto key=request.GetNamedString(L"key");
-        if(key!=L"microphone" && key!=L"bluetooth") return error(L"没有对应的 Windows 设置页");
+        if(key!=L"microphone" && key!=L"bluetooth" && key!=L"pairing") return error(L"没有对应的 Windows 设置页");
         auto target=key==L"microphone"?L"ms-settings:privacy-microphone":L"ms-settings:bluetooth";
         return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",target,nullptr,nullptr,SW_NORMAL))>32?
             done():error(L"请手动打开系统设置");

@@ -1,0 +1,117 @@
+// This guide only interprets existing local observations. It never opens
+// audio, checks a credential or probes an endpoint.
+function deviceKind(d){
+    if(d.count>1)return 'multiple';
+    if(d.inventory_complete===false||d.identity==='uncertain')return 'uncertain';
+    if(d.matched===true&&d.count===1)return 'single';
+    return d.count===0&&d.matched===false?'absent':'uncertain';
+}
+const guideLabels={single:'检测到一只 RC003',multiple:'检测到多个候选设备',absent:'连接你的遥控器',uncertain:'还不能确认遥控器'};
+const guideTips={
+    single:'按键和语音需要分别核对。轻遥只在前台处理导航，系统仍可能响应原键。',
+    multiple:'只保留要使用的 RC003 处于连接状态，再重新检查。轻遥不会猜测你要用哪一只。',
+    absent:'先到系统蓝牙设置配对 RC003。也可以跳过配对，先试试草稿和窗口切换。',
+    uncertain:'设备列表或身份不完整。请检查蓝牙连接并重新检查，暂时可以用键盘和鼠标。'
+};
+function checklist(data,d){
+    const p=data.preferences,mac=data.platform==='macos',single=deviceKind(d)==='single',pc=p.microphone==='computer';
+    const list=[];
+    const add=(title,flag,explain,button,action,ready=false)=>list.push({title,flag,explain,button,action,ready});
+    if(data.locked)return [];
+    if(data.private){
+        add('隐私模式','已暂停','当前不接收任务提示、不收音，也不导出内容。退出前先检查草稿。','查看隐私设置','privacy');
+        return list;
+    }
+    if(!data.monitored)add('离开电脑时','手动锁定','休眠或会话通知不可用。离开时请用口袋锁，托盘也可锁定。','重新检查','refresh');
+    const kind=deviceKind(d);
+    add('遥控器',({single:'已找到',multiple:'需要选择',absent:'未连接',uncertain:'待核对'})[kind],
+        single?'只读练习会单独核对来源。练习时不要按电源和音量键。':guideTips[kind],
+        single?'查看键位':'蓝牙配对',single?'remote':'pairing',single);
+    if(single){
+        const readMissing=mac&&d.read!==true;
+        add('前台按键',readMissing?'权限待核对':'待练习',
+            readMissing?'读设备事件需要输入监控权限。普通窗口导航仍可以先试用。':'练习时分开统计窗口和遥控器。能收到按键不代表可以拦截原动作。',
+            readMissing?'输入监控':'去练习',readMissing?'read':'practice');
+    }
+    if(pc&&!mac)add('电脑麦克风','权限未检测',
+        '在语音草稿中准备听写时再列出可选设备。没有合适的输入时，可在系统的麦克风隐私设置中核对。','去语音草稿','voice');
+    else if(pc)add('电脑麦克风',d.microphone===true?'权限可用':'待核对',
+        '听写前选择具体的输入设备。未选定时不打开麦克风，不自动切换音源。',
+        d.microphone===true?'查看音源':'麦克风设置',d.microphone===true?'general':'microphone',d.microphone===true);
+    else{
+        const permission=single&&mac&&d.bluetooth!==true;
+        add('遥控器麦克风',!single?'等待连接':permission?'蓝牙许可待核对':'待试用',
+            !single?'连接后再试，或在设置中手动改为电脑麦克风。':permission?
+            '配对和允许轻遥使用蓝牙是两件事。第一次主动准备听写时，系统可能请求授权。':
+            '先核对识别服务。之后在语音草稿页准备听写，看到提示再按住语音键。',
+            permission?'蓝牙权限':'查看音源',permission?'bluetooth':'general');
+    }
+    const service=p.services.find(v=>v.kind==='asr'&&v.id===p.selected.asr);
+    if(!service||data.asrStatus==='missing')add('语音识别','未选择','选择一个识别服务。没有服务时仍可在本机手动编辑。','选择服务','services');
+    else if(data.asrStatus==='blocked')add('语音识别','设置不匹配','核对服务地址、字段映射和处理范围。不会自动改用另一项服务。','检查设置','services');
+    else add('语音识别','已配置',service.name+' · '+modeNames[service.boundary]+'。未检查当前连接。服务测试需要另行确认，可能收费。','核对服务','services');
+    if(mac&&d.accessibility!==true)add('窗口定位','可选权限','可以先浏览应用。要定位到具体窗口，需在系统设置里允许辅助功能。','辅助功能','accessibility');
+    return list;
+}
+async function guideObservations(){
+    const [fresh,checked]=await Promise.all([api('snapshot'),api('device').catch(()=>({}))]);
+    if(fresh.locked||fresh.private!==state.private||fresh.revision!==state.revision)throw Error('工作区已改变，请返回主页重新检查');
+    return {fresh,checked};
+}
+function updateGuideState({fresh,checked}){
+    device=checked;
+    state.monitored=fresh.monitored;state.asrStatus=fresh.asrStatus;
+    if(page==='home')render();
+}
+async function inspectGuide(button){
+    if(!button?.isConnected||state.locked||!document.hasFocus())return;
+    const view=activeView,ctx=contextVersion,cycle=focusCycle,rev=state.revision;
+    const observations=await guideObservations();
+    if(!button.isConnected||dom.dialog.open||!document.hasFocus()||view!==activeView||
+        ctx!==contextVersion||cycle!==focusCycle||state.locked||rev!==state.revision)return;
+    // Keep unsaved settings controls intact if this came from the settings tab.
+    updateGuideState(observations);
+    showGuide();
+}
+function showGuide(){
+    const cards=checklist(state,device);
+    if(!cards.length)return;
+    const body='<div id="guide" class="stack"><p class="small">这里只看本机状态和已保存的设置，不录音，不发送测试请求。系统权限由你决定。</p>'+
+        cards.map(c=>'<section class="check-item"><div><div class="line"><b>'+h(c.title)+'</b>'+badge(c.flag,c.ready?'good':'')+
+            '</div><small>'+h(c.explain)+'</small></div>'+btn('guideNext',c.button,'right','chip','data-key="'+h(c.action)+'"')+'</section>').join('')+'</div>';
+    confirmDialog('使用前检查',body,'重新检查',async()=>{
+        const view=activeView,context=contextVersion;
+        const cycle=focusCycle;
+        const observations=await guideObservations();
+        if(cycle===focusCycle&&document.hasFocus()&&dom.dialog.open&&$('#guide')&&activeView===view&&contextVersion===context&&!state.locked){
+            updateGuideState(observations);
+            showGuide();notify('已更新本机状态');
+        }
+    });
+}
+async function guideNext(b){
+    if(!b.isConnected||state.locked||!$('#guide')||!dom.dialog.open)return;
+    const k=b.dataset.key;
+    if(!checklist(state,device).some(c=>c.action===k))throw Error('条件已经变化，请重新检查');
+    if(k==='refresh'){
+        dom.dialog.querySelector('[data-action="accept"]')?.click();return;
+    }
+    if(k==='practice'){practice();return;}
+    if(['privacy','general','services'].includes(k)){
+        tab=k==='services'?'service':k;go('settings');return;
+    }
+    if(k==='remote'||k==='voice'){go(k);return;}
+    await openSystemSetting(k);
+}
+async function openSystemSetting(key){
+    if(!document.hasFocus()||state.locked)throw Error('请回到轻遥前台');
+    const mac=state.platform==='macos';
+    const destinations=mac?{pairing:'系统设置 → 蓝牙',bluetooth:'隐私与安全性 → 蓝牙',accessibility:'隐私与安全性 → 辅助功能',
+        microphone:'隐私与安全性 → 麦克风',read:'隐私与安全性 → 输入监控'}:
+        {pairing:'设置 → 蓝牙和设备',bluetooth:'设置 → 蓝牙和设备',microphone:'设置 → 隐私和安全性 → 麦克风'};
+    if(!Object.hasOwn(destinations,key))throw Error('当前平台没有对应的设置页');
+    try{
+        await api('help',{key});
+        notify('请核对「'+destinations[key]+'」，返回后点重新检查');
+    }catch{throw Error('请手动打开「'+destinations[key]+'」');}
+}

@@ -93,11 +93,13 @@ function lockEdge(e,down){
     }
     if(edge==='cancel')holdStamp=null;
     const request=activeView;
-    api('unlock_step',{edge}).then(out=>{
+    api('unlock_step',{edge}).then(async out=>{
         if(!state.locked||request!==activeView||locking)return;
         clearTimeout(unlockTimer);
         if(out.locked===false){
-            state=out;holdStamp=null;go('home');notify('口袋锁已解除');return;
+            const checked=await api('device').catch(()=>({}));
+            if(request!==activeView||!state.locked||locking)return;
+            device=checked;state=out;holdStamp=null;go('home');notify('口袋锁已解除');return;
         }
         const hint=$('#unlockNote');if(!hint)return;
         hint.textContent=({holding:'继续按住，至少 1.2 秒再松开',released:'已松开。请在 3.5 秒内轻按左键',confirming:'请松开左键'})[out.phase]||
