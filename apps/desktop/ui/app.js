@@ -12,12 +12,13 @@ const modeNames={local:'仅本机',lan:'允许局域网',cloud:'允许外部服�
 const scenes={off:'不分配',home:'主页',windows:'切换窗口',voice:'语音草稿',agents:'助手',remote:'遥控器',practice:'练习按键',back:'返回',lock:'锁定轻遥',previous:'上一项',next:'下一项',confirm:'选择当前项'};
 const dom={page:$('#page'),rail:$('#rail'),dialog:$('#dialog'),notice:$('#notice')};
 let state=null,device={},page='home',chosen='ok',tab='general',winList=[],installed={},activeView=0,seq=0,noticeTimer,queuedDraft;
-let contextVersion=0,userEdit=0;
+let contextVersion=0,userEdit=0,locking=false;
 let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const native=(type,data={})=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    if(calls.size>=24){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
+    const urgent=['lock','private','emergency','voice_cancel','voice_discard','speech_stop','vault_remove'].includes(type);
+    if(calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
     const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},120000);
     calls.set(id,{resolve,reject,timeout});
     window.ipc.postMessage(JSON.stringify({...data,type,seq:id}));
@@ -44,7 +45,7 @@ window.moteReceive=payload=>{
     if(payload.type==='mask'){cover();return;}
     if(payload.type==='page')go(payload.page);
     if(payload.type==='error')notify(payload.message,true);
-    if(payload.type==='refresh'){dismiss();refresh().catch(report);if(payload.message)notify(payload.message);}
+    if(payload.type==='refresh'){locking=false;dismiss();refresh().catch(report);if(payload.message)notify(payload.message);}
     if(payload.type==='voice')voiceEvent(payload);
 };
 async function api(type,data){return (await native(type,data)).data;}
@@ -97,25 +98,27 @@ function appearance(){
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>state&&appearance());
 function cover(){
     contextVersion++;dismiss();cancelGestures();
-    activeView++;winList=[];delete actions.restoreText;
+    activeView++;winList=[];voiceStatus={phase:'idle'};delete actions.restoreText;
     state.locked=true;state.draft='';
     render();
 }
 function render(){
     cancelGestures();appearance();renderRail();
-    let inner=state.locked?empty('lock','轻遥已锁定','自定义动作和录音已暂停。系统仍可能响应遥控器原键。',btn('unlock','解锁轻遥','lock','primary')):
+    let inner=locking?empty('lock','正在请求停止','等待本机确认，请勿继续操作。'):state.locked?empty('lock','轻遥已锁定','自定义动作和录音已暂停。系统仍可能响应遥控器原键。',btn('unlock','解锁轻遥','lock','primary')):
         ({home,remote,windows,agents,voice,settings,peer})[page]();
     dom.page.innerHTML='<div class="wrap">'+inner+'</div>';
     if(!state.locked && page==='windows')renderWindows();
 }
 function go(key){
     if(!Object.hasOwn(pages,key))return;
+    if(page==='voice'&&key!=='voice'&&voiceStatus.phase!=='idle'){api('voice_cancel',{job:voiceStatus.job}).then(voiceEvent).catch(report);}
     if(page==='windows'&&key!=='windows'){api('leave_windows').catch(()=>{});}
     cancelGestures();
     dismiss();page=key;activeView++;
     if(page!=='windows')winList=[];
     render();dom.page.scrollTop=0;dom.page.focus({preventScroll:true});
     if(state.locked)return;
+    if(page==='voice'&&!state.private)api('voice_state').then(voiceEvent).catch(report);
     if(page==='windows')listWindows().catch(report);
     if(page==='agents')apps().catch(report);
 }
@@ -127,6 +130,7 @@ async function refresh(){
 async function save(prefs){
     const updated=await api('save',{revision:state.revision,preferences:prefs});
     state.preferences=updated.preferences;state.revision=updated.revision;
+    if(!state.private&&page==='voice')voiceStatus=await api('voice_state');
     render();notify('设置已保存');
 }
 const update=data=>save({...state.preferences,...data});
@@ -165,7 +169,7 @@ function remote(){
     '<div class="tip">这些操作限轻遥前台。后台不会拦截系统的按键。</div>'+keyLabels+btn('bind','保存当前键位','check','primary')+
     '<div class="split"></div><div class="line">'+field('双击间隔（毫秒）',input('double',p.double_ms,'','type="number" min="150" max="500"'))+field('长按阈值（毫秒）',input('hold',p.hold_ms,'','type="number" min="300" max="1500"'))+'</div>'+
     btn('timing','保存按压时长')+'</section><section class="panel"><div class="spread"><h2>RC003</h2>'+hardwareBadge()+'</div>'+handset()+
-    '<div class="keyhelp"><p>13 个位置 · 实际可用范围取决于系统</p>'+jump('settings','检查权限')+'</div></section></div>';
+    '<div class="keyhelp"><span id="battery" class="small">'+(voiceStatus.battery!=null?'电量 '+voiceStatus.battery+'%':'电量待核对')+'</span><p>13 个位置 · 实际可用范围取决于系统</p>'+jump('settings','检查权限')+'</div></section></div>';
 }
 function windows(){
     return title('切换窗口','选择本机窗口。切换后不会自动输入或发送。',btn('windows','刷新列表','refresh'))+
@@ -205,16 +209,18 @@ function agents(){
 }
 function voice(){
     const p=state.preferences,service=p.services.find(s=>s.id===p.selected.asr);
-    const live=voiceStatus.phase!=='idle';
+    const editable=['W01','W02','W05'].includes(p.workflow);
     return title('语音草稿','确认内容后再复制或改投。听写不会执行命令。',btn('history','历史','history')+btn('services','服务','settings'))+
         '<div class="stack"><section class="panel stack"><div class="voicebar">'+tile('wave')+'<div class="body"><h2 id="captureState">'+
         h(voiceStatus.label||'等待开始')+'</h2><div class="small">'+h((p.microphone==='remote'?'遥控器麦克风':'电脑麦克风')+' → '+(service?service.name:'未设置识别服务'))+'</div><div class="level"><i id="level" style="width:0"></i></div></div>'+
-        btn(live?'cancelAudio':'record',live?'取消':state.capture?'准备听写':'音源未就绪',live?'stop':'voice',live?'danger':'primary',state.private||!state.capture?'disabled':'')+'</div>'+
+        '<div class="actions" id="captureButtons">'+mediaButtons()+'</div></div>'+
         '<div class="cols">'+field('本次工作流',select('flowSelect',workflowOptions,p.workflow))+field('处理范围',select('boundary',modeNames,p.boundary))+'</div>'+
         (state.private?'<div class="alert">隐私模式已打开。暂停收音、外发、复制和历史记录。</div>':'')+'</section>'+
+        '<div id="segments" '+(voiceStatus.rows?.length?'':'hidden')+'>'+mediaRows()+'</div>'+
         '<section class="panel stack"><div class="spread"><h2>编辑草稿</h2><span id="charCount" class="small">'+[...state.draft].length+' 字</span></div>'+
         area('editor',state.draft,'可以在这里手动输入，或接收听写结果…','class="editor" aria-label="编辑草稿" maxlength="16000"')+
-        '<div class="actions">'+btn('correct','词表纠错','star')+(state.readAloud?btn('read','朗读','play','quiet'):'')+btn('remember','保存历史','history','quiet',state.private?'disabled':'')+
+        '<div class="actions">'+(editable?btn('correct','词表纠错','star'):btn('rewrite',workflowOptions[p.workflow],'star','',state.private?'disabled':''))+
+        (state.readAloud&&!state.private?btn('read','朗读','play','quiet')+btn('stopRead','停读','stop','quiet'):'')+btn('remember','保存历史','history','quiet',state.private?'disabled':'')+
         '<span class="grow"></span>'+btn('clear','清空','','quiet')+btn('copy','复制文字','copy','primary',state.private?'disabled':'')+'</div>'+
         '<div class="small" id="draftHint">'+h(p.history_minutes?'只有手动保存才写入历史。':'未启用历史记录。退出轻遥后将清空本次草稿。')+'</div></section></div>';
 }
@@ -246,6 +252,7 @@ function settings(){
         body='<section class="panel"><div class="spread"><h2>服务地址</h2>'+btn('serviceEdit','添加服务','plus','primary')+'</div>'+
           p.services.map(s=>'<div class="row">'+tile(s.kind==='asr'?'voice':'bolt')+'<span class="body"><b>'+h(s.name)+'</b><small>'+h(serviceKinds[s.kind]+' · '+modeNames[s.boundary]+' · '+s.url)+'</small></span>'+
           (p.selected[s.kind]===s.id?badge('已选','good'):btn('chooseService','选用','','chip','data-key="'+h(s.id)+'"'))+
+          btn('credentials','凭据','','chip','data-key="'+h(s.id)+'"')+
           btn('serviceEdit','','edit','square quiet','aria-label="编辑服务" data-key="'+h(s.id)+'"')+
           btn('serviceRemove','','trash','square quiet','aria-label="移除服务" data-key="'+h(s.id)+'"')+'</div>').join('')+
           '<p class="small spacer">本机地址仅使用数字回环地址。其他服务需要 HTTPS。实际处理范围还受语音页设置限制。</p></section>'+
@@ -270,13 +277,6 @@ function settings(){
         row('diagnostics','info','诊断摘要','预览系统与权限计数，不含正文、标题或设备地址')+'</section>';
     }
     return title('设置','更改只对当前用户生效。')+'<div class="stack">'+menu+body+'</div>';
-}
-function voiceEvent(event) {
-    voiceStatus=event;
-    if(page==='voice' && $('#captureState')){
-        $('#captureState').textContent=event.label||'等待开始';
-        $('#level').style.width=Math.min(100,Math.max(0,event.level||0))+'%';
-    }
 }
 async function setDraft(text,replace=false){
     const requestVersion=contextVersion,edit=++userEdit;
@@ -324,10 +324,10 @@ const actions={
     dismiss,accept:async b=>{if(!dialogCommit)return;const current=dialogCommit;b.disabled=true;try{await current();if(dialogCommit===current)dismiss();}finally{b.disabled=false;}},
     tab:b=>{tab=b.dataset.key;render();},
     key:b=>{chosen=b.dataset.key;if(page==='home')go('remote');else render();$('#page [data-key="'+chosen+'"]')?.focus({preventScroll:true});},
-    practice,lock:async()=>{cover();state=await api('lock');go('home');},
+    practice,lock:async()=>{locking=true;cover();try{state=await api('lock');}catch(e){notify('未确认停止，请使用托盘急停',true);return;}finally{locking=false;}go('home');},
     unlock:()=>confirmDialog('解锁轻遥','<p>请确认遥控器已拿稳。解锁不会重放之前的按键或口述。</p>','确认解锁',async()=>{state=await api('unlock');render();}),
     private:()=>confirmDialog(state.private?'退出隐私模式':'打开隐私模式','<p>切换模式会立即清空当前草稿，并取消正在进行的收音和识别。已交付的内容不能召回。</p>','清空并切换',async()=>{
-        contextVersion++;state=await api('private',{enabled:!state.private});render();
+        contextVersion++;voiceStatus={phase:'idle'};state=await api('private',{enabled:!state.private});render();
     },true),
     windows:listWindows,focus:async b=>{const a=await api('focus',{id:b.dataset.key});notify(a.message||'已请求切换');},
     help:b=>api('help',{key:b.dataset.key}),launch:async b=>{await api('launch',{app:b.dataset.key});notify('已请求打开应用');},
@@ -401,7 +401,7 @@ const actions={
         if(a.text===state.draft){notify('未发现可替换的词条');return;}
         confirmDialog('核对词表修改','<p class="limit">'+h(a.text)+'</p>'+(a.risks.length?'<p class="alert">'+h(a.risks.join('、'))+'</p>':''),'采用修改',()=>setDraft(a.text,true));
     },
-    record:()=>api('voice_start'),cancelAudio:()=>api('voice_cancel'),read:()=>api('speak',{text:state.draft})
+    ...mediaActions()
 };
 document.addEventListener('click',e=>{
     const b=e.target.closest('button[data-action]');

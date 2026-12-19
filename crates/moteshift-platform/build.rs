@@ -45,6 +45,8 @@ fn main() {
                 "ole32",
                 "windowsapp",
                 "winmm",
+                "sapi",
+                "uuid",
                 "oleaut32",
             ] {
                 println!("cargo:rustc-link-lib={name}");
