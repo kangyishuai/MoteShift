@@ -79,6 +79,7 @@ pub struct Session {
     undo: Option<String>,
     import: Option<(u64, Preferences)>,
     pub testing: bool,
+    pub monitored: bool,
 }
 
 impl Session {
@@ -97,6 +98,7 @@ impl Session {
             undo: None,
             import: None,
             testing,
+            monitored: false,
         })
     }
 
@@ -121,9 +123,19 @@ impl Session {
         self.release = Unlock::Idle;
     }
     pub fn tray_unlock(&mut self) -> Result<Value> {
-        self.locked = false;
         self.cancel_unlock();
-        self.snapshot()
+        // Validate the current settings and receipt journal before releasing
+        // either the UI mask or the host-side operation guard.
+        let next = self.snapshot();
+        self.commit_unlock(next)
+    }
+    fn commit_unlock(&mut self, next: Result<Value>) -> Result<Value> {
+        let mut snapshot = next?;
+        self.locked = false;
+        snapshot["locked"] = json!(false);
+        snapshot["draft"] = json!(self.scratch);
+        snapshot["undo"] = json!(self.undo.is_some() && !self.private_context());
+        Ok(snapshot)
     }
     pub fn end_view(&mut self) {
         self.cancel_unlock();
@@ -155,7 +167,7 @@ impl Session {
             json!({"revision":self.revision,"preferences":self.preferences,
             "blocked":pending,"edit":self.edit.to_string(),"undo":self.undo.is_some()&&!self.private_context(),"draft":if self.locked {""}else{&self.scratch},
             "locked":self.locked,"private":self.no_retention(),"enforced":self.listed(),"platform":std::env::consts::OS,
-            "version":env!("CARGO_PKG_VERSION"),"capture":!self.testing,"readAloud":!self.testing}),
+            "version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"capture":!self.testing,"readAloud":!self.testing}),
         )
     }
 
@@ -421,7 +433,7 @@ impl Session {
             }
             "diagnostics" => {
                 let status = self.call(json!({"type":"device"}))?;
-                let info = json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"capture":!self.testing,"readAloud":!self.testing,
+                let info = json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"capture":!self.testing,"readAloud":!self.testing,
                     "os":std::env::consts::OS,"architecture":std::env::consts::ARCH,
                     "read":status["read"].as_bool(),"matched":status["matched"].as_bool(),
                     "pending":self.store.journal()?.blocked_count()});
@@ -474,6 +486,21 @@ mod tests {
         }
         assert_eq!(gate.edge("finish", t(1750)), "open");
         assert_ne!(gate.edge("finish", t(1800)), "open");
+    }
+    #[test]
+    fn failed_unlock_keeps_operation_guard_and_mask() -> Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("mote-gate-{}", moteshift::storage::local_ref()?));
+        let mut s = Session::new(Store::open(&path)?, true)?;
+        s.replace_draft("local only".into(), false)?;
+        s.handle(&json!({"type":"lock"}))?;
+        assert!(s.commit_unlock(Err("synthetic storage error")).is_err());
+        assert!(s.locked && s.snapshot()?["draft"] == "");
+        assert!(s.handle(&json!({"type":"history"})).is_err());
+        assert_eq!(s.tray_unlock()?["draft"], "local only");
+        assert!(!s.locked);
+        drop(s);
+        std::fs::remove_dir_all(path).map_err(|_| "fixture")
     }
     #[test]
     fn private_or_locked_cannot_access_output_or_hidden_history() -> Result<()> {

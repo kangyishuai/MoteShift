@@ -15,6 +15,13 @@ Windows 使用 `py -3 -X utf8` 代替 `python3`。脚本在 `outputs/builds/` �
 
 启动 Mac 应用或 Windows 目录里的 MoteShift.exe。主窗口关闭后可以从菜单栏或托盘重新打开。彻底退出选择“退出轻遥”。托盘不可用时关窗即退出。程序不会自行注册开机项。用户状态位于 Mac 的应用支持目录或 Windows 的本机应用数据目录中的 MoteShift 子目录。升级或卸载请先关闭应用。不要直接删除数据库来解决待核对状态。
 
+## 关掉大窗口后
+
+- 在主页点「轻面板」，也可从菜单栏或托盘直接打开「前台轻面板」。主窗口和它的网页视图会关闭，轻面板保留五个本机入口。按方向键选择，松开 OK 后打开。Esc 收起。它只负责打开页面，不会从后台拦键或自动开始听写。普通键盘和遥控器在该窗口内按相同方式处理。失焦后请先用鼠标点回面板。
+- 主窗口直接关闭会停止收音、控制和互联，保留托盘入口。可执行文件的 `--tray` 参数可只启托盘。若托盘或会话变动通知未就绪则打开主窗口，便于手动锁定。此选项不修改开机设置。
+- 收到系统休眠、恢复或会话离开通知后，中断当前操作并锁定轻遥。回到电脑后须主动解锁，重选未完成的操作。没收到通知时不能承诺自动锁定。在「设置 → 通用」查看监听情况，未就绪可点「重新检查」。[Mac 休眠通知](https://developer.apple.com/documentation/appkit/nsworkspace/willsleepnotification)、[会话变动通知](https://developer.apple.com/documentation/appkit/nsworkspace/sessiondidresignactivenotification)、[Windows 电源事件](https://learn.microsoft.com/en-us/windows/win32/power/wm-powerbroadcast)和[会话通知注册](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification)由操作系统提供。实际睡眠、快速切用户与外接屏场景另验。
+- 复查关窗占用见[本机测量记录](../verification/idle.md)。基础面板不启用蓝牙或麦克风。
+
 ## 单机操作
 
 [只读验键、临时层与可选快捷键](controls.md)说明按键来源、前台范围和停用办法。

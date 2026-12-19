@@ -1,4 +1,5 @@
 use crate::{
+    compact::{Outcome, Panel},
     media::{Media, Reply},
     session::Session,
 };
@@ -55,6 +56,7 @@ const SCRIPT: &str = concat!(
 
 enum Message {
     Menu(String),
+    Compact(u64, u64),
     Key(crate::keys::KeyEvent),
     Browser(u64, String, Arc<std::sync::atomic::AtomicUsize>, u64, u64),
     Native(String),
@@ -90,7 +92,7 @@ fn data_path(testing: bool) -> Result<PathBuf> {
 
 fn open_view(
     target: &EventLoopWindowTarget<Message>,
-    proxy: EventLoopProxy<Message>,
+    proxy: Arc<EventLoopProxy<Message>>,
     generation: u64,
     testing: bool,
     barrier: crate::actions::Signal,
@@ -289,7 +291,7 @@ fn open_view(
 }
 
 fn tray(
-    proxy: EventLoopProxy<Message>,
+    proxy: Arc<EventLoopProxy<Message>>,
     barrier: crate::actions::Signal,
     audio_guard: crate::cable::Feed,
     service_gate: crate::media::Gate,
@@ -297,6 +299,7 @@ fn tray(
     let menu = Menu::new();
     for (id, title) in [
         ("home", "打开轻遥"),
+        ("compact", "前台轻面板"),
         ("windows", "切换窗口"),
         ("voice", "语音草稿"),
         ("cable", "声音转接"),
@@ -361,7 +364,12 @@ pub fn launch() -> Result<()> {
         println!("Native platform: JSON round trip, no device operation");
         return Ok(());
     }
-    let testing = mode.as_deref() == Some("--self-test");
+    let mut trial = if mode.as_deref() == Some("--cycle-test") {
+        Some(crate::idle::Trial::new(std::env::args().nth(2))?)
+    } else {
+        None
+    };
+    let testing = mode.as_deref() == Some("--self-test") || trial.is_some();
     let dir = data_path(testing)?;
     let db = Store::open(&dir)?;
     let lock_path = dir.join("session.lock");
@@ -387,12 +395,31 @@ pub fn launch() -> Result<()> {
         use tao::platform::macos::EventLoopExtMacOS;
         event_loop.set_activate_ignoring_other_apps(false);
     }
-    let proxy = event_loop.create_proxy();
+    // Creating a Tao proxy registers and wakes a native run-loop source on
+    // macOS. Share one proxy across callbacks, including idle dispatches.
+    let proxy = Arc::new(event_loop.create_proxy());
     let native = proxy.clone();
+    let mut panel: Option<Panel> = None;
     let mut cable = crate::cable::Cable::default();
     let guard_input = cable.feed.clone();
     let audio_guard = guard_input.clone();
+    let mut actions = crate::actions::Actions::default();
+    let barrier = actions.control.clone();
+    let mut media = Media::default();
+    let service_gate = media.gate.clone();
+    let stop_services = service_gate.clone();
+    let stop_actions = barrier.clone();
     moteshift_platform::listen(move |event| {
+        if event.len() < 100
+            && event.contains("powerPause")
+            && serde_json::from_str::<Value>(&event).is_ok_and(|r| r["type"] == "powerPause")
+        {
+            stop_services.revoke();
+            stop_actions.cancel();
+            guard_input.revoke();
+            let _ = native.send_event(Message::Menu("lock".into()));
+            return;
+        }
         if guard_input.route(&event) {
             return;
         }
@@ -407,10 +434,6 @@ pub fn launch() -> Result<()> {
     let mut opening = String::from("home");
     let mut players = crate::players::Players::default();
     let mut pointer = crate::pointer::Pointer::default();
-    let mut actions = crate::actions::Actions::default();
-    let barrier = actions.control.clone();
-    let mut media = Media::default();
-    let service_gate = media.gate.clone();
     let mut keys = crate::keys::Keys::default();
     if !testing {
         let keys_proxy = proxy.clone();
@@ -428,11 +451,14 @@ pub fn launch() -> Result<()> {
     }
     let mut peer = crate::peer::Peer::default();
     let mut inbox = crate::inbox::Inbox::default();
-    let deadline = Instant::now() + Duration::from_secs(40);
+    let deadline = trial.as_ref().map_or_else(
+        || Instant::now() + Duration::from_secs(40),
+        crate::idle::Trial::deadline,
+    );
     let mut outcome = 1;
     event_loop.run(move |event, target, flow| {
         *flow = if testing {
-            ControlFlow::WaitUntil(deadline)
+            ControlFlow::WaitUntil(trial.as_ref().and_then(crate::idle::Trial::next).unwrap_or(deadline))
         } else {
             ControlFlow::Wait
         };
@@ -440,6 +466,8 @@ pub fn launch() -> Result<()> {
             actions.stop(true);
             inbox.invalidate();
             peer.stop(true);
+            panel.take();
+            if !testing {let _=crate::session::native(json!({"type":"watchPower","on":false}));}
             view.take();
             menu.take();
             if let Some(s) = owned_session.as_ref() {
@@ -493,7 +521,37 @@ pub fn launch() -> Result<()> {
                 *view = open_view(target, proxy.clone(), *generation, testing,barrier.clone(),audio_guard.clone(),service_gate.clone()).ok();
             }
         };
+        if let Some(t)=trial.as_mut(){
+            use crate::idle::Step;
+            match t.advance(Instant::now()){
+                Ok(Step::Open)=>{
+                    display(&mut view,&mut generation);
+                    if view.is_none(){*flow=ControlFlow::ExitWithCode(1);}
+                    else{*flow=ControlFlow::WaitUntil(deadline);}
+                    return;
+                }
+                Ok(Step::Done)=>{outcome=0;*flow=ControlFlow::Exit;return;}
+                Err(_)=>{*flow=ControlFlow::ExitWithCode(1);return;}
+                Ok(Step::Wait)=>if let Some(tick)=t.next(){*flow=ControlFlow::WaitUntil(tick);},
+            }
+        }
+        // Translate only a fully released, current foreground choice. Keep
+        // the old WebView generation out of every path through this window.
+        let compact_event=match (&event,panel.as_mut()){
+            (Event::WindowEvent{window_id,event,..},Some(p)) if *window_id==p.id()=>p.event(event),
+            (Event::UserEvent(Message::Native(raw)),Some(p)) if raw.len()<512&&raw.contains("compactPick")=>
+                serde_json::from_str::<Value>(raw).map_or(Outcome::Stay,|r|p.click(&r)),
+            _=>Outcome::Stay,
+        };
+        let event=match compact_event {
+            Outcome::Close=>{panel.take();Event::MainEventsCleared}
+            Outcome::Open(page) if !session.private_context()=>Event::UserEvent(Message::Menu(page.into())),
+            _=>event,
+        };
         let event=match event{
+            Event::UserEvent(Message::Compact(epoch,guard)) if epoch==generation&&guard==service_gate.epoch()
+                &&view.is_some()&&session.call(json!({"type":"foreground"})).is_ok_and(|r|r["active"]==true)=>
+                Event::UserEvent(Message::Menu("compact".into())) ,
             Event::UserEvent(Message::Key(raw))=>match keys.hot(raw,session){
                 Some("emergency")=>Event::UserEvent(Message::Menu("emergency".into())),
                 Some("home") if !media.capturing() && peer.deadline().is_none()=>{
@@ -515,7 +573,22 @@ pub fn launch() -> Result<()> {
         match event {
             Event::NewEvents(StartCause::Init) => {
                 if !testing {
+                    session.monitored=crate::session::native(json!({"type":"watchPower","on":true})).is_ok_and(|v|v["ok"]==true);
                     menu = tray(proxy.clone(),barrier.clone(),audio_guard.clone(),service_gate.clone()).ok();
+                    if !session.monitored&&let Some(icon)=&menu{
+                        let _=icon.set_tooltip(Some("轻遥 · 会话保护未就绪，请手动锁定"));
+                    }
+                    if session.monitored&&menu.is_some()&&mode.as_deref()==Some("--tray"){return;}
+                } else {
+                    if let Some(t)=trial.as_ref() && t.sample("baseline").is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
+                    for scale in [90,100,200]{
+                        if let Err(e)=Panel::open(target,scale,false).and_then(|mut p|p.verify()){
+                            eprintln!("Hidden compact panel check failed: {e}");
+                            *flow=ControlFlow::ExitWithCode(1);
+                            return;
+                        }
+                    }
+                    eprintln!("Native compact panel: 3 sizes, 5 destinations, no focus or hardware");
                 }
                 display(&mut view, &mut generation);
                 if view.is_none() {
@@ -575,8 +648,37 @@ pub fn launch() -> Result<()> {
                 }
             }
             #[cfg(target_os = "macos")]
-            Event::Reopen { .. } if !testing => display(&mut view, &mut generation),
+            Event::Reopen { .. } if !testing => {
+                display(&mut view, &mut generation);
+                if view.is_some(){panel.take();}else if let Some(p)=panel.as_mut(){p.warn();}
+            },
             Event::UserEvent(Message::Menu(id)) => {
+                if id=="compact" {
+                    if session.private_context()||menu.is_none()||media.needs_foreground()||inbox.busy()||peer.deadline().is_some()||
+                        keys.deadline().is_some()||players.deadline().is_some()||pointer.deadline().is_some()||cable.deadline().is_some()||actions.deadline().is_some(){
+                        panel.take();
+                        display(&mut view,&mut generation);
+                        tell(&view,json!({"type":"error","message":"请先解锁，退出隐私模式并结束正在进行的操作"}));
+                        return;
+                    }
+                    if let Some(p)=&panel{p.show();return;}
+                    match Panel::open(target,session.preferences.scale,true){
+                        Ok(p)=>{
+                            keys.forget_context();
+                            inbox.invalidate();media.close_group();session.end_view();
+                            actions.stop(true);peer.stop(true);
+                            let _=session.call(json!({"type":"speech_stop"}));
+                            panel=Some(p);
+                            view.take();
+                        },
+                        Err(reason)=>{
+                            display(&mut view,&mut generation);
+                            tell(&view,json!({"type":"error","message":reason}));
+                        }
+                    }
+                    return;
+                }
+                if matches!(id.as_str(),"lock"|"quit"|"emergency"){panel.take();}
                 if let Some(report)=cable.stop(session,"已停止声音转接"){tell(&view,report);}
                 if let Some(report)=pointer.stop(session,"菜单操作，已停止指针控制"){tell(&view,report);}
                 if let Some(report)=players.stop(session,"已停止控制"){tell(&view,report);}
@@ -590,8 +692,12 @@ pub fn launch() -> Result<()> {
                     return;
                 }
                 if id=="unlock"{
-                    if session.locked&&session.tray_unlock().is_ok(){
-                        tell(&view,json!({"type":"refresh","message":"已从托盘解除口袋锁"}));
+                    if session.locked {
+                        if session.tray_unlock().is_ok(){
+                            tell(&view,json!({"type":"refresh","message":"已从托盘解除口袋锁"}));
+                        }else{
+                            tell(&view,json!({"type":"error","message":"本机数据无法核对，轻遥保持锁定"}));
+                        }
                     }
                     return;
                 }
@@ -607,9 +713,10 @@ pub fn launch() -> Result<()> {
                     opening = id;
                     let existing = view.is_some();
                     display(&mut view, &mut generation);
-                    if existing {
-                        tell(&view, json!({"type":"page","page":opening}));
-                    }
+                    if view.is_some(){panel.take();}
+                    else if let Some(p)=panel.as_mut(){p.warn();}
+                    else if let Some(icon)=menu.as_ref(){let _=icon.set_tooltip(Some("轻遥 · 主窗口打开失败，请检查系统网页组件"));}
+                    if existing {tell(&view,json!({"type":"page","page":opening}));}
                 }
             }
             Event::UserEvent(Message::Browser(epoch, msg, pending,entered,service_epoch))
@@ -630,6 +737,13 @@ pub fn launch() -> Result<()> {
                 }
                 if request["type"] == "mounted" {
                     if testing && request["ready"] == true {
+                        if let Some(t)=trial.as_mut(){
+                            if t.sample("open").is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
+                            media.stop(session,true);session.end_view();view.take();inbox.invalidate();
+                            if t.close(Instant::now()).is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
+                            if let Some(tick)=t.next(){*flow=ControlFlow::WaitUntil(tick);}
+                            return;
+                        }
                         println!(
                             "MoteShift desktop self-test: pages, IPC, editor, commands, tasks, privacy, lock"
                         );
@@ -643,6 +757,10 @@ pub fn launch() -> Result<()> {
                 let forward = proxy.clone();
                 let cmd=request["type"].as_str().unwrap_or("");
                 let cancelled=entered!=barrier.current();
+                if cmd=="snapshot"&&!testing&&!session.monitored{
+                    session.monitored=crate::session::native(json!({"type":"watchPower","on":true})).is_ok_and(|r|r["ok"]==true);
+                    if session.monitored&&let Some(icon)=menu.as_ref(){let _=icon.set_tooltip(Some("轻遥 · 本机"));}
+                }
                 if !cmd.starts_with("routine_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state"|"voice_state"|"practice_summary")
                     && let Some(report)=actions.stop(true){tell(&view,report);}
                 if !cmd.starts_with("player_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state") &&
@@ -652,6 +770,15 @@ pub fn launch() -> Result<()> {
                 if !cmd.starts_with("cable_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state") &&
                     let Some(report)=cable.stop(session,"当前操作已变化，停止转接"){tell(&view,report);}
                 let result = (|| {
+                    if cmd=="compact_open"{
+                        if testing||request["confirmed"]!=true||menu.is_none()||session.private_context()
+                            ||session.revision!=request["revision"]||service_epoch!=service_gate.epoch()||
+                            session.call(json!({"type":"foreground"}))?["active"]!=true{
+                            return Err("请先解锁并回到轻遥前台");
+                        }
+                        proxy.send_event(Message::Compact(epoch,service_epoch)).map_err(|_|"无法打开轻面板")?;
+                        return Ok(Value::Null);
+                    }
                     media.entered=service_epoch;
                     if service_epoch!=service_gate.epoch() && matches!(cmd,"voice_start"|"voice_retake"|"voice_retry"|"rewrite"|"service_probe"|"vault_save"|"vault_remove"){return Err("本次请求已取消");}
                     if cmd=="service_probe" && (before||keys.deadline().is_some()||inbox.busy()){return Err("请先关闭双机连接或等待当前操作结束");}

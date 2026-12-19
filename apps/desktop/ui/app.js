@@ -193,10 +193,11 @@ function home(){
     const heading=device.matched?'遥控器已连接':'连接你的遥控器';
     const tagline=device.matched?'当前按键保留系统原功能。打开前台面板后再选择操作。':'请先在系统蓝牙设置里配对 RC003，也可以直接使用本机工具。';
     return title('主页','当前控制 '+hostName(),btn('reload','重新检查','refresh','quiet')+btn(state.enforced?'privacySettings':'private',state.enforced?'私密清单生效中':state.private?'退出隐私模式':'隐私模式','lock',state.private?'primary':''))+
+        (state.monitored===false&&state.capture?'<p class="alert">会话保护未就绪。离开前请手动锁定轻遥，点「重新检查」可再试。</p>':'')+
         '<div class="gridhome"><div class="stack"><section class="panel hero"><svg aria-hidden="true" class="wash" viewBox="0 0 240 240" fill="none" stroke="currentColor"><circle cx="119" cy="119" r="115"/><circle cx="119" cy="119" r="83"/><circle cx="119" cy="119" r="53"/><path d="M119 0v23m0 194v23M0 119h23m194 0h23"/></svg>'+
         badge('RC003  ·  '+(device.matched?'蓝牙已连接':'蓝牙设备'),device.matched?'good':'')+'<h2>'+heading+'</h2><p>'+tagline+'</p><div class="actions">'+
         (device.matched?btn('practice','练习按键','remote','primary'):btn('help','打开蓝牙设置','bluetooth','primary','data-key="bluetooth"'))+
-        btn('go','查看设备','','','data-page="remote"')+'</div></section>'+
+        btn('go','查看设备','','','data-page="remote"')+btn('compact','轻面板','windows','quiet',state.private?'disabled':'')+'</div></section>'+
         '<section class="panel"><h2>常用操作</h2>'+row('go','windows','切换窗口','浏览本机运行中的应用和窗口','data-page="windows"','blue')+
         row('go','voice','语音草稿',workflowOptions[p.workflow]+' · '+modeNames[p.boundary],'data-page="voice"')+
         row('go','agents','助手待办',state.blocked.length?state.blocked.length+' 项待核对':'打开常用助手或整理提示词','data-page="agents"','violet')+'</section>'+
@@ -283,6 +284,7 @@ function settings(){
           '<label class="toggle"><span>减少动态效果</span><input id="motion" type="checkbox" '+(p.reduce_motion?'checked':'')+'></label></div>'+
           '<div class="actions end">'+btn('generalSave','保存偏好','check','primary')+'</div></section>'+
           keySettings()+'<section class="panel"><div class="spread"><h2>权限与设备</h2>'+btn('reload','重新检查','refresh','textbtn')+'</div>'+
+          '<p class="small">'+(state.monitored?'已接入系统休眠和会话切换通知。收到通知将停止操作并锁定轻遥。':'未确认系统休眠通知。离开前请手动锁定轻遥。')+'</p>'+
           [['bluetooth','蓝牙服务'],['read','读取遥控器'],['accessibility','按窗口定位'],['microphone','电脑麦克风']].map(([key,t])=>
            '<div class="row"><span class="body"><b>'+t+'</b><small>'+h(state.platform==='windows'&&key==='read'?'前台原始输入，需单独核对':state.platform==='windows'&&key==='accessibility'?'普通权限，部分窗口受限':device[key]===true?'可用':device[key]===false?'未获许可或暂不可用':'尚未核对')+'</small></span>'+
            (state.platform==='windows'&&['read','accessibility'].includes(key)?badge('无需设置'):btn('help','系统设置','right','textbtn','data-key="'+key+'"'))+'</div>').join('')+'</section>';
@@ -331,6 +333,10 @@ function promptDialog(index){
 const keyMap={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Enter:'ok',Escape:'back',Home:'home',ContextMenu:'menu',F5:'voice',AudioVolumeUp:'volumeUp',AudioVolumeDown:'volumeDown',Backquote:'tv'};
 const actions={
     go:b=>go(b.dataset.page),reload:async()=>{await refresh();notify('已重新检查');},
+    compact:()=>{
+        const revision=state.revision;
+        confirmDialog('打开前台轻面板','<p>收起主窗口，保留本机草稿。用方向键选择功能，松开 OK 后打开。</p><p class="small">离开面板后，原按键可能作用于别的窗口。关闭面板后可从菜单栏或托盘重新打开。</p>','打开轻面板',()=>api('compact_open',{confirmed:true,revision}));
+    },
     dismiss,accept:async b=>{if(!dialogCommit)return;const current=dialogCommit;b.disabled=true;try{await current();if(dialogCommit===current)dismiss();}finally{b.disabled=false;}},
     tab:b=>{tab=b.dataset.key;render();},
     key:b=>{chosen=b.dataset.key;if(page==='home')go('remote');else render();$('#page [data-key="'+chosen+'"]')?.focus({preventScroll:true});},

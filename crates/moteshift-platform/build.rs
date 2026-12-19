@@ -39,6 +39,10 @@ fn main() {
                 .compile("mote_native");
             for name in [
                 "user32",
+                "gdi32",
+                "psapi",
+                "comctl32",
+                "wtsapi32",
                 "advapi32",
                 "shell32",
                 "comdlg32",
