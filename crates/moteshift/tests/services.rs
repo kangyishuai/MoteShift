@@ -12,6 +12,14 @@ use std::{
 type Test = Result<(), Box<dyn std::error::Error>>;
 
 fn mock(response: String) -> std::io::Result<(Service, std::thread::JoinHandle<Vec<u8>>)> {
+    timed_mock(response, Duration::ZERO, Duration::ZERO)
+}
+
+fn timed_mock(
+    response: String,
+    wait_headers: Duration,
+    wait_body: Duration,
+) -> std::io::Result<(Service, std::thread::JoinHandle<Vec<u8>>)> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let mut service = Preferences::default().services.remove(0);
     service.url = format!("http://{}/recognize", listener.local_addr()?);
@@ -62,7 +70,15 @@ fn mock(response: String) -> std::io::Result<(Service, std::thread::JoinHandle<V
                 break;
             }
         }
-        let _ = stream.write_all(response.as_bytes());
+        if wait_body.is_zero() {
+            std::thread::sleep(wait_headers);
+            let _ = stream.write_all(response.as_bytes());
+        } else if let Some((headers, body)) = response.split_once("\r\n\r\n") {
+            std::thread::sleep(wait_headers);
+            let _ = stream.write_all(format!("{headers}\r\n\r\n").as_bytes());
+            std::thread::sleep(wait_body);
+            let _ = stream.write_all(body.as_bytes());
+        }
         bytes
     });
     Ok((service, recording))
@@ -357,5 +373,46 @@ fn endpoint_and_hints_are_unambiguous_and_nonportable() -> Test {
         serde_json::from_str::<Preferences>(&legacy)?,
         Preferences::default()
     );
+    Ok(())
+}
+
+#[test]
+fn response_delay_and_reported_processing_are_not_interchangeable() -> Test {
+    for (headers, server, tail, reported) in [
+        ("Server-Timing: model;dur=40\r\n", 70, 0, Some(40)),
+        ("Server-Timing: model;dur=3\r\n", 10, 95, Some(3)),
+        (
+            "Server-Timing: model;dur=1\r\nServer-Timing: model;dur=2\r\n",
+            20,
+            0,
+            None,
+        ),
+        ("Server-Timing: model;dur=40;dur=2\r\n", 70, 0, None),
+        ("", 20, 0, None),
+    ] {
+        let answer = http(r#"{"text":"synthetic only"}"#).replacen(
+            "Content-Type:",
+            &format!("{headers}Content-Type:"),
+            1,
+        );
+        let (service, rx) = timed_mock(
+            answer,
+            Duration::from_millis(server),
+            Duration::from_millis(tail),
+        )?;
+        let cancel = Cancel::default();
+        let t = Transfer {
+            service: &service,
+            allowed: Boundary::Local,
+            key: None,
+            cancel: &cancel,
+        };
+        let (_, sample) = t.transcribe_timed(&[0; 320], &[])?;
+        assert!(!rx.join().map_err(|_| "mock")?.is_empty());
+        assert!(sample.connect_ms.is_some_and(|n| n <= sample.response_ms));
+        assert!(sample.response_ms + 3 >= server);
+        assert!(sample.total_ms >= sample.response_ms && sample.total_ms + 3 >= server + tail);
+        assert_eq!(sample.model_ms, reported);
+    }
     Ok(())
 }

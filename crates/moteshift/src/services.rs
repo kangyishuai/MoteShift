@@ -1,7 +1,9 @@
 //! Explicit, bounded HTTP transfers. No automatic redirect, proxy, fallback or retry.
+mod observation;
 mod response;
 use crate::config::{Boundary, Fields, Service};
 use crate::storage::{Result, local_ref};
+use observation::ConnectionTime;
 use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::sync::{
@@ -65,6 +67,8 @@ pub struct Transfer<'a> {
 /// a missing provider measurement is unknown, not zero.
 #[derive(Default, Clone, Copy)]
 pub struct Measurement {
+    /// Time inside the default connector. Excludes name resolution and host processing.
+    pub connect_ms: Option<u64>,
     /// Milliseconds from the start of the HTTP attempt to the response headers.
     pub response_ms: u64,
     /// Time including upload, provider processing and full response transfer.
@@ -74,23 +78,37 @@ pub struct Measurement {
 }
 
 fn model_duration(header: &str, total: u64) -> Option<u64> {
-    let mut times = header.split(',').filter_map(|entry| {
-        let mut parts = entry.split(';');
-        if parts.next()?.trim() != "model" {
-            return None;
-        }
-        let value = parts
-            .find_map(|field| field.trim().strip_prefix("dur="))?
-            .trim()
-            .parse::<f64>()
-            .ok()?;
-        if !value.is_finite() || value < 0.0 || value > total as f64 + 1.0 {
-            return None;
-        }
-        Some(value.round() as u64)
+    // Accept a single, simple, unquoted metric. Do not guess how to split
+    // a quoted description, combine duplicates, or copy arbitrary metadata.
+    if header.len() > 4096 || header.contains(['"', '\\']) {
+        return None;
+    }
+    let mut reports = header
+        .split(',')
+        .map(|entry| entry.split(';'))
+        .filter_map(|mut parts| (parts.next()?.trim() == "model").then_some(parts));
+    let model = reports.next()?;
+    if reports.next().is_some() {
+        return None;
+    }
+    let mut fields = model.map(str::trim).filter(|field| {
+        field
+            .split('=')
+            .next()
+            .is_some_and(|k| k.trim().eq_ignore_ascii_case("dur"))
     });
-    let value = times.next()?;
-    times.next().is_none().then_some(value)
+    let value = fields.next()?.split_once('=')?.1.trim();
+    if fields.next().is_some()
+        || value.is_empty()
+        || !value.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    {
+        return None;
+    }
+    let ms = value.parse::<f64>().ok()?.round();
+    if !ms.is_finite() || ms < 0.0 || ms > total as f64 {
+        return None;
+    }
+    Some(ms as u64)
 }
 
 impl Transfer<'_> {
@@ -117,7 +135,8 @@ impl Transfer<'_> {
             .timeout_connect(Some(Duration::from_secs(6)))
             .user_agent("MoteShift/desktop")
             .build();
-        let agent = ureq::Agent::new_with_config(config);
+        let connection = ConnectionTime::default();
+        let agent = connection.agent(config);
         let mut request = agent
             .post(endpoint.as_str())
             .header("content-type", content_type)
@@ -154,14 +173,18 @@ impl Transfer<'_> {
             .map_err(|_| "响应过大或不完整")?;
         self.cancel.check()?;
         let total_ms = started.elapsed().as_millis() as u64;
-        let model_ms = response
-            .headers()
-            .get("server-timing")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| model_duration(v, total_ms));
+        let mut headers = response.headers().get_all("server-timing").iter();
+        let model_ms = match (headers.next(), headers.next()) {
+            (Some(value), None) => value
+                .to_str()
+                .ok()
+                .and_then(|v| model_duration(v, total_ms)),
+            _ => None,
+        };
         Ok((
             body,
             Measurement {
+                connect_ms: connection.milliseconds().filter(|n| *n <= response_ms),
                 response_ms,
                 total_ms,
                 model_ms,
@@ -375,6 +398,13 @@ mod tests {
             "model;dur=300",
             "model;dur=-1",
             "model;dur=2,model;dur=4",
+            "model;dur=2;dur=bad",
+            "model;dur=3,model;dur=NaN",
+            "model;dur=2;DUR=5",
+            "model;dur=2;dur",
+            "model;dur=20.9",
+            "model;dur=1e1",
+            "app;desc=\"other,model;dur=10\"",
         ] {
             assert_eq!(super::model_duration(input, 20), None);
         }

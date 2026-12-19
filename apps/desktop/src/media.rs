@@ -1,5 +1,6 @@
 //! Local speech workspace. Audio never crosses into the WebView.
 mod destination;
+mod diagnostics;
 mod gate;
 mod providers;
 pub use gate::Gate;
@@ -42,7 +43,7 @@ enum Source {
         prompt: String,
     },
 }
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Timing {
     ready: Option<u64>,
     first: Option<u64>,
@@ -53,7 +54,9 @@ struct Timing {
 impl Timing {
     fn snapshot(&self) -> Value {
         json!({"ready":self.ready,"first":self.first,"pressFrame":self.first.zip(self.press).and_then(|(f,p)|f.checked_sub(p)),"audio":self.duration,
+            "connect":self.transfer.and_then(|m|m.connect_ms),
             "response":self.transfer.map(|m|m.response_ms),
+            "body":self.transfer.and_then(|m|m.total_ms.checked_sub(m.response_ms)),
             "total":self.transfer.map(|m|m.total_ms),"model":self.transfer.and_then(|m|m.model_ms)})
     }
 }
@@ -96,6 +99,7 @@ struct Segment {
 
 #[derive(Default)]
 pub struct Media {
+    reports: diagnostics::Reports,
     destination: destination::Destination,
     book: Book,
     preview: Option<Review>,
@@ -181,11 +185,13 @@ impl Media {
             })
             .chain(self.preview.as_ref().map(|v| v.expires))
             .chain(self.destination.deadline())
+            .chain(self.reports.deadline())
             .chain(self.battery.map(|(_, t)| t + Duration::from_secs(120)))
             .min()
     }
     pub fn expire(&mut self, session: &Session) {
         self.expire_destination(session);
+        self.reports.expire(session, &self.gate);
         if self
             .preview
             .as_ref()
@@ -270,6 +276,7 @@ impl Media {
         }
     }
     pub fn stop(&mut self, session: &Session, clear: bool) {
+        self.reports = diagnostics::Reports::default();
         self.leave_destination(session);
         self.stop_probe(None);
         self.preview = None;
@@ -479,10 +486,21 @@ impl Media {
         }
     }
 
-    pub fn native_event(
+    #[cfg(test)]
+    fn native_event(
         &mut self,
         session: &Session,
         event: &Value,
+        callback: impl FnOnce(Reply) + Send + 'static,
+    ) -> Result<bool> {
+        self.native_at(session, event, Instant::now(), callback)
+    }
+
+    pub fn native_at(
+        &mut self,
+        session: &Session,
+        event: &Value,
+        received: Instant,
         callback: impl FnOnce(Reply) + Send + 'static,
     ) -> Result<bool> {
         let Some(job) = event["job"].as_str() else {
@@ -506,8 +524,12 @@ impl Media {
                 let phase = event["phase"].as_str().ok_or("声音状态缺失")?;
                 self.label = event["label"].as_str().unwrap_or("").to_string();
                 self.phase = phase.to_string();
-                if let Some(s) = self.slots.iter_mut().find(|s| s.job == job) {
-                    let ms = s.started.elapsed().as_millis() as u64;
+                if let Some(s) = self.slots.iter_mut().find(|s| s.job == job)
+                    && let Some(elapsed) = received.checked_duration_since(s.started)
+                {
+                    // Use arrival time for observation only. Consent deadlines
+                    // above always use the current monotonic clock.
+                    let ms = elapsed.as_millis() as u64;
                     if phase == "ready" && s.timing.ready.is_none() {
                         s.timing.ready = Some(ms);
                     }
@@ -617,6 +639,12 @@ impl Media {
     ) -> Result<Option<Value>> {
         let cmd = r["type"].as_str().unwrap_or("");
         self.expire(session);
+        if matches!(
+            cmd,
+            "diagnostic_preview" | "diagnostic_export" | "diagnostic_drop" | "draft_painted"
+        ) {
+            return self.report_action(session, r).map(Some);
+        }
         if cmd.starts_with("destination_") {
             return self.destination_request(session, r).map(Some);
         }
@@ -804,9 +832,10 @@ impl Media {
             }
             "voice_edit" | "voice_undo" => self.revise(session, r, job, cmd == "voice_undo")?,
             "voice_group_adopt" | "voice_split" => {
+                let before = Instant::now();
                 self.group_change(session, r, cmd == "voice_group_adopt")?;
                 if cmd == "voice_group_adopt" {
-                    return Ok(Some(self.draft_state(session)));
+                    return Ok(Some(self.adoption(session, before)));
                 }
             }
             "voice_start" | "voice_retake" => {
@@ -896,9 +925,10 @@ impl Media {
                 if draft.len() > 65536 {
                     return Err("草稿过长，请先保存已有内容");
                 }
+                let before = Instant::now();
                 session.replace_draft(draft, true)?;
                 s.adopted = true;
-                return Ok(Some(self.draft_state(session)));
+                return Ok(Some(self.adoption(session, before)));
             }
             "voice_retry" => {
                 let (service, hotwords) = self.audio_target(session, r)?;
