@@ -84,8 +84,19 @@ impl Session {
         )
     }
 
+    pub fn private_context(&self) -> bool {
+        self.sensitive
+            || self.locked
+            || self.preferences.private_apps.iter().any(|s| {
+                matches!(
+                    s.to_lowercase().as_str(),
+                    "moteshift" | "moteshift-desktop" | "io.github.kangyishuai.moteshift" | "轻遥"
+                )
+            })
+    }
+
     pub fn call(&self, op: Value) -> Result<Value> {
-        if self.sensitive
+        if self.private_context()
             && matches!(
                 op["type"].as_str(),
                 Some("export" | "copy" | "speak" | "voice_start")

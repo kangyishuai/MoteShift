@@ -4,11 +4,11 @@
 
 用一只小米蓝牙遥控器 2 Pro（RC003），在 Mac 和 Windows 之间切窗口、口述文字、查看编程助手待办。
 
-**已进入单机客户端开发，硬件验证仍在进行。** 在一台 Mac 上，方向键和 OK 可以辨认。前台面板确认 1 次，背景假草稿收到 0 次回车。遥控器麦克风已完成一次本地短测。当前普通权限下独占失败，后台确认保持关闭。Windows 还没有实机结果。
+**已进入双机功能开发，硬件验证仍在进行。** 在一台 Mac 上，方向键和 OK 可以辨认。前台面板确认 1 次，背景假草稿收到 0 次回车。遥控器麦克风已完成一次本地短测。当前普通权限下独占失败，后台确认保持关闭。Windows 还没有实机结果。
 
 [阅读本轮证据](docs/verification/m0.md) · [复测方法与限制](docs/verification/m0-runbook.md) · [当前技术决定](docs/decisions/0004-m0.md)
 
-[构建和使用桌面客户端](docs/engineering/desktop.md)。支持前台窗口选择、[听写与校对](docs/engineering/dictation.md)、草稿、[助手待办与受限入队](docs/decisions/0007-assistants.md)、提示词、可迁移设置及其独立诊断程序。硬件兼容性按实测范围判断。无正式发行。后台改键与自动审批保持关闭。
+[构建和使用桌面客户端](docs/engineering/desktop.md)。支持前台窗口选择、[听写与校对](docs/engineering/dictation.md)、草稿、[助手待办与受限入队](docs/decisions/0007-assistants.md)、[双机前台互联](docs/engineering/link.md)、提示词、可迁移设置及其独立诊断程序。硬件兼容性按实测范围判断。无正式发行。后台改键与自动审批保持关闭。
 
 ## 希望怎么用
 

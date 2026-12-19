@@ -20,3 +20,29 @@ ureq = { version = "3.6", default-features = false, features = ["rustls","json"]
 
 [lints]
 workspace = true
+
+[dependencies.rustls]
+version = "0.23"
+default-features = false
+features = ["std","aws_lc_rs"]
+
+[dependencies.rcgen]
+version = "0.14"
+default-features = false
+features = ["crypto","aws_lc_rs"]
+
+[dependencies.mdns-sd]
+version = "0.23"
+default-features = false
+
+[dependencies.if-addrs]
+version = "0.15"
+
+[dependencies.socket2]
+version = "0.6"
+
+[dependencies.base64]
+version = "0.22"
+
+[dependencies.zeroize]
+version = "1.8"

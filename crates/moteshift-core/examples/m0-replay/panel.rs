@@ -37,7 +37,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 panel.open(isolation);
                 continue;
             }
-            "uu_mode_changed" | "isolation_lost" => {
+            "uu_mode_changed" | "isolation_lost" | "route_generation_revoked" => {
                 panel.invalidate();
                 continue;
             }

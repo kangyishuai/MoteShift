@@ -18,6 +18,8 @@ NO_REPLAY = dict(retries=0, wake=0, append=0)
 FROZEN = dict(blocked_sessions=1, new_submit=0, **NO_REPLAY)
 RESOLVED = dict(blocked_sessions=0, new_submit=1, **NO_REPLAY)
 REQUIRED = {
+    "panel-old-receiver": case("panel","T27","route_generation_revoked stale_panel_action",
+                               setup="panel_open",panel=0,confirm_hint=0),
     "panel-isolated": case("panel", "T28", "open_panel physical_ok release",
                            panel=1, background_enter=0, submit=0),
     "panel-passthrough": case("panel", "T28", "request_nonactivating_panel", setup="native",

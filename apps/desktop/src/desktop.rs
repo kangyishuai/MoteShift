@@ -26,6 +26,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/media.js"),
     "\n",
+    include_str!("../ui/peer.js"),
+    "\n",
     include_str!("../ui/tasks.js"),
     "\n",
     include_str!("../ui/app.js")
@@ -37,6 +39,7 @@ enum Message {
     Native(String),
     Media(Reply),
     Inbox(crate::inbox::Completion),
+    Peer(Box<crate::peer::Envelope>),
 }
 
 struct View {
@@ -113,6 +116,7 @@ fn open_view(
                                 | "voice_cancel"
                                 | "voice_discard"
                                 | "speech_stop"
+                                | "peer_stop"
                                 | "task_abort"
                                 | "vault_remove"
                         )
@@ -242,6 +246,7 @@ pub fn launch() -> Result<()> {
     let mut generation = 0;
     let mut opening = String::from("home");
     let mut media = Media::default();
+    let mut peer = crate::peer::Peer::default();
     let mut inbox = crate::inbox::Inbox::default();
     let deadline = Instant::now() + Duration::from_secs(25);
     let mut outcome = 1;
@@ -253,6 +258,7 @@ pub fn launch() -> Result<()> {
         };
         if matches!(event, Event::LoopDestroyed) {
             inbox.invalidate();
+            peer.stop(true);
             view.take();
             menu.take();
             if let Some(s) = owned_session.as_ref() {
@@ -312,6 +318,10 @@ pub fn launch() -> Result<()> {
                 ..
             } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
                 inbox.invalidate();
+                if peer.deadline().is_some() {
+                    peer.stop(false);
+                    tell(&view, peer.state());
+                }
                 if media.needs_foreground() {
                     media.stop(session, session.sensitive);
                     tell(&view, media.state());
@@ -326,6 +336,7 @@ pub fn launch() -> Result<()> {
                 ..
             } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
                 media.stop(session, session.sensitive);
+                peer.stop(true);
                 session.end_view();
                 inbox.invalidate();
                 view.take();
@@ -337,6 +348,8 @@ pub fn launch() -> Result<()> {
             Event::Reopen { .. } if !testing => display(&mut view, &mut generation),
             Event::UserEvent(Message::Menu(id)) => {
                 inbox.invalidate();
+                peer.stop(true);
+                tell(&view, peer.state());
                 if id == "quit" {
                     *flow = ControlFlow::Exit;
                     return;
@@ -378,7 +391,19 @@ pub fn launch() -> Result<()> {
                     return;
                 }
                 let sender = proxy.clone();
+                let before = peer.deadline().is_some();
+                let forward = proxy.clone();
                 let result = (|| {
+                    if let Some(value) = peer.handle(
+                        session,
+                        &request,
+                        Arc::new(move |env| {
+                            let _ = forward.send_event(Message::Peer(Box::new(env)));
+                        }),
+                        media.capturing(),
+                    )? {
+                        return Ok(value);
+                    }
                     if let Some(value) = inbox.handle(session, &request, &dir, move |answer| {
                         let _ = sender.send_event(Message::Inbox(answer));
                     })? {
@@ -389,11 +414,21 @@ pub fn launch() -> Result<()> {
                     }
                     session.handle(&request)
                 })();
+                if before && peer.deadline().is_none() {
+                    tell(&view, peer.state());
+                }
                 let event = match result {
                     Ok(data) => json!({"seq":seq,"data":data,"page":opening}),
                     Err(reason) => json!({"seq":seq,"error":reason}),
                 };
                 tell(&view, event);
+            }
+            Event::UserEvent(Message::Peer(env)) => {
+                if let Some(value) = peer.event(session, *env)
+                    && !session.private_context()
+                {
+                    tell(&view, value);
+                }
             }
             Event::UserEvent(Message::Inbox(reply)) => {
                 let message = inbox.receive(reply);
@@ -423,6 +458,15 @@ pub fn launch() -> Result<()> {
                 }
             }
             _ => {}
+        }
+        if peer.expire() {
+            tell(&view, peer.state());
+        }
+        if !testing
+            && !matches!(flow, ControlFlow::ExitWithCode(_))
+            && let Some(until) = peer.deadline().into_iter().chain(media.deadline()).min()
+        {
+            *flow = ControlFlow::WaitUntil(until);
         }
     })
 }

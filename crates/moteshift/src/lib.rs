@@ -6,3 +6,5 @@ pub mod text;
 pub mod codex;
 pub mod services;
 pub mod tasks;
+
+pub mod link;
