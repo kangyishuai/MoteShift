@@ -108,7 +108,7 @@ dom.dialog.addEventListener('close',()=>{
     if(taskPreview)abortTask();
     releaseWindowList();clearDestinationReview();cancelWatch();
     if(peerReview){const grant=peerReview;peerReview='';peerApi('cancel_review',{grant}).catch(()=>{});}
-    if(peerConfirm){peerConfirm='';peerApi('decline').catch(()=>{});}
+    if(peerConfirm){const token=peerConfirm;peerConfirm='';peerApi('decline',{token}).catch(()=>{});}
     closePractice();dom.dialog.replaceChildren();dialogCommit=null;
     delete actions.restoreText;
     if(lastFocus?.isConnected)lastFocus.focus();else dom.page.focus({preventScroll:true});});
@@ -152,7 +152,6 @@ function go(key){
     if(page==='voice'&&key!=='voice'&&(voiceStatus.group||voiceStatus.destination?.bound||destinationReview))api('voice_leave').then(voiceEvent).catch(report);
     if(page==='voice'&&key!=='voice'&&voiceStatus.phase!=='idle'){api('voice_cancel',{job:voiceStatus.job}).then(voiceEvent).catch(report);}
     if(page==='windows'&&key!=='windows'){api('leave_windows').catch(()=>{});}
-    peerPress=null;
     if(page==='peer'&&key!=='peer'&&(windowGrantPending||peers.offering||peers.sharing?.length||peers.choices?.length)){
         windowGrantPending=null;peerDo('stop').catch(report);
     }
@@ -582,7 +581,7 @@ document.addEventListener('keydown',e=>{
     if(page==='cable'&&patch.active&&e.key==='Escape'&&!dom.dialog.open){
         e.preventDefault();if(!e.repeat)actions.stopCable().catch(report);return;
     }
-    if(pointerKey(e,true)||playerKey(e,true)||peerKey(e,true))return;
+    if(pointerKey(e,true)||playerKey(e,true))return;
     const logical=e.key==='Enter'?'ok':keyMap[e.code];
     if((pendingTap&&logical!==pendingTap.key)||(pressed&&pressed.key!==logical))cancelGestures();
     if(!dom.dialog.open&&(e.ctrlKey||e.metaKey)&&e.key===','){e.preventDefault();go('settings');return;}
@@ -609,7 +608,7 @@ document.addEventListener('keyup',e=>{
     if(lockEdge(e,false)||composingEdge(e))return;
     if(e.key==='Enter'&&(e.metaKey||e.altKey||e.ctrlKey||e.shiftKey)){cancelGestures();return;}
     if(state&&observePractice(e,false))return;
-    if(state&&(pointerKey(e,false)||playerKey(e,false)||peerKey(e,false)))return;
+    if(state&&(pointerKey(e,false)||playerKey(e,false)))return;
     if(pressed && (keyMap[e.code]===pressed.key || (e.key==='Enter'&&pressed.key==='ok'))){
         const saved=pressed;pressed=null;e.preventDefault();
         if(!sameFocus(saved))return;
@@ -620,15 +619,15 @@ document.addEventListener('keyup',e=>{
 
 });
 window.addEventListener('blur',()=>{
+    revokePageReception();
     if(inputSession)stopInput('临时输入已清空。请在输入法中单独停录');
     holdStamp=null;clearTimeout(unlockTimer);endPicker();focusCycle++;contextVersion++;
     if(dom.dialog.open&&!$('#routineSteps')&&!$('#svcName')&&!$('#taskRef')&&!$('#promptTitle')&&!$('#takeBody'))dismiss();
     leaveLayer();keySource=null;keyScope='global';
-    peerPress=null;
     deckPress=null;pointPress=null;
     if(page==='pointer'&&dom.dialog.open)dismiss();
     if(page==='players'&&dom.dialog.open)dismiss();
-    if(rewritePermit||linkConfirmation||patchConfirmation||routinePreview||peerReview||peerConfirm||peerActive()&&dom.dialog.open){peerConfirm='';dismiss();}
+    if(rewritePermit||linkConfirmation||patchConfirmation||routinePreview||peerReview||peerConfirm||peerActive()&&dom.dialog.open)dismiss();
     cancelGestures();
     if(dom.dialog.open&&($('#practice')||taskPreview||watchReview))dismiss();
     if(page==='agents')abortTask();

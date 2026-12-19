@@ -174,6 +174,7 @@ pub(super) struct Reply {
 /// Local only. Every copy shares the same monotonic sender counter.
 #[derive(Clone)]
 pub struct Sender {
+    drafts_only: bool,
     origin: u64,
     seq: Arc<AtomicU64>,
 }
@@ -229,6 +230,7 @@ impl Sender {
         command: Command,
     ) -> Result<Order> {
         stop.check()?;
+        self.check_scope(&command)?;
         if let Some(s) = selected {
             if !s.switch.same(stop)
                 || !s.grants.permits(&command, &s.choices)
@@ -266,15 +268,30 @@ impl Sender {
             origin: self.origin,
         })
     }
+    fn check_scope(&self, op: &Command) -> Result<()> {
+        if self.drafts_only && !matches!(op, Command::Draft { .. } | Command::Select {}) {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+    pub(super) fn only_drafts(mut self) -> Self {
+        self.drafts_only = true;
+        self
+    }
     /// Each local control session has its own sender identity.
     pub fn new() -> Result<Self> {
         Ok(Self {
+            drafts_only: false,
             origin: local_ref()?,
             seq: Arc::new(AtomicU64::new(0)),
         })
     }
     pub(super) fn frame(&self, peer: &str, hello: &Hello, order: Order) -> Result<Packet> {
         order.stop.check()?;
+        self.check_scope(&order.command)?;
+        if self.drafts_only && (!hello.grants.text || !hello.choices.is_empty()) {
+            return Err("对方未开放草稿接收");
+        }
         if order.deadline <= Instant::now()
             || order.origin != self.origin
             || self.seq.load(Ordering::Acquire) != order.serial

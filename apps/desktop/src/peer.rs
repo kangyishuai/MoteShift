@@ -46,8 +46,18 @@ struct Review {
 
 struct Pending {
     token: String,
+    edit: u64,
+    view: u64,
+    control: String,
     text: String,
     expires: Instant,
+}
+
+// An expired token is never allowed to evict its successor.
+fn take_page<T>(slot: &mut Option<(String, T)>, r: &Value) -> Result<T> {
+    slot.take_if(|(token, _)| r["token"] == *token)
+        .map(|(_, value)| value)
+        .ok_or(CHANGED)
 }
 
 struct Parcel {
@@ -95,6 +105,37 @@ impl Interlock {
     }
 }
 
+// A selection narrows (and never broadens) the peer's advertised grants.
+// The choice lasts for one local switch generation and is never persisted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Scope {
+    #[default]
+    Off,
+    Text,
+    Reviewed,
+}
+impl Scope {
+    fn choose(r: &Value) -> Result<Self> {
+        match r["textOnly"].as_bool() {
+            Some(true) => Ok(Self::Text),
+            Some(false) => Ok(Self::Reviewed),
+            None => Err(CHANGED),
+        }
+    }
+    fn grants(self, offered: Grants) -> Grants {
+        Grants {
+            text: self != Self::Off && offered.text,
+            pages: self == Self::Reviewed && offered.pages,
+        }
+    }
+    fn allows(self, cmd: &Command) -> bool {
+        match cmd {
+            Command::Select {} | Command::Draft { .. } => self != Self::Off,
+            Command::Focus { .. } | Command::Page { .. } => self == Self::Reviewed,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Peer {
     pub cancel: Interlock,
@@ -113,6 +154,7 @@ pub struct Peer {
     shared: Option<WindowSet>,
     channel: Option<Channel>,
     selected: Option<Selection>,
+    scope: Scope,
     control: String,
     pending: Option<Pending>,
     review: Option<Review>,
@@ -265,6 +307,7 @@ impl Peer {
         self.review = None;
         self.channel = None;
         self.selected = None;
+        self.scope = Scope::Off;
         self.sending = false;
         self.receiver = None;
         self.listing = None;
@@ -356,8 +399,9 @@ impl Peer {
             "local":self.local,"remote":self.remote,"offering":self.invitation.is_some(),
             "mine":this.map(describe),"other":other.map(describe),"nearby":self.nearby,
             "candidate":offer.is_some(),"incoming":self.received.as_ref().map(|p|json!({"token":p.token,"text":p.text})),
-            "listing":self.listing.is_some(),"choices":self.selected.as_ref().map(Selection::choices),"sharing":self.shared.as_ref().map(|v|&v.public),
-            "previewing":self.pending.is_some(),"reviewing":self.review.is_some(),"receiving":self.receiver,"selected":self.selected.as_ref().map(Selection::grants),
+            "listing":self.listing.is_some(),"choices":self.selected.as_ref().filter(|_|self.scope==Scope::Reviewed).map(Selection::choices),"sharing":self.shared.as_ref().map(|v|&v.public),
+            "previewing":self.pending.is_some(),"reviewing":self.review.is_some(),"receiving":self.receiver,"selected":self.selected.as_ref().map(|choice|self.scope.grants(choice.grants())),
+            "textOnly":self.scope==Scope::Text,
             "control":self.control,"sending":self.sending,"status":self.status,
             "remaining":self.selected.as_ref().map(|s|seconds(s.expires())).or_else(||self.gate.as_ref().map(|g|seconds(g.expires())))})
     }
@@ -369,6 +413,9 @@ impl Peer {
     }
 
     fn send(&mut self, op: Command, post: Notify) -> Result<()> {
+        if !self.scope.allows(&op) {
+            return Err(CHANGED);
+        }
         if self.sending {
             return Err(BUSY);
         }
@@ -494,6 +541,13 @@ impl Peer {
                 self.sending = false;
                 match result {
                     Ok(ack) => {
+                        if self.scope == Scope::Off
+                            || (self.scope == Scope::Text && !ack.selected.grants().text)
+                        {
+                            self.stop(false);
+                            self.status = "本次仅传草稿，对方没有开放文字接收，已断开。";
+                            return Some(self.state());
+                        }
                         let Ok(next) = token() else {
                             self.stop(false);
                             return Some(self.state());
@@ -578,11 +632,49 @@ impl Peer {
         Ok(())
     }
 
+    fn page_direction(&self, r: &Value) -> Result<Direction> {
+        let selected = self.selected.as_ref().ok_or(CHANGED)?;
+        self.gate()?;
+        self.checked_direction(
+            r,
+            selected.grants(),
+            selected.expires(),
+            &self.pair.as_ref().ok_or(CHANGED)?.peer().fingerprint()?,
+        )
+    }
+
+    fn checked_direction(
+        &self,
+        r: &Value,
+        grants: Grants,
+        expires: Instant,
+        fingerprint: &str,
+    ) -> Result<Direction> {
+        if !self.scope.grants(grants).pages
+            || self.sending
+            || self.pending.is_some()
+            || self.control.is_empty()
+            || r["control"] != self.control
+            || Instant::now() >= expires
+            || fingerprint.is_empty()
+            || r["fingerprint"] != fingerprint
+        {
+            return Err(CHANGED);
+        }
+        serde_json::from_value::<Direction>(r["direction"].clone()).map_err(|_| CHANGED)
+    }
+
+    fn take_draft(&mut self, r: &Value) -> Option<Pending> {
+        self.pending.take_if(|p| p.token == r["token"])
+    }
+
     fn authorize(&mut self, action: &str, r: &Value, revision: u64) -> Result<Value> {
-        let v = self.review.take().ok_or(CHANGED)?;
+        let v = self
+            .review
+            .take_if(|v| r["grant"] == v.token)
+            .ok_or(CHANGED)?;
         if v.deadline <= Instant::now()
             || v.revision != revision
-            || r["grant"] != v.token
             || v.action != action
             || r["confirmed"] != true
         {
@@ -718,6 +810,7 @@ impl Peer {
                     | "peer_exchange"
                     | "peer_receive"
                     | "peer_focus"
+                    | "peer_page"
                     | "peer_select"
                     | "peer_forget"
                     | "peer_trust"
@@ -732,13 +825,23 @@ impl Peer {
             } else if s.call(json!({"type":"foreground"}))?["active"] != true {
                 return Err(CHANGED);
             }
+            let mut deadline = Instant::now() + Duration::from_secs(45);
+            if action == "peer_page" {
+                self.page_direction(&r["params"])?;
+                deadline = deadline
+                    .min(self.selected.as_ref().ok_or(CHANGED)?.expires())
+                    .min(self.gate()?.expires());
+            }
+            if action == "peer_select" {
+                Scope::choose(&r["params"])?;
+            }
             let grant = token()?;
             self.review = Some(Review {
                 token: grant.clone(),
                 action: action.to_string(),
                 parameters: r["params"].clone(),
                 revision: s.revision,
-                deadline: Instant::now() + Duration::from_secs(45),
+                deadline,
             });
             return Ok(Some(json!({"grant":grant})));
         }
@@ -770,6 +873,7 @@ impl Peer {
                 | "peer_exchange"
                 | "peer_receive"
                 | "peer_focus"
+                | "peer_page"
                 | "peer_select"
                 | "peer_forget"
                 | "peer_trust"
@@ -791,7 +895,7 @@ impl Peer {
             return Ok(Some(self.state()));
         }
         if kind == "peer_decline" {
-            self.pending = None;
+            let _ = self.take_draft(r);
             return Ok(Some(self.state()));
         }
         self.refresh_allowed(s, r)?;
@@ -821,7 +925,8 @@ impl Peer {
                 confirm(r)?;
                 let selected = self.selected.as_ref().ok_or(CHANGED)?;
                 let ticket = r["ticket"].as_str().ok_or(CHANGED)?;
-                if r["control"] != self.control
+                if self.scope != Scope::Reviewed
+                    || r["control"] != self.control
                     || !selected
                         .choices()
                         .iter()
@@ -919,16 +1024,24 @@ impl Peer {
                     self.shared = offer;
                     self.status = "等待这台电脑。失焦、锁定或手动停止都会关闭接收。";
                 } else {
+                    let scope = Scope::choose(r)?;
                     let channel = Channel::new(pair, ip, remote)?;
+                    let channel = if scope == Scope::Text {
+                        channel.only_drafts()
+                    } else {
+                        channel
+                    };
                     self.begin(s, ip, Some(remote), WINDOW);
+                    self.scope = scope;
                     self.channel = Some(channel);
                     self.send(Command::Select {}, post)?;
                 }
             }
             "peer_preview" => {
                 let target = self.selected.as_ref().ok_or(CHANGED)?;
-                if !target.grants().text
+                if !self.scope.grants(target.grants()).text
                     || r["control"] != self.control
+                    || r["edit"].as_str().and_then(|v| v.parse::<u64>().ok()) != Some(s.edit)
                     || r["text"] != s.scratch
                     || s.scratch.trim().is_empty()
                     || s.scratch.len() > 16384
@@ -938,6 +1051,9 @@ impl Peer {
                 let token = token()?;
                 self.pending = Some(Pending {
                     token: token.clone(),
+                    view: s.view,
+                    edit: s.edit,
+                    control: self.control.clone(),
                     text: s.scratch.clone(),
                     expires: target
                         .expires()
@@ -949,8 +1065,10 @@ impl Peer {
             }
             "peer_confirm" => {
                 confirm(r)?;
-                let p = self.pending.take().ok_or(CHANGED)?;
-                if p.token != r["token"]
+                let p = self.take_draft(r).ok_or(CHANGED)?;
+                if p.view != s.view
+                    || p.edit != s.edit
+                    || p.control != self.control
                     || p.expires <= Instant::now()
                     || s.scratch != p.text
                     || self.control != r["control"]
@@ -960,16 +1078,13 @@ impl Peer {
                 self.send(Command::Draft { text: p.text }, post)?;
             }
             "peer_page" => {
-                if r["control"] != self.control || self.selected.is_none() {
-                    return Err(CHANGED);
-                }
-                let direction = serde_json::from_value::<Direction>(r["direction"].clone())
-                    .map_err(|_| CHANGED)?;
+                confirm(r)?;
+                let direction = self.page_direction(r)?;
                 self.send(Command::Page { direction }, post)?;
             }
             "peer_accept_page" => {
-                let (token, request) = self.page.take().ok_or(CHANGED)?;
-                if token != r["token"] || !self.receiver.is_some_and(|g| g.pages) {
+                let request = take_page(&mut self.page, r)?;
+                if !self.receiver.is_some_and(|g| g.pages) {
                     return Err(CHANGED);
                 }
                 let direction = request.direction().ok_or(CHANGED)?;
@@ -1040,6 +1155,163 @@ mod tests {
         assert!(next.check().is_ok());
         gate.incoming(&json!({"type":"lock"}));
         assert!(next.check().is_err());
+    }
+
+    #[test]
+    fn only_text_never_inherits_the_peers_control_grants() -> Result<()> {
+        assert!(Scope::choose(&json!({})).is_err());
+        assert!(Scope::choose(&json!({"textOnly":"no"})).is_err());
+        for offered in [
+            Grants::default(),
+            Grants {
+                text: true,
+                pages: false,
+            },
+            Grants {
+                text: false,
+                pages: true,
+            },
+            Grants {
+                text: true,
+                pages: true,
+            },
+        ] {
+            assert_eq!(Scope::Off.grants(offered), Grants::default());
+            assert_eq!(
+                Scope::Text.grants(offered),
+                Grants {
+                    text: offered.text,
+                    pages: false
+                }
+            );
+            assert_eq!(Scope::Reviewed.grants(offered), offered);
+        }
+        let mut peer = Peer::default();
+        peer.scope = Scope::choose(&json!({"textOnly":true}))?;
+        assert!(peer.scope.allows(&Command::Draft {
+            text: "sample".into()
+        }));
+        assert!(peer.state()["textOnly"] == true);
+        for op in [
+            Command::Focus {
+                ticket: "test".into(),
+            },
+            Command::Page {
+                direction: Direction::Previous,
+            },
+            Command::Page {
+                direction: Direction::Next,
+            },
+        ] {
+            assert!(!peer.scope.allows(&op));
+            assert!(peer.send(op, Arc::new(|_| panic!("unapproved"))).is_err());
+        }
+        peer.stop(false);
+        assert_eq!(peer.scope, Scope::Off);
+        assert!(!peer.scope.allows(&Command::Draft { text: "old".into() }));
+        Ok(())
+    }
+    #[test]
+    fn an_arrow_alone_is_never_a_reviewed_page_change() -> Result<()> {
+        let mut p = Peer::default();
+        let r =
+            json!({"type":"peer_page","direction":"previous","control":"fresh","confirmed":true});
+        assert!(p.authorize("peer_page", &r, 4).is_err());
+        p.review = Some(Review {
+            action: "peer_page".into(),
+            parameters: json!({"control":"orig","direction":"next","fingerprint":"exact"}),
+            ..proof()
+        });
+        assert!(p.authorize("peer_page", &r, 4).is_err());
+        assert!(
+            p.authorize("peer_page", &json!({"grant":"old","confirmed":true}), 4)
+                .is_err()
+        );
+        let mut attempt = r.clone();
+        attempt["grant"] = json!("once");
+        let actual = p.authorize("peer_page", &attempt, 4)?;
+        assert_eq!(actual["direction"], "next");
+        assert_eq!(actual["control"], "orig");
+        assert_eq!(actual["fingerprint"], "exact");
+        assert!(p.authorize("peer_page", &attempt, 4).is_err());
+        assert!(p.page_direction(&actual).is_err());
+        Ok(())
+    }
+
+    fn pending(token: &str) -> Pending {
+        Pending {
+            token: token.into(),
+            text: "draft".into(),
+            edit: 1,
+            view: 1,
+            control: "live".into(),
+            expires: Instant::now() + Duration::from_secs(10),
+        }
+    }
+    #[test]
+    fn old_confirm_or_decline_cannot_take_the_next_page_or_draft() -> Result<()> {
+        let mut p = Peer::default();
+        p.pending = Some(pending("new"));
+        let mut page = Some(("new".to_owned(), Direction::Next));
+        for token in ["old", "bad", ""] {
+            let stale = json!({"token":token});
+            assert!(p.take_draft(&stale).is_none());
+            assert!(take_page(&mut page, &stale).is_err());
+        }
+        let fresh = json!({"token":"new"});
+        assert_eq!(take_page(&mut page, &fresh)?, Direction::Next);
+        assert_eq!(p.take_draft(&fresh).ok_or(CHANGED)?.text, "draft");
+        assert!(p.take_draft(&fresh).is_none() && take_page(&mut page, &fresh).is_err());
+        Ok(())
+    }
+    #[test]
+    fn one_page_requires_a_current_sender_receiver_and_direction() -> Result<()> {
+        let mut p = Peer::default();
+        p.scope = Scope::Reviewed;
+        p.control = "live".into();
+        let grants = Grants {
+            text: true,
+            pages: true,
+        };
+        let until = Instant::now() + Duration::from_secs(15);
+        let r = json!({"direction":"next","control":"live","fingerprint":"matched"});
+        let check = |peer: &Peer| peer.checked_direction(&r, grants, until, "matched");
+        assert_eq!(check(&p)?, Direction::Next);
+        assert!(
+            p.checked_direction(&r, grants, Instant::now(), "matched")
+                .is_err()
+        );
+        assert!(p.checked_direction(&r, grants, until, "other").is_err());
+        assert!(
+            p.checked_direction(
+                &r,
+                Grants {
+                    text: true,
+                    pages: false
+                },
+                until,
+                "matched"
+            )
+            .is_err()
+        );
+        let mut altered = r.clone();
+        altered["direction"] = json!("key");
+        assert!(
+            p.checked_direction(&altered, grants, until, "matched")
+                .is_err()
+        );
+        p.sending = true;
+        assert!(check(&p).is_err());
+        p.sending = false;
+        p.pending = Some(pending("draft"));
+        assert!(check(&p).is_err());
+        p.pending = None;
+        p.scope = Scope::Text;
+        assert!(check(&p).is_err());
+        p.scope = Scope::Reviewed;
+        p.control = "fresh".into();
+        assert!(check(&p).is_err());
+        Ok(())
     }
 
     #[test]

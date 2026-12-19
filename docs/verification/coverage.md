@@ -90,7 +90,7 @@
 | F01 | 接入 | [发现、手动地址、双向配对和移除信任](../../crates/moteshift/src/link/identity.rs) | 两台真机换网络、错指纹及重装待验 | T26 |
 | F02 | 有限 | [显式切换对端与主动回到本机](../../apps/desktop/src/peer.rs) | 受一次会话、前台和闲置期限限制 | T27 |
 | F03 | 接入 | [核对后进入对端待采用区](../../apps/desktop/src/peer.rs) | 对方需要确认，不自动写入其他应用 | T27 |
-| F04 | 有限 | [仅转发受限页面选择](../../crates/moteshift/src/link/route.rs) | 不发送任意系统按键，UU 待验 | T27 |
+| F04 | 有限 | [逐次核对翻页与单次切窗](../engineering/link.md) | 仅传草稿禁止控制，未发送系统按键，UU 待验 | T27 |
 | F05 | 有限 | [单独核准的加密语音通路](../../crates/moteshift/src/link/wire/sound.rs) | 两端真实虚拟音频设备和首尾音待验 | T11 T27 |
 | F07 | 延后 | [不发网络唤醒指令](../product/overview.md) | 另评网卡、电源状态和授权方式 | T29 |
 
@@ -122,7 +122,7 @@
 | I01 | 接入 | [通用和两端平台覆盖](../../apps/desktop/ui/layers.js) | 实测设置迁移、同键冲突及保留键 | T04 T31 |
 | I02 | 接入 | [本机直连，无需硬件中继](../../apps/desktop/src/peer.rs) | 双向网络、配对和重连待真机验证 | T26 |
 | I03 | 有限 | [显示本机、收件机和控制状态](../../apps/desktop/ui/peer.js) | 对方切出前台时不继续业务控制 | T27 |
-| I04 | 有限 | [仅在轻遥前台处理按键](../engineering/controls.md) | UU 直通需人工核对，无自动模式检测，未证明远控链路全程隔离 | T28 |
+| I04 | 有限 | [方向键本机处理和仅传草稿](../engineering/link.md) | UU 直通需人工核对，无自动模式检测，未证明远控链路全程隔离 | T28 |
 | I05 | 接入 | [有限时间保留失败音频，手动核对重试](../../apps/desktop/src/media/providers.rs) | 不自动换云服务，未知外部接收不能召回 | T10 T16 T30 |
 | I06 | 有限 | [应用清单、手动隐私与失焦停止并清理](../../apps/desktop/src/session.rs) | 无法识别的远程内容仍须人工限制 | T16 T27 T30 T34 |
 | I07 | 接入 | [对代码词、数字和否定等差异提示](../../crates/moteshift/src/text.rs) | 不保证识别纠错覆盖所有术语 | T17 |

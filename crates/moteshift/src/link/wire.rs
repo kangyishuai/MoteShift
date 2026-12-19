@@ -346,6 +346,12 @@ impl Channel {
             sender: Sender::new()?,
         })
     }
+    /// Irreversibly narrow this sending channel before selecting a peer.
+    /// An offer of additional permissions cannot upgrade any future order.
+    pub fn only_drafts(mut self) -> Self {
+        self.sender = self.sender.only_drafts();
+        self
+    }
     /// Freeze a release or confirmation before handing it to a worker.
     pub fn prepare(
         &self,

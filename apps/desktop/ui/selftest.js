@@ -169,6 +169,15 @@ async function checkLocalView(){
     await denied('player_command',{action:'list',confirmed:true});
     await denied('peer_windows',{confirmed:true,revision:state.revision});
     await denied('peer_focus',{confirmed:true,revision:state.revision});
+    check(validPageReply({direction:'previous',remaining:1000},50),'fresh-page');
+    for(const result of [null,{}, {direction:'up',remaining:900},{direction:'next',remaining:1251},
+        {direction:'next',remaining:50},{direction:'previous',remaining:'900'}]){
+        check(!validPageReply(result,50),'ambiguous-page');
+    }
+    const pageGrant={selected:{text:true,pages:true},control:'round',other:{print:'tag'},textOnly:false};
+    check(pageAllowed(pageGrant,'round')&&!pageAllowed(pageGrant,'old')&&!pageAllowed({...pageGrant,sending:true},'round'),'one-direction');
+    check(!pageControls({...pageGrant,textOnly:true})&&!pageControls({...pageGrant,textOnly:undefined})&&pageControls(pageGrant).includes('sendPage'),'peer-text-only');
+    await denied('peer_page',{direction:'next',control:'round',revision:state.revision,confirmed:true});
     await denied('peer_prepare',{revision:state.revision});
     await denied('inputs');
     await denied('destination_list',{confirmed:true,revision:state.revision});
