@@ -4,7 +4,11 @@
 
 用一只小米蓝牙遥控器 2 Pro（RC003），在 Mac 和 Windows 之间切窗口、口述文字、查看编程助手待办。
 
-**项目处于开发准备阶段。** 现有内容包括产品规格、调研证据、验收场景、工程工具和空的 Rust 工作区。没有可下载的客户端。CI 只检查这些准备材料，设备和服务兼容性均待实测。
+**项目处于 M0 可行性验证阶段。** 在一台 Mac 上，方向键和 OK 可以辨认。前台面板确认 1 次，背景假草稿收到 0 次回车。遥控器麦克风已完成一次本地短测。当前普通权限下独占失败，后台确认保持关闭。Windows 还没有实机结果。
+
+[阅读本轮证据](docs/verification/m0.md) · [复测方法与限制](docs/verification/m0-runbook.md) · [当前技术决定](docs/decisions/0004-m0.md)
+
+仓库提供共享策略、离线回放及独立诊断程序。没有可下载的正式客户端，尚未开放系统改键、自动发消息、远端审批或真实听写。
 
 ## 希望怎么用
 
@@ -33,7 +37,7 @@ python3 tools/dev.py doctor
 python3 tools/dev.py check
 ```
 
-Windows 可使用 `py -3 -X utf8 tools/dev.py check`。只检查规格和文件边界可用 `python3 tools/dev.py verify`。上述命令不会连接遥控器、读取私人会话、访问模型服务或发布软件。
+Mac 需要 Command Line Tools，Windows 需要 Visual Studio C++ x64 构建工具和 Windows SDK。Windows 可使用 `py -3 -X utf8 tools/dev.py check`。逐案查看回放结果可用 `python3 tools/dev.py m0`。只检查规格和文件边界可用 `python3 tools/dev.py verify`。上述命令不会连接遥控器、读取私人会话、访问模型服务或发布软件。
 
 ## 使用边界
 

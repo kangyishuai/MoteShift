@@ -1,6 +1,6 @@
 # 轻遥 MoteShift
 
-**RC003 控制 Mac 与 Windows 的产品与技术基线**　｜　2026-12-19　｜　准备阶段
+**RC003 控制 Mac 与 Windows 的产品与技术基线**　｜　2026-12-19　｜　设计基线　·　[M0 验证进度](../verification/m0.md)
 
 ## 一次按键，只做一件事
 

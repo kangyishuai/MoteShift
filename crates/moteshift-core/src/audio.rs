@@ -1,0 +1,276 @@
+//! Bounded 16 kHz mono PCM feasibility model. The caller supplies synthetic frames.
+//! No hardware, codec, third-party service, background task or wall clock.
+
+use crate::input::Lease;
+use std::collections::VecDeque;
+
+/// One segment of a single connection. IDs must increase within the epoch.
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub struct Stream {
+    /// Connection generation.
+    pub epoch: u64,
+    /// Segment identifier.
+    pub segment: u64,
+}
+
+/// A 20 ms block. The queue accepts at most 160 ms on either side.
+pub struct Frame {
+    /// Recording of origin.
+    pub stream: Stream,
+    /// Sequence starting at zero.
+    pub sequence: u64,
+    /// 320 signed samples.
+    pub pcm: [i16; 320],
+}
+
+const CAPACITY: usize = 8;
+
+#[derive(Default)]
+struct Queue {
+    data: VecDeque<Frame>,
+    next: u64,
+}
+
+impl Queue {
+    fn push(&mut self, frame: Frame) -> bool {
+        if frame.sequence != self.next || self.data.len() >= CAPACITY {
+            return false;
+        }
+        let Some(next) = self.next.checked_add(1) else {
+            return false;
+        };
+        self.next = next;
+        self.data.push_back(frame);
+        true
+    }
+}
+
+/// Explicit gesture selection. A second notification for one physical press
+/// must reuse its stream and must not toggle a second time.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Mode {
+    /// Hold down, release to finish.
+    Hold,
+    /// User opted into a source verified to continue after release.
+    Toggle,
+}
+
+/// Capture, ordered drain, final recognition or terminal state.
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
+pub enum State {
+    /// No pending callbacks apply.
+    #[default]
+    Idle,
+    /// Frames are accepted from one source.
+    Recording,
+    /// Source is closed, cancellation can still discard the tail.
+    Draining,
+    /// Only a current final result is eligible.
+    AwaitingFinal,
+}
+
+/// Sender for one recording path. No fallback to a second microphone.
+#[derive(Default)]
+pub struct Sender {
+    active: Option<(Stream, Mode)>,
+    high_water: Option<Stream>,
+    state: State,
+    queue: Queue,
+}
+
+impl Sender {
+    /// Open a fresh segment. Neither duplicate starts nor new starts may
+    /// overwrite a recording being drained. The epoch is locally monotonic.
+    pub fn start(&mut self, stream: Stream, mode: Mode) -> bool {
+        if self.state != State::Idle
+            || stream.epoch == 0
+            || stream.segment == 0
+            || self
+                .high_water
+                .is_some_and(|last| (stream.epoch, stream.segment) <= (last.epoch, last.segment))
+        {
+            return false;
+        }
+        self.high_water = Some(stream);
+        self.active = Some((stream, mode));
+        self.state = State::Recording;
+        self.queue = Queue::default();
+        true
+    }
+
+    /// Observable state for the current path.
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    /// Reject wrong-stream and duplicate frames. Overflow or an actual gap
+    /// invalidates the segment instead of silently truncating a word.
+    pub fn capture(&mut self, frame: Frame) -> bool {
+        let id = frame.stream;
+        if self.state != State::Recording
+            || self.active.is_none_or(|(s, _)| s != id)
+            || frame.sequence < self.queue.next
+        {
+            return false;
+        }
+        if !self.queue.push(frame) {
+            self.cancel(id);
+            return false;
+        }
+        true
+    }
+
+    /// Normal finish. A physical release does not stop an opted-in toggle.
+    pub fn finish(&mut self, stream: Stream, mode: Mode) -> bool {
+        if self.active != Some((stream, mode)) || self.state != State::Recording {
+            return false;
+        }
+        self.state = if self.queue.data.is_empty() {
+            State::AwaitingFinal
+        } else {
+            State::Draining
+        };
+        true
+    }
+
+    /// Take one still-authorized frame at the upload boundary. Cancellation
+    /// invalidates the rest of the queue, even during drain.
+    pub fn upload(&mut self, stream: Stream) -> Option<Frame> {
+        if self.active.is_none_or(|(s, _)| s != stream) {
+            return None;
+        }
+        let frame = self.queue.data.pop_front()?;
+        if self.state == State::Draining && self.queue.data.is_empty() {
+            self.state = State::AwaitingFinal;
+        }
+        Some(frame)
+    }
+
+    /// Resolve normal completion once. An empty recording never makes a draft.
+    pub fn accept_final(&mut self, stream: Stream) -> bool {
+        if self.state != State::AwaitingFinal || self.active.is_none_or(|(s, _)| s != stream) {
+            return false;
+        }
+        let has_data = self.queue.next > 0;
+        self.cancel(stream);
+        has_data
+    }
+
+    /// Cancel, panic, revoke and privacy denial all enter this terminal path.
+    pub fn cancel(&mut self, stream: Stream) -> bool {
+        // A cancellation can overtake its own queued start. Retire its ID
+        // without allowing it to cancel another active recording.
+        if stream.epoch != 0
+            && stream.segment != 0
+            && self
+                .high_water
+                .is_none_or(|last| (stream.epoch, stream.segment) > (last.epoch, last.segment))
+        {
+            self.high_water = Some(stream);
+        }
+        if self.active.is_none_or(|(s, _)| s != stream) {
+            return false;
+        }
+        self.active = None;
+        self.state = State::Idle;
+        self.queue = Queue::default();
+        true
+    }
+}
+
+/// Independent receiving boundary for one connection. A lost cancellation
+/// cannot extend authority beyond the last valid lease.
+pub struct Receiver {
+    lease: Lease,
+    stream: Option<Stream>,
+    queue: Queue,
+}
+
+impl Receiver {
+    /// Begin one verified connection.
+    pub fn new(epoch: u64) -> Self {
+        Self {
+            lease: Lease::new(epoch),
+            stream: None,
+            queue: Queue::default(),
+        }
+    }
+
+    /// Start a segment using the receiver's local deadline.
+    pub fn open(&mut self, id: Stream, now: u64, deadline: u64) -> bool {
+        self.tick(now);
+        if !self.lease.begin(id.epoch, id.segment, now, deadline) {
+            return false;
+        }
+        self.stream = Some(id);
+        self.queue = Queue::default();
+        true
+    }
+
+    /// Extend only the same segment before expiry.
+    pub fn renew(&mut self, id: Stream, seq: u64, now: u64, deadline: u64) -> bool {
+        self.tick(now);
+        self.lease.renew(id.epoch, id.segment, seq, now, deadline)
+    }
+
+    /// Drop the queue at or after the deadline, including when the control
+    /// message was lost. The caller should also schedule an expiration timer.
+    pub fn tick(&mut self, now: u64) {
+        if self.lease.tick(now).is_some() {
+            self.stream = None;
+            self.queue = Queue::default();
+        }
+    }
+
+    /// Stop this stream only. A delayed stop cannot invalidate the next one.
+    pub fn cancel(&mut self, id: Stream) {
+        if self.lease.release(id.epoch, id.segment) {
+            self.stream = None;
+            self.queue = Queue::default();
+        }
+    }
+
+    /// Check identity and sequence before queuing for delivery.
+    pub fn receive(&mut self, frame: Frame, now: u64) -> bool {
+        self.tick(now);
+        let id = frame.stream;
+        if self.stream != Some(id) || frame.sequence < self.queue.next {
+            return false;
+        }
+        if !self.queue.push(frame) {
+            self.cancel(id);
+            return false;
+        }
+        true
+    }
+
+    /// Recheck the lease immediately before final handoff.
+    pub fn deliver(&mut self, now: u64) -> Option<Frame> {
+        self.tick(now);
+        self.queue.data.pop_front()
+    }
+}
+
+/// Whether release of this external host's trigger could submit the prefix.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum HostMode {
+    /// Verified to remain a draft.
+    Draft,
+    /// A separate risk confirmation is required for this known mode.
+    Direct,
+    /// Trigger semantics unverified. Only navigate.
+    Unknown,
+}
+
+impl HostMode {
+    /// The UI must not trigger a host on evidence of calibration alone.
+    pub fn may_trigger(self, confirmed_direct: bool) -> bool {
+        self == Self::Draft || (self == Self::Direct && confirmed_direct)
+    }
+}
+
+/// A non-empty payload may only go to its original approved endpoint. A
+/// redirect, including a same-host hop, requires a new explicit decision.
+pub fn permits_payload(approved: u64, destination: u64, redirect: bool) -> bool {
+    approved != 0 && approved == destination && !redirect
+}

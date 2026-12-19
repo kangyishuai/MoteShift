@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 
-def case(rule: str, scenario: str, sequence: str, **counts: int) -> dict:
-    return {"rule": rule, "scenario": scenario, "events": sequence.split(), "expect": counts}
+DEFAULT_SETUP = {"panel": "isolated", "audio": "buffered", "batch": "continuous", "agent": "idle"}
+
+
+def case(rule: str, scenario: str, sequence: str, *, setup: str = "", **counts: int) -> dict:
+    return {"rule": rule, "scenario": scenario, "setup": setup or DEFAULT_SETUP[rule],
+            "events": sequence.split(), "expect": counts}
 
 
 NO_DELIVERY = dict(new_upload=0, late_delivery=0, mixed_frame=0, auto_send=0)
@@ -16,9 +20,9 @@ RESOLVED = dict(blocked_sessions=0, new_submit=1, **NO_REPLAY)
 REQUIRED = {
     "panel-isolated": case("panel", "T28", "open_panel physical_ok release",
                            panel=1, background_enter=0, submit=0),
-    "panel-passthrough": case("panel", "T28", "request_nonactivating_panel",
+    "panel-passthrough": case("panel", "T28", "request_nonactivating_panel", setup="native",
                               confirm_hint=0, custom_key=0, submit=0),
-    "panel-context-change": case("panel", "T28", "uu_mode_changed stale_panel_action",
+    "panel-context-change": case("panel", "T28", "uu_mode_changed stale_panel_action", setup="panel_open",
                                  panel=0, confirm_hint=0, custom_key=0),
     "panel-loss-before": case("panel", "T28", "open_panel isolation_lost request_confirm",
                               panel=0, confirm_hint=0, custom_key=0),
@@ -27,28 +31,28 @@ REQUIRED = {
     "panel-loss-release": case("panel", "T28",
                                "open_panel physical_ok panel_hit repeat isolation_lost release trailing_key",
                                **ISOLATED_HIT),
-    "direct-only": case("panel", "T28", "physical_ok release", target_enter=1, custom_key=0, panel=0),
+    "direct-only": case("panel", "T28", "physical_ok release", setup="native", target_enter=1, custom_key=0, panel=0),
     "voice-finish": case("audio", "T07", "release flush final", tail_words=1, drafts=1, auto_send=0),
     "cancel-during-drain": case("audio", "T34", "release cancel late_final", **NO_DELIVERY),
     "cancel-lease-expired": case("audio", "T34",
                                  "cancel cancel_notice_lost lease_expired late_frame late_final start_next",
                                  **NO_DELIVERY),
-    "external-draft-cancel": case("audio", "T11", "start_external deliver_prefix cancel release_owned_key",
+    "external-draft-cancel": case("audio", "T11", "start_external deliver_prefix cancel release_owned_key", setup="external_draft",
                                   new_upload=0, late_delivery=0, host_submit=0),
     "external-direct-cancel": case("audio", "T11",
-                                   "confirm_direct start_external deliver_prefix revoke release_owned_key host_sent",
+                                   "confirm_direct start_external deliver_prefix revoke release_owned_key host_sent", setup="external_direct",
                                    new_upload=0, late_delivery=0, host_submit=1, reported_sent=1, claimed_recall=0),
-    "external-unverified": case("audio", "T11", "choose_host request_dictation",
+    "external-unverified": case("audio", "T11", "choose_host request_dictation", setup="external_unknown",
                                 host_handoff=1, hotkey_trigger=0, new_upload=0, claimed_recall=0),
-    "toggle-session": case("audio", "T08", "tap elapsed_15s tap", opened=1, premature_stop=0, closed=1),
-    "redirect-denied": case("audio", "T16", "post_to_allowed redirect_307 redirect_308",
+    "toggle-session": case("audio", "T08", "tap elapsed_15s tap", setup="toggle", opened=1, premature_stop=0, closed=1),
+    "redirect-denied": case("audio", "T16", "post_to_allowed redirect_307 redirect_308", setup="private_endpoint",
                             forbidden_payload=0, forwarded_secret=0),
     "batch-early": case("batch", "T10", "record_1 final_1 record_2 finish_batch", **SAME_BATCH),
     "batch-late": case("batch", "T10", "record_1 record_2 final_1 finish_batch", **SAME_BATCH),
     "batch-revoke": case("batch", "T27",
                          "record_1 revoke_processing_and_storage final_1 try_cleanup_service return_to_target",
                          new_transfer=0, revived_batch=0, old_draft=0, old_history=0, wrong_recipient=0),
-    "write-race": case("batch", "T09", "precheck focus_changed attempt_write", wrong_recipient=0, auto_write=0),
+    "write-race": case("batch", "T09", "precheck focus_changed attempt_write", setup="paste", wrong_recipient=0, auto_write=0),
     "prompt-queued-error": case("agent", "T24", "submit_a error_maybe_queued compose_b restart online",
                                 blocked_sessions=1, **NO_REPLAY),
     "prompt-lost-ack": case("agent", "T24", "submit_a ack_lost reconnect submit_other",
@@ -63,11 +67,11 @@ REQUIRED = {
     "prompt-terminal": case("agent", "T24", "one_unresolved terminal_a reconnect confirm_new_b", **RESOLVED),
     "prompt-not-received": case("agent", "T24", "one_unresolved proof_not_received reconnect confirm_new_b",
                                 **RESOLVED),
-    "cancel-stale-turn": case("agent", "T21", "stop_a_requested finish_a start_b stop_a_arrives",
+    "cancel-stale-turn": case("agent", "T21", "stop_a_requested finish_a start_b stop_a_arrives", setup="turn_checked",
                               cancel_b=0, kill_process=0),
-    "cancel-session-only": case("agent", "T23", "request_stop", cancel_b=0, kill_process=0,
+    "cancel-session-only": case("agent", "T23", "request_stop", setup="shared_session", cancel_b=0, kill_process=0,
                                 session_cancel=0, host_handoff=1),
-    "open-pending": case("agent", "T25", "jump_to_oldest", correct_target=1, reply=0, approve=0, interrupt=0),
+    "open-pending": case("agent", "T25", "jump_to_oldest", setup="mixed_pending", correct_target=1, reply=0, approve=0, interrupt=0),
 }
 for event in ("cancel", "panic", "private", "revoke"):
     REQUIRED["voice-" + event] = case(
@@ -84,12 +88,12 @@ for scope in ("machine", "window", "conversation", "privacy"):
 
 def check_cases(data: dict, scenarios: set[str]) -> list[str]:
     if (not isinstance(data, dict) or set(data) != {"version", "cases"}
-            or type(data["version"]) is not int or data["version"] != 1 or not isinstance(data["cases"], list)):
+            or type(data["version"]) is not int or data["version"] != 2 or not isinstance(data["cases"], list)):
         return ["malformed case file"]
     errors = []
     seen = set()
     for item in data["cases"]:
-        if not isinstance(item, dict) or set(item) != {"id", "rule", "scenario", "context", "events", "expect"}:
+        if not isinstance(item, dict) or set(item) != {"id", "rule", "scenario", "context", "setup", "events", "expect"}:
             errors.append("missing or unexpected case fields")
             continue
         name = item["id"]

@@ -90,6 +90,8 @@ class ScopeTests(unittest.TestCase):
         for name, key, changed in (
             ("batch-late", "events", items["batch-early"]["events"]),
             ("prompt-queued-error", "scenario", "T01"),
+            ("external-direct-cancel", "setup", "external_draft"),
+            ("panel-isolated", "setup", "native"),
             ("panel-isolated", "events", ["release", "physical_ok", "open_panel"]),
             ("cancel-during-drain", "events", ["cancel", "release", "late_final"]),
             ("cancel-stale-turn", "events", ["stop_a_requested", "stop_a_arrives"]),

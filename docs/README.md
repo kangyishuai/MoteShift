@@ -1,6 +1,6 @@
 # 轻遥文档导航
 
-从[产品基线](product/overview.md)开始。想看结论可先读第一页和[四条规则](product/safety.md)。准备开发时从[首轮计划](engineering/roadmap.md)选择一个可单独验收的目标。
+从[产品基线](product/overview.md)开始。想看结论可先读第一页和[四条规则](product/safety.md)。开发前先看[M0 首轮证据](verification/m0.md)，再从[当前计划](engineering/roadmap.md)选择一个可单独验收的目标。
 
 | 文档 | 负责回答的问题 |
 |---|---|
@@ -11,6 +11,7 @@
 | [助手与语音](product/agents.md) | 五个助手的实际接口、模型服务和 W01 至 W12 的流程设计 |
 | [架构](engineering/architecture.md) · [决定记录](decisions/README.md) | 共享逻辑、平台责任、如何更换实现 |
 | [编码规范](engineering/coding.md) · [工程安全](engineering/security.md) | 代码质量、权限、依赖与数据生命周期 |
+| [M0 首轮证据](verification/m0.md) · [复测方法](verification/m0-runbook.md) | 本机实测、合成案例、失败项、权限和回退方式 |
 | [测试计划](verification/README.md) · [37 个场景](verification/scenarios.md) | 单元测试、接口测试、两端实机验证和证据 |
 | [发布与恢复](engineering/release.md) | 何时允许正式打包，如何验证、签名和退回 |
 | [调研](research/projects.md) · [检索记录](research/queries.tsv) | 哪些结论有来源，哪些只是候选线索 |

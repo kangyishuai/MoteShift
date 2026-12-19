@@ -12,6 +12,7 @@ from pathlib import Path
 import history
 import project_checks
 import release
+import replay
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,7 +54,7 @@ def rust() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=["doctor", "verify", "staged", "test", "rust", "check",
+    parser.add_argument("task", choices=["doctor", "verify", "staged", "test", "rust", "check", "m0",
                                         "history-check", "pre-push", "source-check", "release-check"])
     parser.add_argument("--manifest", type=Path, help="local evidence manifest for release-check")
     args = parser.parse_args()
@@ -75,12 +76,18 @@ def main() -> int:
             run("cargo", "--version")
             run("cargo", "fmt", "--version")
             run("cargo", "clippy", "--version")
-        if task in {"verify", "staged", "check", "source-check", "release-check"}:
+        if task in {"verify", "staged", "check", "m0", "source-check", "release-check"}:
             verify(task == "staged")
         if task in {"test", "check"}:
             run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-v")
         if task in {"rust", "check"}:
             rust()
+        if task in {"m0", "check"}:
+            replay.run(environment(), verbose=task == "m0")
+            if sys.platform == "darwin":
+                run(sys.executable, "-B", "tools/mac_probe.py", "self-test")
+            elif sys.platform == "win32":
+                run(sys.executable, "-B", "tools/windows_probe.py", "self-test")
         if task == "source-check":
             print("Source-only archive verified:", release.verify_archive(), "paths")
         if task == "release-check":
@@ -88,7 +95,7 @@ def main() -> int:
             print("Manifest and digest checks only. Signatures and approval still require human review.")
         print(f"OK: {task}. No hardware test or release performed.")
         return 0
-    except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as exc:
         print(f"STOP: {exc}", file=sys.stderr)
         return 1
 
