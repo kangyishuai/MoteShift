@@ -7,7 +7,9 @@ import json
 import os
 import plistlib
 from pathlib import Path
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -21,12 +23,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def checked(*cmd, **kwargs):
-    return subprocess.run(cmd, env=dev.environment(), check=True, **kwargs)
+    environment = dev.environment()
+    environment["CARGO_NET_OFFLINE"] = "true"
+    if sys.platform == "darwin":
+        environment["MACOSX_DEPLOYMENT_TARGET"] = "14.0"
+    return subprocess.run(cmd, env=environment, check=True, **kwargs)
 
 
 def notices(destination: Path, host: str) -> None:
     meta = json.loads(checked("cargo", "metadata", "--format-version=1", "--filter-platform", host,
-                              "--locked", cwd=ROOT, stdout=subprocess.PIPE).stdout)
+                              "--locked", "--offline", cwd=ROOT, stdout=subprocess.PIPE).stdout)
     groups = []
     for dep in sorted(meta["packages"], key=lambda row: (row["name"], row["version"])):
         if not dep["source"]:
@@ -45,7 +51,8 @@ def notices(destination: Path, host: str) -> None:
 def smoke(program: Path) -> None:
     """Require the built program, resources and child launch path to agree."""
     for mode, seconds in [("--native-test", 45), ("--self-test", 60), ("--resident-test", 90)]:
-        checked(program, mode, timeout=seconds)
+        with tempfile.TemporaryDirectory(prefix="mote smoke ") as cwd:
+            checked(program.resolve(strict=True), mode, timeout=seconds, cwd=Path(cwd))
 
 
 def mac(root: Path, binary: Path, host: str) -> Path:
@@ -75,7 +82,6 @@ def mac(root: Path, binary: Path, host: str) -> Path:
     notices(resources / "ThirdPartyNotices.txt", host)
     checked("codesign", "--force", "--sign", "-", app)
     checked("codesign", "--verify", "--strict", app)
-    smoke(program)
     return app
 
 
@@ -85,52 +91,179 @@ def windows(root: Path, binary: Path, host: str) -> Path:
     shutil.copy2(binary, folder / "MoteShift.exe")
     (folder / "MoteShift.ico").write_bytes(icon.windows())
     notices(folder / "ThirdPartyNotices.txt", host)
-    smoke(folder / "MoteShift.exe")
     return folder
+
+
+# This is the exact development bundle contract, not a general ZIP extractor.
+MAC = "MoteShift.app"
+WIN = "MoteShift"
+PROGRAMS = {MAC: "Contents/MacOS/MoteShift", WIN: "MoteShift.exe"}
+REQUIRED = {
+    MAC: {PROGRAMS[MAC], "Contents/Info.plist", "Contents/_CodeSignature/CodeResources",
+          "Contents/Resources/MoteShift.icns", "Contents/Resources/ThirdPartyNotices.txt"},
+    WIN: {PROGRAMS[WIN], "MoteShift.ico", "ThirdPartyNotices.txt"},
+}
+
+
+def inventory(app: Path) -> dict[str, tuple[int, str]]:
+    """Reject omissions, unexpected files, links and untracked metadata."""
+    if app.name not in REQUIRED or app.is_symlink() or not app.is_dir():
+        raise ValueError("Unexpected package root")
+    expected = REQUIRED[app.name]
+    directories = {folder for file in expected for folder in Path(file).parents}
+    result = {}
+    for path in app.rglob("*"):
+        relative = path.relative_to(app)
+        details = path.lstat()
+        if path.is_symlink() or getattr(details, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("Links are not allowed in the package")
+        if path.is_dir() and relative in directories:
+            continue
+        if (relative.as_posix() not in expected or not stat.S_ISREG(details.st_mode)
+                or details.st_size == 0 or details.st_nlink != 1):
+            raise ValueError("Unexpected, empty or linked file in the package")
+        result[path.relative_to(app.parent).as_posix()] = (details.st_size, file_hash(path))
+    if len(result) != len(expected):
+        raise ValueError("Missing program, resources, licensing information or signature")
+    return result
+
+
+def check_binary(app: Path, debug: bool) -> None:
+    """Check the intended architecture and Mac resource seal on the delivered copy."""
+    program = app / PROGRAMS[app.name]
+    if app.name == MAC:
+        if not program.stat().st_mode & stat.S_IXUSR:
+            raise ValueError("Mac executable bit is missing")
+        with (app / "Contents/Info.plist").open("rb") as stream:
+            info = plistlib.load(stream)
+        if (info.get("CFBundleExecutable") != program.name
+                or info.get("CFBundleIdentifier") != "io.github.kangyishuai.MoteShift"
+                or info.get("LSMinimumSystemVersion") != "14.0"):
+            raise ValueError("Mac Info.plist does not describe the package")
+        arch = checked("lipo", "-archs", program, stdout=subprocess.PIPE, text=True).stdout.strip()
+        load = checked("otool", "-l", program, stdout=subprocess.PIPE, text=True).stdout
+        if arch != "arm64" or not re.search(r"(?m)^\s*minos\s+14\.0(?:\.0)?\s*$", load):
+            raise ValueError("Expected macOS arm64 with a deployment target of 14.0")
+        checked("codesign", "--verify", "--strict", app)
+    else:
+        # Bounded DOS, COFF and PE32+ fields. No dependency on Visual Studio PATH.
+        with program.open("rb") as stream:
+            header = stream.read(64)
+            if len(header) != 64 or not header.startswith(b"MZ"):
+                raise ValueError("Missing Windows executable header")
+            offset = int.from_bytes(header[60:64], "little")
+            if not 64 <= offset <= program.stat().st_size - 24:
+                raise ValueError("Invalid Windows executable offset")
+            stream.seek(offset)
+            coff = stream.read(24)
+            if len(coff) != 24 or coff[:6] != b"PE\x00\x00\x64\x86":
+                raise ValueError("Expected Windows x64")
+            length = int.from_bytes(coff[20:22], "little")
+            sections = int.from_bytes(coff[6:8], "little")
+            if not 1 <= sections <= 96 or length < 112 or offset + 24 + length + 40 * sections > program.stat().st_size:
+                raise ValueError("Incomplete Windows optional header or section table")
+            optional = stream.read(112)
+            if optional[:2] != b"\x0b\x02" or int.from_bytes(optional[68:70], "little") != (3 if debug else 2):
+                raise ValueError("Expected PE32+ with the selected desktop subsystem")
+
+
+def check_contents(archive: Path, expected: dict[str, tuple[int, str]]) -> None:
+    """Only the known regular files at their exact paths may reach extraction."""
+    with zipfile.ZipFile(archive) as package:
+        members = package.infolist()
+        if len(members) != len(expected) or {m.filename for m in members} != set(expected):
+            raise ValueError("Unexpected, missing or duplicate ZIP entries")
+        for member in members:
+            size, _ = expected[member.filename]
+            kind = stat.S_IFMT(member.external_attr >> 16)
+            if (member.orig_filename != member.filename or member.is_dir() or member.file_size != size
+                    or kind not in {0, stat.S_IFREG} or member.flag_bits & 1
+                    or member.compress_type != zipfile.ZIP_DEFLATED):
+                raise ValueError("Unexpected ZIP entry type, path, size or encoding")
+        if package.testzip() is not None:
+            raise ValueError("Package CRC mismatch")
+
+
+def verify_copy(archive: Path, app: Path, expected: dict[str, tuple[int, str]], debug: bool) -> None:
+    """Unpack into a new path. Never run a changed or unverified copy."""
+    check_contents(archive, expected)
+    with tempfile.TemporaryDirectory(prefix="mote check ", dir=archive.parent.parent) as raw:
+        root = Path(raw)
+        if app.name == MAC:
+            checked("ditto", "-x", "-k", archive, root)
+        else:
+            with zipfile.ZipFile(archive) as package:
+                package.extractall(root)
+        copy = root / app.name
+        if list(root.iterdir()) != [copy] or inventory(copy) != expected:
+            raise ValueError("Unpacked files differ from the verified development bundle")
+        check_binary(copy, debug)
+        smoke(copy / PROGRAMS[app.name])
+
+
+def package(app: Path, archive: Path, debug: bool) -> None:
+    expected = inventory(app)
+    check_binary(app, debug)
+    smoke(app / PROGRAMS[app.name])
+    if inventory(app) != expected:
+        raise ValueError("Program changed during launch verification")
+    # Explicit regular files avoid copying arbitrary Finder metadata or extended
+    # attributes. The ZIP writer records the Mac executable's Unix permission bits.
+    with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as stream:
+        for name in sorted(expected):
+            stream.write(app.parent / name, name)
+    verify_copy(archive, app, expected, debug)
+    if inventory(app) != expected:
+        raise ValueError("Program changed while packaging")
+    print(f"Verified {len(expected)} files, architecture and all launch checks after extraction.")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--debug", action="store_true", help="use the debug profile for a fast local smoke build")
+    parser.add_argument("--verify-only", action="store_true", help="exercise ZIP delivery in temporary storage, then discard")
     args = parser.parse_args()
     if sys.platform not in {"darwin", "win32"}:
         raise ValueError("Build on macOS arm64 or Windows x64")
     details = checked("rustc", "-vV", cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8").stdout
-    host = next(x.partition(": ")[2] for x in details.splitlines() if x.startswith("host: "))
-    if host not in {"aarch64-apple-darwin", "x86_64-pc-windows-msvc"}:
+    host = next((x.partition(": ")[2] for x in details.splitlines() if x.startswith("host: ")), None)
+    apple = sys.platform == "darwin"
+    if host != ("aarch64-apple-darwin" if apple else "x86_64-pc-windows-msvc"):
         raise ValueError("Unsupported development host")
     profile = "debug" if args.debug else "release"
-    command = ["cargo", "build", "--locked", "-p", "moteshift-desktop", "--message-format=json-render-diagnostics"]
+    command = ["cargo", "build", "--locked", "--offline", "-p", "moteshift-desktop",
+               "--message-format=json-render-diagnostics"]
     if not args.debug:
         command.append("--release")
     result = checked(*command, cwd=ROOT, stdout=subprocess.PIPE)
     records = (json.loads(line) for line in result.stdout.splitlines())
-    binary = Path(next(r["executable"] for r in records
-                       if r.get("executable") and r.get("target", {}).get("name") == "moteshift-desktop"))
-    sha = checked("git", "rev-parse", "--short=12", "HEAD", cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()
-    name = "macos-arm64" if sys.platform == "darwin" else "windows-x64"
-    base = ROOT / "outputs" / "builds" / name
-    base.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=base) as directory:
+    binaries = [Path(r["executable"]) for r in records
+                if r.get("executable") and r.get("target", {}).get("name") == "moteshift-desktop"]
+    if len(binaries) != 1 or not binaries[0].is_file() or binaries[0].is_symlink():
+        raise ValueError("Expected one desktop executable")
+    binary = binaries[0]
+    name = "macos-arm64" if apple else "windows-x64"
+    sha = "check"
+    base = None
+    if not args.verify_only:
+        sha = checked("git", "rev-parse", "--short=12", "HEAD", cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()
+        base = ROOT / "outputs" / "builds" / name
+        base.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="mote-build-", dir=base) as directory:
         scratch = Path(directory)
-        app = mac(scratch, binary, host) if sys.platform == "darwin" else windows(scratch, binary, host)
-        final = base / f"{sha}-{profile}-{file_hash(binary)[:10]}"
-        if final.exists():
-            raise ValueError(f"Already built. Kept the previous folder intact: {final}")
+        app = mac(scratch, binary, host) if apple else windows(scratch, binary, host)
         staged = scratch / "bundle"
         staged.mkdir()
         app = app.rename(staged / app.name)
         archive = staged / f"MoteShift-{name}-{sha}.zip"
-        if sys.platform == "darwin":
-            checked("ditto", "-c", "-k", "--keepParent", app, archive)
-        else:
-            with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as stream:
-                for item in sorted(app.iterdir()):
-                    stream.write(item, item.relative_to(staged))
-        with zipfile.ZipFile(archive) as package:
-            if package.testzip() is not None:
-                raise ValueError("Package CRC mismatch")
+        package(app, archive, args.debug)
         (staged / "SHA256SUMS").write_text(f"{file_hash(archive)}  {archive.name}\n", encoding="utf-8")
+        if base is None:
+            print("Temporary ZIP verified. No bundle saved or published.")
+            return 0
+        final = base / f"{sha}-{profile}-{file_hash(binary)[:10]}"
+        if final.exists() or final.is_symlink():
+            raise ValueError(f"Already built. Kept the previous folder intact: {final}")
         staged.rename(final)
         print(final / app.name)
         print(final / archive.name)
@@ -140,5 +273,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+    except (OSError, ValueError, zipfile.BadZipFile, plistlib.InvalidFileException,
+            subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         sys.exit(f"STOP: {exc}")
