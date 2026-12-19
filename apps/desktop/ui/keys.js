@@ -10,12 +10,6 @@ function keySettings(){
         field('急停',input('stopKey',osKeys()+'F8','','readonly'))+'</div>'+
         '<div class="actions end">'+btn('shortcuts',on?'停用两组快捷键':'开启快捷键',on?'close':'bolt','',!on&&state.private?'disabled':'')+'</div></section>';
 }
-function batteryText(){
-    const value=voiceStatus.battery,age=voiceStatus.batteryAge;
-    if(value==null||!device.matched)return '电量未知 · 连接语音服务后尝试读取';
-    const at=new Date(Date.now()-Number(age||0)*1000);
-    return (value<=20?'电量偏低 · ':'电量 ')+value+'% · '+at.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'})+' 读取';
-}
 function checkRows(){
     if(!checkRun)return '';
     const hardware=checkRun.hid?.rows||[];

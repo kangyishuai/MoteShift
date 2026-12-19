@@ -90,7 +90,7 @@ struct Recording {
         pcm.clear();
     }
 
-    bool feedOnly=false;
+    bool feedOnly=false,batteryOnly=false;
     int holdSeconds=45;
     std::chrono::steady_clock::time_point armedAt=std::chrono::steady_clock::now();
     uint32_t sequence=0;
@@ -121,8 +121,15 @@ struct Recording {
             emit(reinterpret_cast<const uint8_t*>(raw.data()),raw.size());
         }catch(...){}
     }
+    void finishBattery(int value) {
+        if(!batteryOnly||finished.exchange(true))return;
+        JsonObject event;put(event,L"type",L"battery_result");put(event,L"job",job);
+        if(value>=0&&value<=100&&!cancelled&&active())event.SetNamedValue(L"value",JsonValue::CreateNumberValue(value));
+        send(event);
+    }
     void abort(std::wstring_view reason){
         revoke();erase();
+        if(batteryOnly){finishBattery(-1);return;}
         if(!finished.exchange(true))state(L"cancelled",reason);
     }
     void emitBlock(){
@@ -274,12 +281,21 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
     if(kind==L"speech_stop"){
         return stopReading()?done():error(L"未确认停读");
     }
+    if(kind==L"battery_stop"){
+        if(capture&&capture->batteryOnly&&capture->job==request.GetNamedString(L"job",L"").c_str()){
+            // This read has no audio inputs or notification subscriptions.
+            // Retire its UI slot now. The worker owns any in-flight OS call.
+            capture->revoke();
+            capture->finished=true;
+        }
+        return done();
+    }
     if(kind==L"voice_cancel"){
         if(capture && (!request.HasKey(L"job") || capture->job==request.GetNamedString(L"job").c_str())) capture->revoke();
         return stopReading()?done():error(L"未确认停读");
     }
     if(kind==L"voice_finish"){
-        if(!capture||capture->finished||capture->cancelled||capture->job!=request.GetNamedString(L"job",L"").c_str())
+        if(!capture||capture->batteryOnly||capture->finished||capture->cancelled||capture->job!=request.GetNamedString(L"job",L"").c_str())
             return error(L"本次电脑麦克风已结束");
         ULONGLONG empty=0;
         if(!capture->finishAt.compare_exchange_strong(empty,GetTickCount64()))return error(L"正在收尾");
@@ -295,6 +311,14 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
             ?done():error(L"朗读失败");
     }
     if(!isFront() || (capture&&!capture->finished))return error(L"请回到轻遥并等待上一段停止");
+    if(kind==L"battery_start"){
+        if(speaker&&speaker->WaitUntilDone(0)!=S_OK)return error(L"请先结束朗读");
+        auto power=std::make_shared<Recording>(callback,std::wstring(request.GetNamedString(L"job")));
+        power->batteryOnly=true;
+        capture=power;
+        mote_ble::start(power);
+        return done();
+    }
     if(!stopReading())return error(L"请确认系统已停读");
     auto op=std::make_shared<Recording>(callback,std::wstring(request.GetNamedString(L"job")));
     if(request.GetNamedString(L"source")==L"computer"){

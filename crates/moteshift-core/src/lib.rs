@@ -6,6 +6,7 @@ mod contracts;
 
 pub mod agent;
 pub mod audio;
+pub mod battery;
 pub mod draft;
 pub mod input;
 pub mod live;

@@ -382,7 +382,7 @@ impl Media {
             self.capture = Some(id.clone());
             self.phase = "connecting".into();
             self.label = "正在核对本机实时服务，麦克风尚未开启".into();
-            self.battery = None;
+            self.meter.reset();
             self.live.active = Some(Running {
                 plan,
                 job: id.clone(),

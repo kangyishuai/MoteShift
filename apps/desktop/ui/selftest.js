@@ -121,6 +121,12 @@ async function checkLocalView(){
     check((await api('shortcut_state')).value==='off','idle-hotkey');
     await denied('shortcut_save',{value:'M',confirmed:true});
     await denied('practice_start',{confirmed:true});
+    for(const type of ['battery_prepare','battery_read'])await denied(type,{revision:state.revision,confirmed:true,token:'test'});
+    check(batteryLabel({value:0,age:0,low:true}).value===0,'battery-zero');
+    check(batteryLabel({value:100,age:119999}).value===100,'battery-full');
+    for(const meter of [{},{value:255,age:0},{value:-1,age:0},{value:0.5,age:0},{value:20,age:-1},{value:80,age:120000}]){
+        check(batteryLabel(meter).value==null,'battery-invalid');
+    }
     const bindings=state.preferences.bindings;
     bindings['global:left:tap']='home';
     bindings[targetOS()+':left:tap']='practice';

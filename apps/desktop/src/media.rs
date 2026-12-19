@@ -1,4 +1,5 @@
 //! Local speech workspace. Audio never crosses into the WebView.
+mod battery;
 mod computer;
 mod destination;
 mod diagnostics;
@@ -133,7 +134,7 @@ pub struct Media {
     label: String,
     phase: String,
     level: u64,
-    battery: Option<(u8, Instant)>,
+    meter: battery::Meter,
     workers: BTreeMap<(String, u32), Arc<Permit>>,
     pub gate: Gate,
     pub entered: u64,
@@ -193,12 +194,8 @@ impl Media {
                 "risk":risk,"changes":s.changes,"error":s.failure,"adopted":s.adopted,"capturing":self.capture.as_ref()==Some(&s.job),
                 "deferred":s.deferred(),"retry":!s.token.stopped()&&s.failure.is_some() && s.sample.is_some() && s.started.elapsed()<KEEP})
         }).collect();
-        let battery = self
-            .battery
-            .filter(|(_, time)| time.elapsed() < Duration::from_secs(120))
-            .map(|(v, t)| (v, t.elapsed().as_secs()));
         json!({"type":"voice","live":self.live.status(),"observation":self.observation.get().to_string(),"computer":self.computer.as_ref().map(computer::Panel::info),"speech":self.narration.state(),"destination":self.destination.summary(),"probe":self.probe.as_ref().map(providers::Probe::status),"group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
-            "label":self.label,"level":self.level,"rows":rows,"battery":battery.map(|t|t.0),"batteryAge":battery.map(|t|t.1)})
+            "label":self.label,"level":self.level,"rows":rows,"meter":self.meter.state()})
     }
     pub fn deadline(&self) -> Option<Instant> {
         self.slots
@@ -227,7 +224,7 @@ impl Media {
             .chain(self.editor.deadline())
             .chain(self.computer.as_ref().map(computer::Panel::deadline))
             .chain(self.mics.as_ref().map(|v| v.until))
-            .chain(self.battery.map(|(_, t)| t + Duration::from_secs(120)))
+            .chain(self.meter.deadline())
             .min()
     }
     pub fn expire(&mut self, session: &Session) {
@@ -266,12 +263,7 @@ impl Media {
         {
             self.preview = None;
         }
-        if self
-            .battery
-            .is_some_and(|(_, t)| t.elapsed() >= Duration::from_secs(120))
-        {
-            self.battery = None;
-        }
+        self.meter.expire(session);
         if let Some(job) = self.capture.clone()
             && self
                 .slots
@@ -305,6 +297,9 @@ impl Media {
     }
     #[cfg(any(target_os = "macos", windows))]
     pub fn command_ready(&self) -> bool {
+        !self.battery_busy() && self.media_idle()
+    }
+    fn media_idle(&self) -> bool {
         !self.editor_busy()
             && !self.capturing()
             && !self.has_input()
@@ -319,7 +314,8 @@ impl Media {
     }
 
     pub fn needs_foreground(&self) -> bool {
-        self.editor_busy()
+        self.battery_busy()
+            || self.editor_busy()
             || self.capture.is_some()
             || self.has_input()
             || self.speech_active()
@@ -360,6 +356,7 @@ impl Media {
         self.cancel_stream(session, "实时听写已停止");
         self.live.retire();
         self.editor.stop();
+        self.forget_battery(session);
         self.input = None;
         self.end_panel(session, "已停止");
         if self.mics.take().is_some() {
@@ -401,7 +398,6 @@ impl Media {
         if clear {
             self.slots.clear();
             self.book = Book::default();
-            self.battery = None;
         }
         self.level = 0;
         self.label = "已停止".into();
@@ -609,6 +605,11 @@ impl Media {
         let Some(job) = event["job"].as_str() else {
             return Ok(false);
         };
+        if event["type"] == "battery_result" {
+            return Ok(self.meter.result(session, event, received, &self.gate, || {
+                Self::require_front(session).is_ok()
+            }));
+        }
         if self.capture.as_deref() != Some(job) || session.locked || session.no_retention() {
             return Ok(false);
         }
@@ -656,15 +657,13 @@ impl Media {
                 }
                 self.level = event["level"].as_f64().unwrap_or(0.).clamp(0., 100.) as u64;
                 if phase == "cancelled" {
+                    self.meter.reset();
                     self.capture = None;
                     self.cancel_take(job);
                 }
             }
             Some("battery") => {
-                self.battery = event["value"]
-                    .as_u64()
-                    .filter(|v| *v <= 100)
-                    .map(|v| (v as u8, Instant::now()));
+                self.capture_battery(event, received);
             }
             Some("pcm") => {
                 self.capture = None;
@@ -1015,7 +1014,7 @@ impl Media {
                     self.append(session, service, hints, String::new())?
                 };
                 if p.microphone == "remote" {
-                    self.battery = None;
+                    self.meter.reset();
                 }
                 self.capture = Some(id.clone());
                 if let Some(endpoint) = endpoint {

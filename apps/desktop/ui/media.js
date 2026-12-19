@@ -56,7 +56,7 @@ function voiceEvent(event){
         $('#segments').hidden=!hasSegments();
         refreshLive(previous);
     }
-    if($('#battery'))$('#battery').textContent=batteryText();
+    batteryNotice(event.meter);
     return true;
 }
 function sourceSummary(kind){

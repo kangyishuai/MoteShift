@@ -134,6 +134,9 @@ impl Gate {
             Some("lock" | "private" | "emergency" | "rollback" | "import_apply" | "save") => {
                 self.revoke()
             }
+            Some("battery_drop") => {
+                self.invalidate(false, |p| p.service == "@battery" && r["token"] == p.job)
+            }
             Some("editor_drop") => {
                 self.invalidate(false, |p| p.service == "@editor" && r["token"] == p.job)
             }
