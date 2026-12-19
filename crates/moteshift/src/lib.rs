@@ -1,4 +1,5 @@
 //! Local desktop workspace. No device access or network listeners at startup.
+pub mod activity;
 pub mod config;
 pub mod storage;
 pub mod text;
