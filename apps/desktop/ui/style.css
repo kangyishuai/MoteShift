@@ -265,3 +265,8 @@ dialog:has(#routineSteps) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
 dialog:has(#routineSteps) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
 dialog:has(#routineSteps) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
 @media(max-height:30rem){dialog:has(#routineSteps) .dialog-body{display:block;max-height:none}}
+
+#deckKeys{cursor:pointer}
+#deckKeys:focus{outline:3px solid var(--ring);background:var(--wash)}
+.progress-track{height:.45rem;border-radius:1rem;background:var(--line);overflow:hidden}
+.progress-track i{display:block;height:100%;background:var(--accent);border-radius:inherit}
