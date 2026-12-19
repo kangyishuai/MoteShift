@@ -220,6 +220,17 @@ async function checkLocalView(){
     const item={provider:'claude',reference:'synthetic-id',state:'question',title:'<b>sample</b>',project:'demo',instance:'local'};
     const list=await api('task_add',{task:item});
     check(list.items.length===1&&!list.queue,'bind');
+    const stubQueue={...list.items[0],provider:'codex',instance:'local',scope:'abcdef123456'};
+    const stubOffer={target:stubQueue,directory:'/synthetic/Work Tree',scope:stubQueue.scope,body:'<button>示例正文</button>'};
+    check(validQueueTarget(stubOffer,stubQueue)&&!validQueueTarget({...stubOffer,directory:null},stubQueue)&&
+        !validQueueTarget({...stubOffer,scope:'abcdef123457'},stubQueue),'queue-scope');
+    confirmDialog('模拟核对',queueReview(stubOffer,'草稿全文'),'测试',()=>{});
+    bindQueueReview();
+    const sendQueue=dom.dialog.querySelector('[data-action=accept]');
+    check(sendQueue.disabled&&!$('#queueVerified').checked&&!$('.queue-body button')&&$('.queue-path').textContent===stubOffer.directory,'queue-preview');
+    $('#queueVerified').click();
+    check(!sendQueue.disabled&&queueApproval(stubOffer).directory===stubOffer.directory,'queue-checked');
+    dismiss();
     board=list;page='agents';render();
     check(!$('.task-list b b')&&$('.task-list b')?.textContent===item.title,'escape');
     const key=taskKey(list.items[0]);
