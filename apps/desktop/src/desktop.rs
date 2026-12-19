@@ -47,6 +47,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/keys.js"),
     "\n",
+    include_str!("../ui/battery.js"),
+    "\n",
     include_str!("../ui/command.js"),
     "\n",
     include_str!("../ui/segments.js"),
@@ -347,6 +349,7 @@ fn open_view(
                                 | "tts_drop"
                                 | "live_drop"
                                 | "editor_drop"
+                                | "battery_drop"
                                 | "voice_unlist"
                                 | "ime_drop"
                                 | "diagnostic_drop"
@@ -479,6 +482,9 @@ fn tell(view: &Option<View>, event: Value) {
 }
 
 fn verify_bridge() -> Result<()> {
+    if crate::session::native(json!({"type":"batteryTest"}))?["ok"] != true {
+        return Err("电量与设备标识解码自测未通过");
+    }
     let probe = json!({"type":"guardTest"});
     for granted in [true, false] {
         let raw = moteshift_platform::guarded(&probe.to_string(), move || granted)?;
@@ -983,10 +989,11 @@ pub fn launch() -> Result<()> {
                     media.leave_destination(session);
                     if !session.private_context(){tell(&view,media.state());}
                 }
+                let had_battery = media.forget_battery(session);
                 if media.needs_foreground() {
                     media.stop(session, session.no_retention());
                     if !session.private_context(){tell(&view, media.state());}
-                }
+                } else if had_battery&&!session.private_context(){tell(&view, media.state());}
                 if session.no_retention() {
                     session.clear_draft();
                     tell(
@@ -1247,6 +1254,11 @@ pub fn launch() -> Result<()> {
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
                     return;
                 }
+                if cmd=="battery_drop"{
+                    if media.battery_drop(session,&request)&&!session.private_context(){tell(&view,media.state());}
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
                 if cmd=="editor_drop"{
                     media.editor_drop(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
@@ -1302,6 +1314,10 @@ pub fn launch() -> Result<()> {
                     let Some(report)=pointer.stop(session,"指针控制已结束"){tell(&view,report);}
                 if !cmd.starts_with("cable_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state") &&
                     let Some(report)=cable.stop(session,"当前操作已变化，停止转接"){tell(&view,report);}
+                // A refresh can now refer to a different physical remote, even
+                // if there is still exactly one candidate in the inventory.
+                if (cmd=="device" || (media.battery_busy()&&!matches!(cmd,"battery_prepare"|"battery_read"|"voice_state"|"snapshot"|"key_profile"|"shortcut_state"|"task_list"|"practice_summary")))
+                    &&media.forget_battery(session)&&!session.private_context(){tell(&view,media.state());}
                 let result = (|| {
                     if closing==Some(epoch)&&!matches!(cmd,"draft"|"private"|"private_clear"|"lock"|"emergency"|"voice_cancel"|"voice_discard"|"service_stop"|"cable_stop"|"routine_stop"|"pointer_stop"|"player_stop"|"speech_stop"|"practice_stop"|"task_abort"|"peer_stop"){
                         return Err("正在关闭，本次操作未开始");
@@ -1374,6 +1390,14 @@ pub fn launch() -> Result<()> {
                     }
                     media.entered=service_epoch;
                     media.speech_entered=speech_epoch;
+                    if matches!(cmd,"battery_prepare"|"battery_read"){
+                        if before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch(){
+                            return Err("请先结束双机、验键或助手任务");
+                        }
+                        let value=media.battery_request(session,&request);
+                        if (cmd=="battery_prepare"||value.is_err())&&!session.private_context(){tell(&view,media.state());}
+                        return value;
+                    }
                     if matches!(cmd,"editor_begin"|"editor_connect"|"editor_send"){
                         if before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch(){
                             return Err("请先结束其他操作，再选择编辑器");

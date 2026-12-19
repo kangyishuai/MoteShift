@@ -1,5 +1,6 @@
 // In-memory desktop capture. This header belongs to Native.m exclusively.
 #import "../m0/Signal.h"
+#import "../../Battery.h"
 #import <stdatomic.h>
 #import <IOKit/IOKitLib.h>
 #import <IOKit/IOMessage.h>
@@ -21,7 +22,7 @@ static NSUUID *chosenRemote(uint64_t *entry) {
     return [identifier isKindOfClass:NSString.class]?[[NSUUID alloc] initWithUUIDString:identifier]:nil;
 }
 
-typedef NS_ENUM(NSInteger, MSStage){ Linking,Discovering,Enabling,Waiting,Streaming,Closed };
+typedef NS_ENUM(NSInteger, MSStage){ Linking,Discovering,ReadingBattery,Enabling,Waiting,Streaming,Closed };
 @class MSRecorder;
 static MSRecorder *currentRecording;
 static AVSpeechSynthesizer *speaker;
@@ -44,6 +45,7 @@ static NSDictionary *inputInventory(void) {
 @interface MSRecorder : NSObject<CBCentralManagerDelegate,CBPeripheralDelegate,AVCaptureAudioDataOutputSampleBufferDelegate>
 - (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice feed:(BOOL)passthrough wait:(int)seconds;
 - (BOOL)owns:(NSString*)token;
+- (BOOL)ownsBattery:(NSString*)token;
 - (void)discard:(NSString*)message;
 - (void)finishComputer;
 @end
@@ -68,7 +70,10 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     __weak NSWindow *origin;
     MSStage stage;
     int holdSeconds;
-    BOOL computer,model,manufacturer,pnp,feedOnly;
+    BOOL computer,model,manufacturer,pnp,feedOnly,batteryOnly;
+    CBService *batteryService,*infoService;
+    NSMutableDictionary<NSString*,CBCharacteristic*> *identity;
+    CBCharacteristic *batteryValue;
     NSMutableData *pcm;
     unsigned pendingServices,pendingReads,streamID,frameSize,frameCount;
     Signal decoder;
@@ -108,23 +113,25 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
             [owner discard:@"收音超时，未发送本段"];
     });
 }
-- (BOOL)owns:(NSString*)token { return [job isEqual:token]; }
+- (BOOL)owns:(NSString*)token { return !batteryOnly && [job isEqual:token]; }
+- (BOOL)ownsBattery:(NSString*)token { return batteryOnly && [job isEqual:token]; }
 - (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice feed:(BOOL)passthrough wait:(int)seconds {
     job=token;
     origin=NSApp.keyWindow;
-    input=inputChoices[choice];
-    inputChoices=nil;
+    input=choice?inputChoices[choice]:nil;
+    if(![source isEqual:@"battery"])inputChoices=nil;
     computer=[source isEqual:@"computer"];
-    feedOnly=passthrough && !computer;
+    batteryOnly=[source isEqual:@"battery"];
+    feedOnly=passthrough && !computer && !batteryOnly;
     holdSeconds=!feedOnly&&!computer&&(seconds==900||seconds==3600||seconds==90000)?seconds:45;
-    pcm=[NSMutableData data];
+    if(!batteryOnly)pcm=[NSMutableData data];
     stage=Linking;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(inactive:)
         name:NSApplicationDidResignActiveNotification object:NSApp];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(inactive:)
         name:NSApplicationWillTerminateNotification object:NSApp];
-    [self state:@"connecting" label:@"正在准备收音" level:0];
-    [self expire:Linking seconds:45];
+    if(!batteryOnly)[self state:@"connecting" label:@"正在准备收音" level:0];
+    [self expire:Linking seconds:batteryOnly?10:45];
     if(computer){
         if(!input||!input.connected){[self discard:@"麦克风已变化，请重新选择"];return;}
         if(![NSBundle.mainBundle objectForInfoDictionaryKey:@"NSMicrophoneUsageDescription"]){
@@ -146,7 +153,7 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     }
     binding=chosenRemote(&bindingEntry);
     if(!binding){[self discard:@"请仅连接一只可核对的遥控器"];return;}
-    if(holdSeconds>45){
+    if(holdSeconds>45||batteryOnly){
         holdUntil=NSProcessInfo.processInfo.systemUptime+holdSeconds;
         sourcePort=IONotificationPortCreate(kIOMainPortDefault);
         if(!sourcePort){[self discard:@"暂时无法观察遥控器断连"];return;}
@@ -300,9 +307,19 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     if(stage==Closed || (stage==Linking && manager.state==CBManagerStateUnknown))return;
     if(![self live] || ![self authorized]){[self discard:@"蓝牙不可用。授权后请重新开始"];return;}
     if(stage!=Linking)return;
-    NSArray *devices=[manager retrieveConnectedPeripheralsWithServices:@[voiceUUID(1)]];
-    if(devices.count!=1){[self discard:@"未找到唯一的遥控器音频服务"];return;}
-    remote=devices.firstObject;
+    if(batteryOnly){
+        // Other paired peripherals may also expose Battery Service. Select
+        // only the one already matched to the current RC003 HID instance.
+        for(CBPeripheral *candidate in [manager retrieveConnectedPeripheralsWithServices:@[[CBUUID UUIDWithString:@"180F"]]]){
+            if(![candidate.identifier isEqual:binding])continue;
+            if(remote){[self discard:@"电量来源不唯一"];return;}
+            remote=candidate;
+        }
+    }else{
+        NSArray *devices=[manager retrieveConnectedPeripheralsWithServices:@[voiceUUID(1)]];
+        if(devices.count!=1){[self discard:@"未找到唯一的遥控器音频服务"];return;}
+        remote=devices.firstObject;
+    }
     if(![self bound]){[self discard:@"按键与声音的来源无法对应"];return;}
     remote.delegate=self;
     stage=Discovering;
@@ -313,7 +330,8 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     if(p!=remote || stage!=Discovering || ![self bound] || ![self live]){
         [m cancelPeripheralConnection:p];[self discard:@"连接已变化"];return;
     }
-    [p discoverServices:@[voiceUUID(1),[CBUUID UUIDWithString:@"180A"],[CBUUID UUIDWithString:@"180F"]]];
+    if(batteryOnly)[p discoverServices:@[[CBUUID UUIDWithString:@"180A"],[CBUUID UUIDWithString:@"180F"]]];
+    else [p discoverServices:@[voiceUUID(1),[CBUUID UUIDWithString:@"180A"],[CBUUID UUIDWithString:@"180F"]]];
 }
 - (void)centralManager:(CBCentralManager*)m didFailToConnectPeripheral:(CBPeripheral*)p error:(NSError*)error {
     (void)m;(void)p;(void)error;
@@ -326,46 +344,85 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
 - (void)peripheral:(CBPeripheral*)p didDiscoverServices:(NSError*)err {
     if(stage!=Discovering||p!=remote)return;
     if(err || ![self live] || ![self bound]){[self discard:@"无法读取设备服务"];return;}
+    unsigned infoCount=0,voiceCount=0,powerCount=0;
     for(CBService *service in p.services){
-        if([service.UUID isEqual:voiceUUID(1)]) {
+        if(!batteryOnly && [service.UUID isEqual:voiceUUID(1)]) {
+            ++voiceCount;
             pendingServices++;
             [p discoverCharacteristics:@[voiceUUID(2),voiceUUID(3),voiceUUID(4)] forService:service];
         }else if([service.UUID.UUIDString isEqual:@"180A"]){
-            pendingServices++;
+            ++infoCount;pendingServices++;infoService=service;
             [p discoverCharacteristics:@[[CBUUID UUIDWithString:@"2A24"],[CBUUID UUIDWithString:@"2A29"],[CBUUID UUIDWithString:@"2A50"]] forService:service];
         }else if([service.UUID.UUIDString isEqual:@"180F"]){
-            [p discoverCharacteristics:@[[CBUUID UUIDWithString:@"2A19"]] forService:service];
+            ++powerCount;batteryService=service;
         }
     }
-    if(pendingServices!=2)[self discard:@"设备身份或语音服务不完整"];
+    if(powerCount!=1)batteryService=nil;
+    if(infoCount!=1||(!batteryOnly&&voiceCount!=1)||(batteryOnly&&!batteryService))
+        [self discard:@"设备身份或所需服务不完整"];
 }
 - (void)peripheral:(CBPeripheral*)p didDiscoverCharacteristicsForService:(CBService*)s error:(NSError*)err {
     if(stage==Closed||p!=remote)return;
     if([s.UUID.UUIDString isEqual:@"180F"]){
-        if(!err && [self bound])for(CBCharacteristic *c in s.characteristics)
-            if([c.UUID.UUIDString isEqual:@"2A19"] && (c.properties&CBCharacteristicPropertyRead))[p readValueForCharacteristic:c];
+        if(!err && [self live] && [self bound] && model && manufacturer && pnp &&
+           s==batteryService && (!batteryOnly||stage==ReadingBattery)){
+            unsigned found=0;
+            for(CBCharacteristic *c in s.characteristics){
+                if([c.UUID.UUIDString isEqual:@"2A19"]){batteryValue=c;++found;}
+            }
+            if(found==1 && (batteryValue.properties&CBCharacteristicPropertyRead)){
+                [p readValueForCharacteristic:batteryValue];return;
+            }
+        }
+        if(batteryOnly)[self discard:@"电量不可读"];
         return;
     }
     if(err || !pendingServices || ![self live] || ![self bound]){[self discard:@"未确认蓝牙特征"];return;}
-    for(CBCharacteristic *c in s.characteristics){
-        if([c.UUID isEqual:voiceUUID(2)])tx=c;
-        else if([c.UUID isEqual:voiceUUID(3)])audio=c;
-        else if([c.UUID isEqual:voiceUUID(4)])ctl=c;
-        else if([s.UUID.UUIDString isEqual:@"180A"] && (c.properties&CBCharacteristicPropertyRead)){
-            pendingReads++;
-            [p readValueForCharacteristic:c];
+    if(s==infoService){
+        if(identity){[self discard:@"设备信息重复"];return;}
+        identity=[NSMutableDictionary dictionary];
+        for(CBCharacteristic *c in s.characteristics){
+            NSString *key=c.UUID.UUIDString;
+            if(![@[@"2A24",@"2A29",@"2A50"] containsObject:key])continue;
+            if(identity[key] || !(c.properties&CBCharacteristicPropertyRead)){
+                [self discard:@"设备身份特征不唯一或不可读"];return;
+            }
+            identity[key]=c;
         }
-    }
+        if(identity.count!=3){[self discard:@"设备身份不完整"];return;}
+        pendingReads=3;
+        for(NSString *key in @[@"2A24",@"2A29",@"2A50"]){
+            if(![self live]||![self bound]){[self discard:@"设备或权限已变化"];return;}
+            [p readValueForCharacteristic:identity[key]];
+        }
+    }else if(!batteryOnly && [s.UUID isEqual:voiceUUID(1)]){
+        for(CBCharacteristic *c in s.characteristics){
+            if([c.UUID isEqual:voiceUUID(2)]&&!tx)tx=c;
+            else if([c.UUID isEqual:voiceUUID(3)]&&!audio)audio=c;
+            else if([c.UUID isEqual:voiceUUID(4)]&&!ctl)ctl=c;
+            else if([c.UUID isEqual:voiceUUID(2)]||[c.UUID isEqual:voiceUUID(3)]||[c.UUID isEqual:voiceUUID(4)]){
+                [self discard:@"语音特征不唯一"];return;
+            }
+        }
+    }else{[self discard:@"返回了其他设备服务"];return;}
     pendingServices--;
     [self verify];
 }
 - (void)verify {
     if(stage!=Discovering||pendingServices||pendingReads)return;
-    if(![self bound] || ![self live] || !model || !manufacturer || !pnp ||
-       !(tx.properties&CBCharacteristicPropertyWriteWithoutResponse) ||
+    if(![self bound] || ![self live] || !model || !manufacturer || !pnp){
+        [self discard:@"未确认遥控器身份"];return;
+    }
+    if(batteryOnly){
+        if(!batteryService){[self discard:@"未发现电量服务"];return;}
+        stage=ReadingBattery;
+        [self expire:ReadingBattery seconds:5];
+    }else if(!(tx.properties&CBCharacteristicPropertyWriteWithoutResponse) ||
        !(ctl.properties&CBCharacteristicPropertyNotify) || !(audio.properties&CBCharacteristicPropertyNotify)){
         [self discard:@"当前设备身份或语音特征不匹配"];return;
     }
+    if(batteryService)[remote discoverCharacteristics:@[[CBUUID UUIDWithString:@"2A19"]] forService:batteryService];
+    if(batteryOnly)return;
     stage=Enabling;
     [self expire:Enabling seconds:10];
     [remote setNotifyValue:YES forCharacteristic:ctl];
@@ -397,19 +454,30 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     const uint8_t *b=data.bytes;
     NSUInteger n=data.length;
     if([c.UUID.UUIDString isEqual:@"2A19"]){
-        if(!err && n==1 && b[0]<=100 && [self bound])emitEvent(@{@"type":@"battery",@"job":job,@"value":@(b[0])});
+        BOOL valid=!err && c==batteryValue && c.service==batteryService && model && manufacturer && pnp &&
+                   ms_battery_level(b,n)>=0 && [self bound] && remote.state==CBPeripheralStateConnected;
+        if(batteryOnly){
+            if(!valid||stage!=ReadingBattery){[self discard:@"未收到可用电量"];return;}
+            NSDictionary *reply=@{@"type":@"battery_result",@"job":job,@"value":@(b[0])};
+            [self close];emitEvent(reply);
+        }else if(valid)emitEvent(@{@"type":@"battery",@"job":job,@"value":@(b[0])});
         return;
     }
     if(err || !n){[self discard:@"蓝牙数据不完整"];return;}
-    if(stage==Discovering && [c.service.UUID.UUIDString isEqual:@"180A"]){
+    if(stage==Discovering && c.service==infoService){
+        if(!pendingReads||identity[c.UUID.UUIDString]!=c||![self bound]){
+            [self discard:@"设备身份回执不匹配"];return;
+        }
+        [identity removeObjectForKey:c.UUID.UUIDString];
         NSString *value=[[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
                         stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if([c.UUID.UUIDString isEqual:@"2A24"])model=[@[@"RC003",@"RC003-MS"] containsObject:value.uppercaseString?:@""];
         if([c.UUID.UUIDString isEqual:@"2A29"])manufacturer=[value.uppercaseString isEqual:@"MIOM"]||[value.uppercaseString containsString:@"XIAOMI"];
-        if([c.UUID.UUIDString isEqual:@"2A50"])pnp=n==7&&(b[0]==1||b[0]==2)&&b[1]==23&&b[2]==39&&b[3]==184&&b[4]==50;
-        if(pendingReads)pendingReads--;
+        if([c.UUID.UUIDString isEqual:@"2A50"])pnp=ms_rc003_pnp(b,n);
+        pendingReads--;
         [self verify];return;
     }
+    if(batteryOnly){[self discard:@"电量核对意外中断"];return;}
     if(c==ctl){
         if(b[0]==11 && stage==Enabling){
             if(n<9||b[1]!=1||b[2]!=0||!(b[3]==2||b[3]==3)||b[4]!=3||b[5]!=0||b[6]!=120||![self bound]){
@@ -470,6 +538,10 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
 }
 - (void)discard:(NSString*)message {
     if(stage==Closed)return;
+    if(batteryOnly){
+        NSDictionary *result=@{@"type":@"battery_result",@"job":job};
+        [self close];emitEvent(result);return;
+    }
     if(feedOnly)emitEvent(@{@"type":@"feedAbort",@"job":job});
     NSDictionary *reply=@{@"type":@"capture",@"phase":@"cancelled",@"label":message,@"job":job,@"level":@0};
     [self close];
@@ -490,7 +562,7 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
         AVCaptureSession *s=capture;
         dispatch_async(audioQueue,^{[s stopRunning];});
     }
-    if([self authorized] && remote.state==CBPeripheralStateConnected){
+    if(!batteryOnly && [self authorized] && remote.state==CBPeripheralStateConnected){
         if(streamID && [self bound] && remote.canSendWriteWithoutResponse){
             const uint8_t stop[]={13,(uint8_t)streamID};
             [remote writeValue:[NSData dataWithBytes:stop length:2] forCharacteristic:tx type:CBCharacteristicWriteWithoutResponse];
@@ -538,7 +610,19 @@ static NSDictionary *voiceAction(NSDictionary *r) {
         speech.voice=[AVSpeechSynthesisVoice voiceWithLanguage:@"zh-CN"];
         [speaker speakUtterance:speech];return ok();
     }
+    if([cmd isEqual:@"battery_stop"]){
+        if([currentRecording ownsBattery:r[@"job"]])[currentRecording discard:@"已取消电量核对"];
+        return ok();
+    }
+    if([cmd isEqual:@"battery_start"]){
+        if(currentRecording||!NSApp.active||!NSApp.keyWindow||speaker.isSpeaking||speaker.isPaused)return fail(@"请先回到轻遥并结束其他操作");
+        if(CBManager.authorization!=CBManagerAuthorizationAllowedAlways)return fail(@"蓝牙未授权");
+        currentRecording=[MSRecorder new];
+        [currentRecording begin:@"battery" job:r[@"job"] input:nil feed:NO wait:0];
+        return ok();
+    }
     if([cmd isEqual:@"voice_start"]){
+        if(![r[@"source"] isEqual:@"remote"]&&![r[@"source"] isEqual:@"computer"])return fail(@"请选择收音设备");
         if(currentRecording||!NSApp.active||!NSApp.keyWindow)return fail(@"请先回到轻遥并结束上一段");
         if(!stopReading())return fail(@"请确认系统已停读");
         currentRecording=[MSRecorder new];

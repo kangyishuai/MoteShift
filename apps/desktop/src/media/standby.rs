@@ -43,7 +43,7 @@ impl Media {
         let job = self.append(session, selected(session, "asr")?, vec![], String::new())?;
         let pos = self.index(&job)?;
         self.slots[pos].wait = Some(wait);
-        self.battery = None;
+        self.meter.reset();
         self.capture = Some(job.clone());
         self.phase = "connecting".into();
         self.label = "正在核对遥控器".into();

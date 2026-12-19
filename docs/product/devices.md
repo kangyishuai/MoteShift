@@ -19,6 +19,10 @@
 
 **重要反例。** [OpenRemoteAssistant 的设备检查](https://github.com/ru-gong/OpenRemoteAssistant/blob/6fd396b651355df6622c06c1f11c46a18666d889/apps/macos/Sources/DeviceProfile.swift#L52-L72) 固定了软件 A.7.0.6。[议题 1](https://github.com/ru-gong/OpenRemoteAssistant/issues/1) 报告的样机是固件 2671、软件 A.7.0.7，曾被拒绝绑定，后经作者之外的本地试验可收音。多个变量同时改变，不能认定某一种缓冲策略就是修复。轻遥对新组合只开放识别与无副作用的探测，按能力逐项放行。首轮样机也报告了固件 2671 与软件 A.7.0.7。其余组合仍需分别验证。
 
+### 轻遥如何查看电量
+
+[独立读取](../engineering/controls.md)只核对已连接的一只设备，不开启语音、配对、扫描或后台轮询。核实身份与[电池服务](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/BAS_v1.1/out/en/index-en.html)后才显示这次读数。两分钟有效期和 20% 提醒线是产品选择。真正的可读性、变化速率和断连表现仍需在每种固件、适配器和系统上分别核对。
+
 ### 13 个物理位置怎么查
 
 这是测试候选清单，键值供辨认用。以眼前这只遥控器及其实际报告为准。参考 [按键记录](https://github.com/zmyisme/dsh-xiaomi-remote-2-pro/blob/main/docs/EVIDENCE.md)、[Windows 键值映射](https://github.com/GetSayAll/remote-mic-app-windows/blob/8466e45da8634c2104da1ca0aa85ef4d3c41d40a/crates/sayall-windows/src/raw_input.rs#L405-L434)和 [Mac 侧观察](https://github.com/kuaner/rckeys#readme)。表中每一个“可读”仍需另验能否阻断原动作。

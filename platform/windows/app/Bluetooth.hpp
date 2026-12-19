@@ -11,6 +11,7 @@ extern "C" const DEVPROPKEY* ms_container_key() noexcept;
 #include <winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h>
 #include <winrt/Windows.Devices.Enumeration.h>
 #include "../../macos/m0/Signal.h"
+#include "../../Battery.h"
 
 namespace mote_ble {
 using namespace winrt::Windows::Devices::Bluetooth;
@@ -140,26 +141,28 @@ struct StreamState {
 
 // Block only on the worker, never the window thread. Cancellation is best
 // effort at the OS layer; no late result is eligible to start another request.
-template<class Op> auto bounded(const Op& action) {
-    if(action.wait_for(std::chrono::seconds(5))!=AsyncStatus::Completed){
+template<class Op> auto bounded(const Op& action,Clock::time_point until=Clock::time_point::max()) {
+    auto limit=std::min(until,Clock::now()+std::chrono::seconds(5));
+    auto left=std::chrono::duration_cast<TimeSpan>(limit-Clock::now());
+    if(left<=TimeSpan::zero()||action.wait_for(left)!=AsyncStatus::Completed){
         action.Cancel();
         throw std::runtime_error("timeout");
     }
     return action.GetResults();
 }
 
-inline GattDeviceService service(BluetoothLEDevice const& remote,guid id) {
-    auto list=bounded(remote.GetGattServicesForUuidAsync(id,BluetoothCacheMode::Uncached));
+inline GattDeviceService service(BluetoothLEDevice const& remote,guid id,Clock::time_point until=Clock::time_point::max()) {
+    auto list=bounded(remote.GetGattServicesForUuidAsync(id,BluetoothCacheMode::Uncached),until);
     if(list.Status()!=GattCommunicationStatus::Success || list.Services().Size()!=1)throw std::runtime_error("service");
     return list.Services().GetAt(0);
 }
-inline GattCharacteristic channel(GattDeviceService const& s,guid id) {
-    auto found=bounded(s.GetCharacteristicsForUuidAsync(id,BluetoothCacheMode::Uncached));
+inline GattCharacteristic channel(GattDeviceService const& s,guid id,Clock::time_point until=Clock::time_point::max()) {
+    auto found=bounded(s.GetCharacteristicsForUuidAsync(id,BluetoothCacheMode::Uncached),until);
     if(found.Status()!=GattCommunicationStatus::Success||found.Characteristics().Size()!=1)throw std::runtime_error("channel");
     return found.Characteristics().GetAt(0);
 }
-inline std::string read(GattDeviceService const& serviceInfo,uint32_t id){
-    auto value=bounded(channel(serviceInfo,standard(id)).ReadValueAsync(BluetoothCacheMode::Uncached));
+inline std::string read(GattCharacteristic const& item,Clock::time_point until){
+    auto value=bounded(item.ReadValueAsync(BluetoothCacheMode::Uncached),until);
     if(value.Status()!=GattCommunicationStatus::Success||value.Value().Length()>128)throw std::runtime_error("identity");
     com_array<uint8_t> bytes;
     CryptographicBuffer::CopyToByteArray(value.Value(),bytes);
@@ -182,7 +185,7 @@ struct HidWatch {
         return ERROR_SUCCESS;
     }
     bool begin(const std::shared_ptr<Recording>& op){
-        if(!op->feedOnly&&op->holdSeconds==45)return true;
+        if(!op->feedOnly&&!op->batteryOnly&&op->holdSeconds==45)return true;
         CM_NOTIFY_FILTER filter{};
         filter.cbSize=sizeof(filter);
         filter.FilterType=CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;
@@ -202,7 +205,7 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
     GattCharacteristic control{nullptr},audio{nullptr},tx{nullptr};
     event_token ack{},frames{},accessToken{},linkToken{};
     DeviceAccessInformation access{nullptr};
-    auto setupDeadline=Clock::now()+seconds(36);
+    auto setupDeadline=op->batteryOnly?op->armedAt+seconds(30):Clock::now()+seconds(36);
     bool ok=false;
     auto same=[&](){
         GUID current{};
@@ -212,11 +215,18 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
             && uniqueKeyboard(current) && IsEqualGUID(container,current);
     };
     auto check=[&](){
-        if(Clock::now()>=setupDeadline || !same())throw std::runtime_error("cancelled");
+        try{
+            if(Clock::now()>=setupDeadline || !same())throw std::runtime_error("cancelled");
+        }catch(...){
+            // Even inside optional battery discovery, a failed identity,
+            // permission or focus check permanently retires this operation.
+            op->revoke();
+            throw;
+        }
     };
     HidWatch watcher;
     try{
-        if(!watcher.begin(op))throw std::runtime_error("device notifications");
+        if(!op->batteryOnly&&!watcher.begin(op))throw std::runtime_error("device notifications");
         check();
         access=device.DeviceAccessInformation();
         accessToken=access.AccessChanged([op](const DeviceAccessInformation&, const DeviceAccessChangedEventArgs& args){
@@ -228,22 +238,47 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
             catch(...){op->revoke();}
         });
         check();
-        auto info=service(device,standard(0x180a));
-        check();auto model=read(info,0x2a24);
-        check();auto pnp=read(info,0x2a50);
-        check();auto vendor=read(info,0x2a29);
+        auto info=service(device,standard(0x180a),setupDeadline);
+        auto field=[&](uint32_t id){
+            check();auto item=channel(info,standard(id),setupDeadline);
+            check();return read(item,setupDeadline);
+        };
+        auto model=field(0x2a24);
+        auto pnp=field(0x2a50);
+        auto vendor=field(0x2a29);
         if((model!="RC003"&&model!="RC003-MS") || (vendor!="MIOM" && vendor.find("Xiaomi")==std::string::npos)
-          || pnp.size()!=7 || (pnp[0]!=1&&pnp[0]!=2) || pnp[1]!=23 || pnp[2]!=39 ||
-             static_cast<unsigned char>(pnp[3])!=184 || pnp[4]!=50)throw std::runtime_error("profile");
+          || !ms_rc003_pnp(reinterpret_cast<const uint8_t*>(pnp.data()),pnp.size()))throw std::runtime_error("profile");
         check();
+        int level=-1;
         try{
-            auto power=read(service(device,standard(0x180f)),0x2a19);
-            if(power.size()==1 && static_cast<unsigned char>(power[0])<=100 && same()){
-                JsonObject event;put(event,L"type",L"battery");put(event,L"job",op->job);
-                event.SetNamedValue(L"value",JsonValue::CreateNumberValue(static_cast<unsigned char>(power[0])));
-                op->send(event);
+            auto battery=service(device,standard(0x180f),setupDeadline);
+            check();
+            auto power=channel(battery,standard(0x2a19),setupDeadline);
+            check();
+            auto reply=bounded(power.ReadValueAsync(BluetoothCacheMode::Uncached),setupDeadline);
+            if(reply.Status()==GattCommunicationStatus::Success&&reply.Value().Length()==1){
+                com_array<uint8_t> bytes;
+                CryptographicBuffer::CopyToByteArray(reply.Value(),bytes);
+                level=ms_battery_level(bytes.data(),bytes.size());
             }
-        }catch(...){/* Optional battery service. Missing never means zero. */}
+        }catch(...){
+            if(op->cancelled)throw;
+            // An absent optional characteristic does not disable voice.
+        }
+        check();
+        if(op->batteryOnly){
+            // No access to the voice service or notification controls.
+            if(access&&accessToken.value){access.AccessChanged(accessToken);accessToken=event_token{};}
+            if(linkToken.value){device.ConnectionStatusChanged(linkToken);linkToken=event_token{};}
+            check();
+            op->finishBattery(level);
+            return;
+        }
+        if(level>=0){
+            JsonObject event;put(event,L"type",L"battery");put(event,L"job",op->job);
+            event.SetNamedValue(L"value",JsonValue::CreateNumberValue(level));
+            op->send(event);
+        }
         check();auto voice=service(device,voiceId(1));
         check();tx=channel(voice,voiceId(2));check();audio=channel(voice,voiceId(3));check();control=channel(voice,voiceId(4));
         if(!same())throw std::runtime_error("disconnected");
@@ -334,27 +369,60 @@ inline fire_and_forget start(std::shared_ptr<Recording> op){
         if(!uniqueKeyboard(container))throw std::runtime_error("no unique keyboard");
         auto query=BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus::Connected);
         auto props=single_threaded_vector<hstring>({L"System.Devices.ContainerId",L"System.Devices.Aep.ContainerId"});
-        auto list=co_await DeviceInformation::FindAllAsync(query,props,DeviceInformationKind::AssociationEndpoint);
+        // Keep the OS object alive until completion or cancellation. A
+        // stopped battery job cannot re-enter voice or release a later job.
+        apartment_context ui;
+        HidWatch watch;
+        if(op->batteryOnly&&!watch.begin(op))throw std::runtime_error("no watcher");
+        auto until=op->armedAt+std::chrono::seconds(30);
+        auto discovery=DeviceInformation::FindAllAsync(query,props,DeviceInformationKind::AssociationEndpoint);
+        DeviceInformationCollection list{nullptr};
+        if(op->batteryOnly){
+            co_await resume_background();
+            list=bounded(discovery,until);
+            co_await ui;
+        }else list=co_await discovery;
         hstring selected;
         for(auto const& candidate:list){
             if(!candidate.Pairing().IsPaired())continue;
+            bool hit=false,conflict=false;
             for(auto name:{L"System.Devices.ContainerId",L"System.Devices.Aep.ContainerId"}){
                 auto v=candidate.Properties().TryLookup(name);
                 if(!v)continue;
                 auto property=v.try_as<IPropertyValue>();
-                if(!property || property.Type()!=PropertyType::Guid)continue;
+                if(!property||property.Type()!=PropertyType::Guid){conflict=true;continue;}
                 auto value=property.GetGuid();
-                if(IsEqualGUID(static_cast<GUID const&>(value),container)){
-                    if(!selected.empty()&&selected!=candidate.Id())throw std::runtime_error("ambiguous");
-                    selected=candidate.Id();
-                }
+                if(IsEqualGUID(static_cast<GUID const&>(value),container))hit=true;
+                else conflict=true;
             }
+            if(!hit)continue;
+            if(conflict||!selected.empty()||candidate.Id().empty())throw std::runtime_error("ambiguous");
+            selected=candidate.Id();
         }
         if(selected.empty()||!op->active()||op->cancelled)throw std::runtime_error("not found");
+        if(op->batteryOnly){
+            GUID current{};
+            if(!uniqueKeyboard(current)||!IsEqualGUID(container,current)||
+               Clock::now()>=op->armedAt+std::chrono::seconds(30)||
+               DeviceAccessInformation::CreateFromId(selected).CurrentStatus()!=DeviceAccessStatus::Allowed)
+                throw std::runtime_error("battery unavailable");
+        }
         // FromIdAsync must be initiated on the UI thread.
-        auto remote=co_await BluetoothLEDevice::FromIdAsync(selected);
-        if(!remote||!op->active()||op->cancelled)throw std::runtime_error("not connected");
-        co_await resume_background();
+        if(!op->active()||op->cancelled)throw std::runtime_error("cancelled");
+        auto opening=BluetoothLEDevice::FromIdAsync(selected);
+        BluetoothLEDevice remote{nullptr};
+        if(op->batteryOnly){
+            co_await resume_background();
+            remote=bounded(opening,until);
+        }else{
+            remote=co_await opening;
+            co_await resume_background();
+        }
+        if(!remote)throw std::runtime_error("not connected");
+        if(!op->active()||op->cancelled||remote.DeviceId()!=selected||
+           (op->batteryOnly&&Clock::now()>=until)){
+            remote.Close();throw std::runtime_error("changed");
+        }
         run(remote,op,container);
         remote.Close();
     }catch(...){
