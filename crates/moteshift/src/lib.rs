@@ -8,3 +8,5 @@ pub mod services;
 pub mod tasks;
 
 pub mod link;
+
+pub mod routines;

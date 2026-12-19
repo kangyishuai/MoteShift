@@ -1,6 +1,8 @@
 //! MoteShift desktop host. A closed settings window releases its WebView.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod actions;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod desktop;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]

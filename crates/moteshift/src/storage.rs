@@ -76,14 +76,18 @@ impl Store {
         let integrity: String = db
             .pragma_query_value(None, "quick_check", |r| r.get(0))
             .map_err(|_| BROKEN)?;
-        if !matches!(version, 1 | 2) || integrity != "ok" || !marker.is_file() {
+        if !matches!(version, 1..=3) || integrity != "ok" || !marker.is_file() {
             return Err(BROKEN);
         }
-        if version == 1 {
+        if version < 3 {
             let txn = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|_| PERSIST)?;
-            txn.execute_batch(crate::tasks::MIGRATE)
+            if version == 1 {
+                txn.execute_batch(crate::tasks::MIGRATE)
+                    .map_err(|_| BROKEN)?;
+            }
+            txn.execute_batch(crate::routines::MIGRATE)
                 .map_err(|_| BROKEN)?;
             txn.commit().map_err(|_| PERSIST)?;
         }

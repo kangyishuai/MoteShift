@@ -47,6 +47,10 @@ fn args(request: &Value) -> Result<(&str, u64)> {
 }
 
 impl Inbox {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn busy(&self) -> bool {
+        self.running.is_some() || self.permit.is_some()
+    }
     pub fn invalidate(&mut self) {
         self.permit = None;
         self.probe = None;

@@ -268,3 +268,24 @@ fn platform_overrides_and_named_layers_round_trip_while_app_rules_stay_local() -
     );
     Ok(())
 }
+
+#[test]
+fn second_schema_upgrades_once_preserving_pending_and_settings() -> Test {
+    let dir = Directory::new()?;
+    let mut initial = Store::open(&dir.0)?;
+    let (rev, mut prefs) = initial.settings()?;
+    prefs.theme = "dark".into();
+    initial.save(rev, &prefs)?;
+    initial.reserve(TARGET, false, Intent::Start, &[Intent::Start])?;
+    drop(initial);
+    let raw = rusqlite::Connection::open(dir.0.join("state.sqlite3"))?;
+    raw.execute_batch("DROP TABLE routines; PRAGMA user_version=2;")?;
+    drop(raw);
+    for _ in 0..2 {
+        let upgraded = Store::open(&dir.0)?;
+        assert!(upgraded.routines()?.is_empty());
+        assert!(upgraded.journal()?.blocked(TARGET));
+        assert_eq!(upgraded.settings()?.1, prefs);
+    }
+    Ok(())
+}

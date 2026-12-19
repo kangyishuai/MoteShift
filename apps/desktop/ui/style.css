@@ -249,3 +249,19 @@ kbd{white-space:nowrap}
 .keyCounts .latest{color:var(--accent2);background:var(--soft)}
 #practice{min-height:5rem;text-align:center}
 #practice h2{margin-bottom:.35rem}
+
+.steps{display:grid;gap:.85rem;padding-left:1.7rem;margin:0}
+.steps li::marker{color:var(--accent);font-weight:650}
+.steps p{white-space:pre-wrap}
+.stepEditor{display:grid;gap:.55rem;padding:.8rem 0;border-bottom:1px solid var(--line)}
+.stepEditor .line{gap:.55rem}.stepEditor .line>b{color:var(--accent2);min-width:1rem}
+.stepEditor button{flex:none}.stepEditor .line>p{flex:1;min-width:0}
+.routine-path{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center;color:var(--muted)}
+.routine-path span{border-radius:8px;background:var(--wash);padding:.35rem .6rem;font-size:.9rem;color:var(--accent2)}
+@media(max-width:46rem){.stepEditor .line{flex-wrap:wrap}.stepEditor .line>select{flex:1 1 8rem}}
+
+dialog:has(#routineSteps) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
+dialog:has(#routineSteps) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
+dialog:has(#routineSteps) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
+dialog:has(#routineSteps) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
+@media(max-height:30rem){dialog:has(#routineSteps) .dialog-body{display:block;max-height:none}}
