@@ -1,11 +1,11 @@
 # 版本、发版与发布
 
-**当前处于 M0，0.0.0 不能发版。** CI 只做检查和临时源码包演练。没有自动建立标签、上传制品、改系统设置、分发签名或发布市场的工作流。发布需要针对具体版本的明确授权。
+**当前为开发构建，0.0.0 不能发版。** CI 只做检查和临时源码包演练。没有自动建立标签、上传制品、改系统设置、分发签名或发布市场的工作流。发布需要针对具体版本的明确授权。
 
 ## 发版前
 
 1. 从通过 CI 的 main 切短分支，确定版本与兼容范围。按 [SemVer](https://semver.org/) 分别记录修复、兼容新增和不兼容变化，预发布用 `1.2.3-rc.1` 这类格式。应用、用户数据、传输协议、模板与插件独立版本。将版本与对应 CHANGELOG 项在同一 PR 更新。
-2. 在候选提交锁定依赖和构建环境。记录实际 Git 提交、工具链、依赖清单和来源、许可证、最低 OS、开发签名与正式签名区别。不能把调试构建当最终包。真实目标需另立构建说明，当前没有客户端打包命令。
+2. 在候选提交锁定依赖和构建环境。记录实际 Git 提交、工具链、依赖清单和来源、许可证、最低 OS、开发签名与正式签名区别。不能把调试构建当最终包。[本机构建命令](desktop.md)仅用于开发验证，不会自动签名发布。
 3. 对同一提交在授权的干净机器上分别构建 macOS arm64、Windows x64。Mac 按实际渠道核验 [Developer ID 与公证](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)。Windows 核验[包签名](https://learn.microsoft.com/en-us/windows/msix/package/signing-package-overview)、时间戳和发行者。驱动如引入须按[硬件签名要求](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-reqs)另审，不能关闭安全启动。
 4. 安装最终签名包，按[验收计划](../verification/README.md)完成冷启动、两端真机、升级、覆盖、回滚、卸载和断电恢复。复核隐私、依赖与权限差异。签名后计算完整文件 SHA-256。任何改动都生成新摘要并重测。
 5. 在 Git 外的本机目录保存候选与 `manifest.json`。从候选提交的干净检出运行 `python3 tools/dev.py check`、`python3 tools/dev.py source-check` 和 `python3 tools/dev.py release-check --manifest local/release/manifest.json`。准备期最后一条预期拒绝。预检只能证明清单格式与文件对应，不能代替证书真实性和证据内容复核。
