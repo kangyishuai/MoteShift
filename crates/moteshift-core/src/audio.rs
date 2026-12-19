@@ -2,10 +2,10 @@
 //! No hardware, codec, third-party service, background task or wall clock.
 
 use crate::input::Lease;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 /// One segment of a single connection. IDs must increase within the epoch.
-#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+#[derive(Clone, Copy, Eq, PartialEq, Debug, Ord, PartialOrd)]
 pub struct Stream {
     /// Connection generation.
     pub epoch: u64,
@@ -74,6 +74,8 @@ pub enum State {
 pub struct Sender {
     active: Option<(Stream, Mode)>,
     high_water: Option<Stream>,
+    revoked: bool,
+    pending: BTreeSet<Stream>,
     state: State,
     queue: Queue,
 }
@@ -82,7 +84,8 @@ impl Sender {
     /// Open a fresh segment. Neither duplicate starts nor new starts may
     /// overwrite a recording being drained. The epoch is locally monotonic.
     pub fn start(&mut self, stream: Stream, mode: Mode) -> bool {
-        if stream.epoch == 0
+        if self.revoked
+            || stream.epoch == 0
             || stream.segment == 0
             || self
                 .high_water
@@ -91,7 +94,7 @@ impl Sender {
             return false;
         }
         self.high_water = Some(stream);
-        if self.state != State::Idle {
+        if self.state != State::Idle || self.pending.len() >= 16 {
             return false;
         }
         self.active = Some((stream, mode));
@@ -124,6 +127,9 @@ impl Sender {
 
     /// Normal finish. A physical release does not stop an opted-in toggle.
     pub fn finish(&mut self, stream: Stream, mode: Mode) -> bool {
+        if self.pending.contains(&stream) {
+            return false;
+        }
         if mode == Mode::Hold && self.active.is_none_or(|(id, _)| id != stream) {
             self.cancel(stream);
             return false;
@@ -154,6 +160,9 @@ impl Sender {
 
     /// Resolve normal completion once. An empty recording never makes a draft.
     pub fn accept_final(&mut self, stream: Stream) -> bool {
+        if self.pending.remove(&stream) {
+            return true;
+        }
         if self.state != State::AwaitingFinal || self.active.is_none_or(|(s, _)| s != stream) {
             return false;
         }
@@ -164,19 +173,44 @@ impl Sender {
 
     /// Move a drained segment into a distinct, cancelable recognition slot.
     /// A subsequent physical recording can begin before its predecessor returns.
-    pub fn detach(&mut self, stream: Stream) -> Option<Self> {
-        if self.state != State::AwaitingFinal || self.active.is_none_or(|(s, _)| s != stream) {
-            return None;
+    pub fn detach(&mut self, stream: Stream) -> bool {
+        if self.state != State::AwaitingFinal
+            || self.active.is_none_or(|(s, _)| s != stream)
+            || self.queue.next == 0
+            || self.pending.len() >= 16
+        {
+            return false;
         }
-        let fresh = Self {
-            high_water: self.high_water,
-            ..Self::default()
-        };
-        Some(std::mem::replace(self, fresh))
+        self.active = None;
+        self.state = State::Idle;
+        self.queue = Queue::default();
+        self.pending.insert(stream)
+    }
+
+    /// Cancel every in-flight callback and the current recording on revocation.
+    pub fn revoke(&mut self) {
+        self.revoked = true;
+        if let Some((active, _)) = self.active {
+            self.cancel(active);
+        }
+        self.pending.clear();
+    }
+
+    /// A new grant must use a fresh epoch, never resurrecting queued work.
+    pub fn authorize(&mut self, epoch: u64) -> bool {
+        if !self.revoked || epoch == 0 || self.high_water.is_some_and(|s| s.epoch >= epoch) {
+            return false;
+        }
+        self.high_water = Some(Stream { epoch, segment: 0 });
+        self.revoked = false;
+        true
     }
 
     /// Cancel, panic, revoke and privacy denial all enter this terminal path.
     pub fn cancel(&mut self, stream: Stream) -> bool {
+        if self.pending.remove(&stream) {
+            return true;
+        }
         // A cancellation can overtake its own queued start. Retire its ID
         // without allowing it to cancel another active recording.
         if stream.epoch != 0

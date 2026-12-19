@@ -1,0 +1,367 @@
+//! Validated preferences, portable imports and endpoint boundaries.
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use url::{Host, Url};
+
+/// Maximum input size before any JSON parsing.
+pub const MAX_CONFIG: usize = 256 * 1024;
+
+/// Editable, portable preferences. Permissions and credentials live outside this document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Preferences {
+    /// Schema version, independent of the application.
+    pub schema: u32,
+    /// System, light or dark.
+    pub theme: String,
+    /// UI locale.
+    pub language: String,
+    /// UI scale in percent.
+    pub scale: u16,
+    /// Long-press threshold.
+    pub hold_ms: u16,
+    /// Maximum interval between two taps.
+    pub double_ms: u16,
+    /// Automatic expiry of local draft history. Zero disables retention.
+    pub history_minutes: u16,
+    /// Workflow template W01 through W12.
+    pub workflow: String,
+    /// Processing boundary, ordered from device to internet.
+    pub boundary: Boundary,
+    /// Selected microphone. No automatic fallback.
+    pub microphone: String,
+    /// Declared service destinations. IDs are local aliases.
+    pub services: Vec<Service>,
+    /// Selected service ID per stage.
+    pub selected: BTreeMap<String, String>,
+    /// Named workspace dictionaries. Replacements never cascade.
+    pub dictionaries: BTreeMap<String, Vec<Term>>,
+    /// Active dictionary.
+    pub dictionary: String,
+    /// Hand-written draft templates, not shell commands.
+    pub prompts: Vec<Prompt>,
+    /// Editable prompt for W12, never executed as code.
+    pub custom_prompt: String,
+    /// Declarative keyboard choices. Unknown positions are preserved, never executed.
+    pub bindings: BTreeMap<String, String>,
+    /// Applications in which capture, export and history are disabled.
+    pub private_apps: Vec<String>,
+    /// Disallow motion beyond the system preference.
+    pub reduce_motion: bool,
+}
+
+/// One user-controlled deterministic correction or hotword.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Term {
+    /// Spellings to recognize.
+    pub source: String,
+    /// Empty means a hotword without a rewrite.
+    pub replacement: String,
+}
+
+/// A user-authored prompt inserted into an editable draft.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prompt {
+    /// Title shown in the panel.
+    pub name: String,
+    /// Plain text. Variable interpolation is explicit.
+    pub text: String,
+}
+
+/// Highest authorized destination. Payloads require all parties to allow that boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Boundary {
+    /// A numeric loopback endpoint only.
+    Local,
+    /// A private literal address with authenticated transport.
+    Lan,
+    /// An explicitly configured internet endpoint.
+    Cloud,
+}
+
+/// A service configuration. No key or token belongs in the URL.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Service {
+    /// Local identifier.
+    pub id: String,
+    /// Human-readable label.
+    pub name: String,
+    /// One protocol role.
+    pub kind: String,
+    /// Full URL including the API path.
+    pub url: String,
+    /// Downstream routing declared by the user, including proxies.
+    pub boundary: Boundary,
+    /// Optional provider-specific model.
+    pub model: String,
+    /// Limit one request.
+    pub timeout_secs: u16,
+}
+
+impl Service {
+    /// Check the scheme, host and effective data boundary before each request.
+    /// Only numeric loopback addresses support unencrypted HTTP. No user info,
+    /// query, anchors or trailing routing overrides are allowed.
+    pub fn endpoint(&self, policy: Boundary) -> Result<Url, &'static str> {
+        if !matches!(self.kind.as_str(), "asr" | "llm" | "tts" | "agent")
+            || !(1..=120).contains(&self.timeout_secs)
+            || !token(&self.id)
+            || !label(&self.name, 80)
+            || self.model.len() > 128
+            || self.model.chars().any(char::is_control)
+            || self.url.len() > 1024
+            || self.url.contains(['@', '\\'])
+            || self.url.chars().any(char::is_whitespace)
+        {
+            return Err("服务配置包含不支持的字段");
+        }
+        let url = Url::parse(&self.url).map_err(|_| "服务地址格式不正确")?;
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.port() == Some(0)
+        {
+            return Err("服务地址不能含凭据、查询参数或片段");
+        }
+        let actual = match url.host() {
+            Some(Host::Ipv4(ip)) if ip.is_loopback() => Boundary::Local,
+            Some(Host::Ipv6(ip)) if ip.is_loopback() => Boundary::Local,
+            Some(Host::Ipv4(ip)) if ip.is_private() => Boundary::Lan,
+            Some(Host::Ipv6(ip)) if ip.is_unique_local() => Boundary::Lan,
+            Some(Host::Domain("localhost")) => return Err("本机服务请使用 127.0.0.1 或 [::1]"),
+            Some(Host::Domain(_)) => Boundary::Cloud,
+            Some(Host::Ipv4(ip))
+                if !ip.is_unspecified()
+                    && !ip.is_multicast()
+                    && !ip.is_broadcast()
+                    && !ip.is_link_local() =>
+            {
+                Boundary::Cloud
+            }
+            _ => return Err("不支持此类服务地址"),
+        };
+        if url.scheme() != "https" && !(url.scheme() == "http" && actual == Boundary::Local) {
+            return Err("非本机服务需使用 HTTPS");
+        }
+        if self.boundary < actual || self.boundary > policy {
+            return Err("服务超出当前隐私范围");
+        }
+        Ok(url)
+    }
+}
+
+fn token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+fn label(s: &str, n: usize) -> bool {
+    !s.trim().is_empty() && s.len() <= n && !s.chars().any(char::is_control)
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            schema: 1,
+            language: "zh".into(),
+            theme: "system".into(),
+            scale: 100,
+            hold_ms: 500,
+            double_ms: 250,
+            history_minutes: 0,
+            workflow: "W01".into(),
+            boundary: Boundary::Local,
+            microphone: "remote".into(),
+            reduce_motion: false,
+            services: vec![Service {
+                id: "local-asr".into(),
+                name: "本机识别".into(),
+                kind: "asr".into(),
+                url: "http://127.0.0.1:18080/v1/audio/transcriptions".into(),
+                boundary: Boundary::Local,
+                model: String::new(),
+                timeout_secs: 45,
+            }],
+            selected: BTreeMap::from([("asr".into(), "local-asr".into())]),
+            dictionaries: BTreeMap::from([("默认".into(), Vec::new())]),
+            dictionary: "默认".into(),
+            prompts: vec![
+                Prompt {
+                    name: "检查修改".into(),
+                    text: "请检查本次修改，先列出可能影响用户的问题，再说明验证方法。".into(),
+                },
+                Prompt {
+                    name: "梳理进度".into(),
+                    text: "请概括当前进度、已验证事项及下一步。".into(),
+                },
+            ],
+            custom_prompt: String::new(),
+            bindings: BTreeMap::new(),
+            private_apps: Vec::new(),
+        }
+    }
+}
+
+impl Preferences {
+    /// Validate both persisted and newly edited data at the same boundary.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.schema != 1
+            || !matches!(self.theme.as_str(), "system" | "light" | "dark")
+            || !matches!(self.language.as_str(), "zh" | "en")
+            || !(90..=200).contains(&self.scale)
+            || !(300..=1500).contains(&self.hold_ms)
+            || !(150..=500).contains(&self.double_ms)
+            || self.history_minutes > 10080
+            || !matches!(self.microphone.as_str(), "remote" | "computer")
+            || !(1..=12).any(|x| self.workflow == format!("W{x:02}"))
+        {
+            return Err("配置版本或选项不支持");
+        }
+        if self.services.len() > 24
+            || self.dictionaries.len() > 32
+            || self.prompts.len() > 60
+            || self.custom_prompt.len() > 4096
+            || self.private_apps.len() > 100
+            || self.bindings.len() > 512
+        {
+            return Err("超出本机配置容量");
+        }
+        let mut ids = BTreeSet::new();
+        for service in &self.services {
+            service.endpoint(Boundary::Cloud)?;
+            if !ids.insert(&service.id) {
+                return Err("服务编号重复");
+            }
+        }
+        for (stage, selected) in &self.selected {
+            if !self
+                .services
+                .iter()
+                .any(|s| s.kind == *stage && s.id == *selected)
+            {
+                return Err("所选服务不存在或类型不对");
+            }
+        }
+        if !self.dictionaries.contains_key(&self.dictionary) {
+            return Err("所选词表不存在");
+        }
+        for (name, terms) in &self.dictionaries {
+            let mut seen = BTreeSet::new();
+            if !label(name, 90)
+                || terms.len() > 500
+                || terms.iter().any(|term| {
+                    !label(&term.source, 120)
+                        || term.replacement.len() > 180
+                        || term.replacement.chars().any(char::is_control)
+                        || !seen.insert(&term.source)
+                })
+            {
+                return Err("词表含空白、重复或过长的词条");
+            }
+        }
+        for p in &self.prompts {
+            if !label(&p.name, 120)
+                || p.text.trim().is_empty()
+                || p.text.len() > 8192
+                || p.text.contains('\0')
+            {
+                return Err("模板标题或正文无效");
+            }
+        }
+        if self.private_apps.iter().any(|s| !label(s, 180))
+            || self
+                .bindings
+                .iter()
+                .any(|(k, v)| !label(k, 180) || !label(v, 240) || reserved(k))
+        {
+            return Err("无效应用或保留键");
+        }
+        if serde_json::to_vec(self).map_err(|_| "配置编码失败")?.len() > MAX_CONFIG {
+            return Err("配置过大");
+        }
+        Ok(())
+    }
+
+    /// Parse a portable backup. Keep machine-bound destinations, privacy,
+    /// microphone choice and retention in force. Import cannot enable live actions.
+    pub fn restore(&self, input: &str) -> Result<Self, &'static str> {
+        if input.len() > MAX_CONFIG {
+            return Err("备份过大");
+        }
+        let raw: serde_json::Value = serde_json::from_str(input).map_err(|_| "无效备份")?;
+        if raw.get("schema").and_then(|v| v.as_u64()) != Some(1) {
+            return Err("备份版本不支持");
+        }
+        let mut incoming: Self = serde_json::from_str(input).map_err(|_| "备份含未知或重复字段")?;
+        incoming.services.clone_from(&self.services);
+        incoming.selected.clone_from(&self.selected);
+        incoming.boundary = self.boundary;
+        incoming.microphone.clone_from(&self.microphone);
+        incoming.history_minutes = self.history_minutes;
+        incoming.private_apps.clone_from(&self.private_apps);
+        incoming.bindings.retain(|k, v| portable(k, v));
+        for (key, action) in &self.bindings {
+            if !portable(key, action) {
+                incoming.bindings.insert(key.clone(), action.clone());
+            }
+        }
+        incoming.validate()?;
+        Ok(incoming)
+    }
+
+    /// Export only user-approved portable settings. No secrets, bind addresses or task records.
+    pub fn backup(&self) -> Result<String, &'static str> {
+        let mut shared = self.clone();
+        shared.bindings.retain(|k, v| portable(k, v));
+        let mut val = serde_json::to_value(shared).map_err(|_| "无法生成备份")?;
+        let obj = val.as_object_mut().ok_or("无效配置")?;
+        for key in [
+            "services",
+            "selected",
+            "boundary",
+            "microphone",
+            "history_minutes",
+            "private_apps",
+        ] {
+            obj.remove(key);
+        }
+        serde_json::to_string(&val).map_err(|_| "无法生成备份")
+    }
+}
+
+fn reserved(key: &str) -> bool {
+    key.split(':')
+        .any(|token| token.eq_ignore_ascii_case("emergency"))
+}
+
+fn portable(key: &str, action: &str) -> bool {
+    if reserved(key) {
+        return false;
+    }
+    let parts = key.split(':').collect::<Vec<_>>();
+    matches!(
+        parts.as_slice(),
+        ["global" | "mac" | "windows", _]
+            | ["global" | "mac" | "windows", _, "tap" | "double" | "hold"]
+    ) && token(parts[1])
+        && matches!(
+            action,
+            "off"
+                | "home"
+                | "voice"
+                | "agents"
+                | "windows"
+                | "practice"
+                | "back"
+                | "lock"
+                | "next"
+                | "previous"
+                | "confirm"
+                | "remote"
+        )
+}
