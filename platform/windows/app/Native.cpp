@@ -22,7 +22,7 @@ extern "C" {
 #include <hidsdi.h>
 }
 using namespace winrt;
-using namespace Windows::Data::Json;
+using namespace winrt::Windows::Data::Json;
 using namespace std::literals;
 namespace fs=std::filesystem;
 using Emitter=void(*)(const uint8_t*,size_t);
