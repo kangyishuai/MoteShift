@@ -2,6 +2,7 @@
 
 /// Verified association supplied by an adapter, not a product name or a VID/PID.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(test, derive(Hash))]
 pub struct Binding {
     /// Stable opaque identity from a separately verified association.
     pub device: u64,
@@ -44,6 +45,7 @@ pub enum Edge {
 
 /// A decision for the adapter. None of these variants injects an input.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(test, derive(Hash))]
 pub enum Route {
     /// Owned by the existing native path.
     Native,
@@ -54,6 +56,7 @@ pub enum Route {
 }
 
 /// Single confirmation key for one selected device and connection.
+#[cfg_attr(test, derive(Clone, Eq, PartialEq, Hash))]
 pub struct Panel {
     source: Binding,
     enabled: bool,
@@ -126,6 +129,7 @@ impl Panel {
 
 /// One owned held action on a live receiver. Never represents real keyboard state.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone, Eq, PartialEq, Hash))]
 pub struct Lease {
     epoch: u64,
     highest: u64,

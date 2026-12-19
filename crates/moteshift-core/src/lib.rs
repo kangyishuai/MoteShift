@@ -1,6 +1,9 @@
 //! Offline M0 policies. Adapters own all system calls and supply monotonic times.
 //! A policy decision alone is never evidence of a successful external action.
 
+#[cfg(test)]
+mod contracts;
+
 pub mod agent;
 pub mod audio;
 pub mod draft;

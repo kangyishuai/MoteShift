@@ -242,3 +242,26 @@ fn duplicate_release_keeps_pending_but_revocation_needs_a_new_grant() {
         Mode::Hold
     ));
 }
+
+#[test]
+fn old_or_duplicate_heartbeat_does_not_extend_delivery() {
+    let s = Stream {
+        epoch: 1,
+        segment: 1,
+    };
+    for (first, late) in [(1, 1), (2, 1)] {
+        let mut rx = Receiver::new(1);
+        assert!(rx.open(s, 0, 300));
+        assert!(rx.renew(s, first, 1, 301));
+        assert!(rx.receive(
+            Frame {
+                stream: s,
+                sequence: 0,
+                pcm: [1; 320]
+            },
+            5
+        ));
+        assert!(!rx.renew(s, late, 299, 599));
+        assert!(rx.deliver(301).is_none());
+    }
+}

@@ -243,3 +243,56 @@ fn explicit_omission_has_a_stable_index_and_does_not_make_empty_batches_ready() 
     assert!(book.omit(a) && book.omit(c));
     assert!(book.ready(a.batch()).is_none());
 }
+
+#[test]
+fn side_effect_then_unwind_is_never_an_automatic_retry() {
+    let mut book = Book::default();
+    let t = record(&mut book, target());
+    book.finish();
+    assert!(book.complete(t, "already handed off"));
+    let mut count = 0;
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        book.write(t.batch(), Writer::Conditional, |_, _| {
+            count += 1;
+            panic!("adapter lost its receipt after the effect");
+        })
+    }));
+    assert!(interrupted.is_err());
+    let outcome = book.write(t.batch(), Writer::Conditional, |_, _| {
+        count += 1;
+        WriteResult::Applied
+    });
+    assert_eq!(count, 1);
+    assert_eq!(outcome, WriteResult::Refused);
+}
+
+#[test]
+fn crossing_hosts_and_completing_both_batches_delivers_only_the_new_text() {
+    let a = target();
+    let b = Target { machine: 2, ..a };
+    for order in [[0, 1], [1, 0]] {
+        let mut book = Book::default();
+        let take = [record(&mut book, a), record(&mut book, b)];
+        assert_ne!(take[0].batch(), take[1].batch());
+        book.finish();
+        for i in order {
+            assert!(book.complete(take[i], ["old A", "live B"][i]));
+        }
+        let mut writes = Vec::new();
+        for index in [0, 1, 1, 0] {
+            book.write(take[index].batch(), Writer::Conditional, |dest, words| {
+                writes.push((dest, words.join("/")));
+                WriteResult::Applied
+            });
+        }
+        book.focus(a);
+        assert_eq!(
+            book.write(take[0].batch(), Writer::Conditional, |dest, words| {
+                writes.push((dest, words.join("/")));
+                WriteResult::Applied
+            }),
+            WriteResult::Refused
+        );
+        assert_eq!(writes, vec![(b, "live B".to_string())]);
+    }
+}
