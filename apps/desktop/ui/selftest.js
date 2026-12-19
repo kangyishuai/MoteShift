@@ -83,12 +83,16 @@ async function checkLocalView(){
     await api('task_remove',key);
     const locked=await api('lock');
     check(locked.locked&&!locked.draft,'lock');
+    for(const type of ['destination_cancel','voice_state','key_profile','task_list','history','peer_state','device','future_action']){
+        await denied(type,{token:'wrong'});
+    }
     await denied('copy',{text:'blocked'});
     for(const edge of ['up','left','finish'])await api('unlock_step',{edge});
     check((await api('snapshot')).locked,'short-unlock');
     check((await api('unlock')).draft==='打开设置','unlocked');
     const masked=await api('private',{enabled:true});
     check(masked.private&&!masked.draft,'private');
+    check((await api('destination_cancel',{token:'wrong'}))===null,'private-cancel');
     await denied('history');
     await denied('resident_save',{confirmed:true,revision:state.revision,enabled:true});
     await denied('task_list');

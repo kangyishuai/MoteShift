@@ -166,7 +166,7 @@ function go(key){
 }
 async function refresh(){
     state=await api('snapshot');
-    device=await api('device').catch(()=>({}));
+    device=state.locked?{}:await api('device').catch(()=>({}));
     render();
 }
 async function save(prefs,clearSession=false){
@@ -625,7 +625,7 @@ window.addEventListener('blur',()=>{
     const res=await native('snapshot');state=res.data;
     keySource=(await api('key_profile').catch(()=>null))?.profile||null;
     shortcut=(await api('shortcut_state').catch(()=>null))?.value||'off';
-    device=await api('device').catch(()=>({}));
+    device=state.locked?{}:await api('device').catch(()=>({}));
     go(res.page||'home');
     const ready=typeof checkLocalView==='function'?await checkLocalView():Boolean($('#rail nav')&&$('h1'));
     window.ipc.postMessage(JSON.stringify({seq:++seq,type:'mounted',ready}));

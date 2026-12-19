@@ -228,7 +228,15 @@ impl Media {
             {
                 d.review = None;
             }
-            return Ok(self.state());
+            // The bind may have completed while the picker was being dismissed.
+            // Only retire that exact binding. Never echo transcripts on cancel.
+            if d.pinned
+                .as_ref()
+                .is_some_and(|v| v.matches_picker(&r["list"]))
+            {
+                self.leave_destination(s);
+            }
+            return Ok(Value::Null);
         }
         Self::require_front(s)?;
         if self.capture.is_some() || !self.workers.is_empty() {
@@ -331,6 +339,88 @@ mod tests {
     fn span(s: &Session) -> Value {
         json!({"edit":s.edit.to_string(),"revision":s.revision,"selected":true,"start":2,"end":4,"text":"目标"})
     }
+    #[test]
+    fn cancellation_never_returns_recognized_content_or_window_metadata() -> Result<()> {
+        fixture(|m, s| {
+            m.destination.bind(Local::example("synthetic-editor"))?;
+            let job = m.append(s, selected(s, "asr")?, vec![], String::new())?;
+            m.complete(
+                s,
+                Reply {
+                    job,
+                    attempt: 1,
+                    answer: Ok(("synthetic-transcript".into(), Measurement::default())),
+                },
+            );
+            assert!(m.state().to_string().contains("synthetic-transcript"));
+            let review = m
+                .destination
+                .prepare(s, &json!({"copy":false}), 0, &m.gate)?;
+            s.handle(&json!({"type":"lock"}))?;
+            for token in [json!("wrong"), Value::Null, review["token"].clone()] {
+                let cmd = json!({"type":"destination_cancel","token":token});
+                let answer = m.handle(s, &cmd, |_| panic!("no external call"))?;
+                assert_eq!(answer, Some(Value::Null));
+            }
+            assert!(!m.destination.pending());
+            s.tray_unlock()?;
+            s.handle(&json!({"type":"private","enabled":true}))?;
+            assert_eq!(
+                m.handle(s, &json!({"type":"destination_cancel"}), |_| {})?,
+                Some(Value::Null)
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_released_picker_allows_reviewing_the_old_segment_again() -> Result<()> {
+        fixture(|m, s| {
+            let job = m.append(s, selected(s, "asr")?, vec![], String::new())?;
+            m.complete(
+                s,
+                Reply {
+                    job: job.clone(),
+                    attempt: 1,
+                    answer: Ok(("draft".into(), Measurement::default())),
+                },
+            );
+            let old = m.state()["destination"]["tag"].clone();
+            m.destination.bind(Local::example("old"))?;
+            m.book.focus(Media::identify(s, m.destination_number()));
+            m.handle(
+                s,
+                &json!({"type":"destination_cancel","list":"picker-old"}),
+                |_| {},
+            )?;
+            let now = m.state();
+            assert_eq!(now["rows"][0]["moved"], true);
+            let mut r = json!({"type":"voice_adopt","job":job,"before":"","expected":"draft","confirmed":true,
+                "from":old,"to":old,"move":true,"move_edit":s.edit.to_string()});
+            assert!(m.handle(s, &r, |_| {}).is_err());
+            r["to"] = now["destination"]["tag"].clone();
+            m.handle(s, &r, |_| {})?;
+            assert_eq!(s.scratch, "draft");
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn delayed_picker_cancellation_cannot_release_a_newer_binding() -> Result<()> {
+        fixture(|m, s| {
+            let stop = json!({"type":"destination_cancel","list":"picker-old"});
+            m.destination.bind(Local::example("old"))?;
+            let before = m.destination_number();
+            assert_eq!(m.handle(s, &stop, |_| {})?, Some(Value::Null));
+            assert!(!m.destination_active() && m.destination_number() > before);
+            m.destination.bind(Local::example("new"))?;
+            let later = m.destination_number();
+            assert_eq!(m.handle(s, &stop, |_| {})?, Some(Value::Null));
+            assert!(m.destination_active() && m.destination_number() == later);
+            Ok(())
+        })
+    }
+
     #[test]
     fn stale_destination_and_cancel_retire_all_local_permits() -> Result<()> {
         fixture(|m, s| {
