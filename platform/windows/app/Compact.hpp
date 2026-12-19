@@ -22,15 +22,15 @@ struct State {
     HWND owner{},title{},hint{};
     std::array<HWND,5> buttons{};
     std::array<std::wstring,5> labels{};
-    HFONT normal{},head{},small{};
+    HFONT normal{},head{},hintFont{};
     std::wstring token;
     Emitter emit{};
     LONG width=0;
 };
 static State panel{};
 static void fontsOff(){
-    for(auto font:{panel.normal,panel.head,panel.small})if(font)DeleteObject(font);
-    panel.normal=panel.head=panel.small=nullptr;
+    for(auto font:{panel.normal,panel.head,panel.hintFont})if(font)DeleteObject(font);
+    panel.normal=panel.head=panel.hintFont=nullptr;
 }
 static bool front(){
     return panel.owner&&IsWindowVisible(panel.owner)&&!IsIconic(panel.owner)&&GetForegroundWindow()==panel.owner;
@@ -111,14 +111,14 @@ static JsonObject run(JsonObject const& request,Emitter callback){
     const double ratio=std::min(r.right/472.0,r.bottom/156.0);
     auto px=[ratio](int n){return std::max(1,static_cast<int>(ratio*n+0.5));};
     bool update=panel.width!=r.right;
-    auto old=std::array<HFONT,3>{panel.normal,panel.head,panel.small};
+    auto old=std::array<HFONT,3>{panel.normal,panel.head,panel.hintFont};
     if(update){
         auto font=[&px](int size,int weight){
             return CreateFontW(-px(size),0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
                 CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
         };
         panel.width=r.right;panel.normal=font(14,FW_MEDIUM);
-        panel.head=font(16,FW_SEMIBOLD);panel.small=font(12,FW_NORMAL);
+        panel.head=font(16,FW_SEMIBOLD);panel.hintFont=font(12,FW_NORMAL);
     }
     auto layout=[&px](HWND child,HFONT font,int x,int y,int width,int height,LPCWSTR text){
         MoveWindow(child,px(x),px(y),px(width),px(height),TRUE);
@@ -128,7 +128,7 @@ static JsonObject run(JsonObject const& request,Emitter callback){
     const bool on=request.GetNamedBoolean(L"enabled",false)&&front();
     const int selected=static_cast<int>(request.GetNamedNumber(L"selected"));
     layout(panel.title,panel.head,20,17,432,27,request.GetNamedString(L"title").c_str());
-    layout(panel.hint,panel.small,20,119,432,32,request.GetNamedString(L"hint").c_str());
+    layout(panel.hint,panel.hintFont,20,119,432,32,request.GetNamedString(L"hint").c_str());
     for(int i=0;i<5;++i){
         const auto child=panel.buttons[i];
         std::wstring caption=(i==selected?L"● ":L"")+panel.labels[i];
