@@ -94,3 +94,54 @@ python3 -B tools/build_report.py --dependencies docs/verification/build-cache-sa
 两行的工作量不同。快速流程运行 45 个核心测试，完整流程还运行 Python、其他 Rust 包、文档、回放与桌面自检。只用来估计拿到反馈的等待时间，不换算成编译提速。
 
 `python3 -B tools/dev.py fast` 覆盖格式、工作区全目标检查及核心测试，旨在缩短改动到首个错误的时间。[cargo check](https://doc.rust-lang.org/cargo/commands/cargo-check.html)跳过最终代码生成，不能替代真实链接和运行。`check`、提交要求、推送钩子、CI、打包自检和发版门禁没有缩减。回退时继续用普通 `cargo build --locked` 和完整 `check`，无需清除已有目录。CI 的下载缓存与本机编译产物复用分开，按[工程安全说明](../engineering/security.md)处理。
+
+## 本机实时识别的依赖增量
+
+2026-12-19 UTC，单独测量[实时接入](../decisions/0013-realtime.md)所需的编译成本。沿用同一台 Apple Silicon Mac 和稳定工具链 1.100.1。源码树固定为 [d61397d](https://github.com/kangyishuai/MoteShift/commit/d61397dcce7804f39d6ae0dcf827a503fd3ec544)，候选只换依赖清单和锁文件，尚未加入使用新库的代码。仅构建 `moteshift` 库，调试模式、离线、两路并发、低优先级。每一组从独立的空编译目录开始，使用已缓存的相同注册表。每轮连跑两次。下表为所有完整样本，单位为秒。
+
+| 轮次 | 构建先后 | 原空目录 | 新空目录 | 原无改动 | 新无改动 |
+|---|---|---:|---:|---:|---:|
+| 1 | 原、新 | 95.34658 | 70.47182 | 0.32773 | 0.19697 |
+| 2 | 新、原 | 49.47759 | 55.90732 | 0.20781 | 0.19722 |
+| 3 | 新、原 | 62.70591 | 59.46600 | 0.21412 | 0.21391 |
+| 4 | 原、新 | 52.41636 | 68.47351 | 0.24532 | 0.24595 |
+| 中位数 | | 57.56114 | 63.96976 | 0.22972 | 0.20557 |
+
+空目录构建的中位耗时增加 11.13%。无改动时减少 10.51%，绝对差约 0.024 秒。结果有快有慢，样本范围重叠，不能推断稳定的差距。这里没有测量完整应用的新功能编译成本、运行性能、Windows 或 Linux 的用时。没有改变日常构建参数。移除该依赖需同时回退本次实时接入改动。
+
+可在完整历史的可信克隆根目录执行以下脚本。候选取首次增加实时接入文件的提交。预先备好两套锁文件所需的依赖。脚本只清理自己创建的临时目录。
+
+```sh
+nice -n 18 python3 -B - <<'BENCH'
+import json, os, pathlib, subprocess, tempfile, time
+
+base = "d61397dcce7804f39d6ae0dcf827a503fd3ec544"
+entry = "crates/moteshift/src/services/realtime.rs"
+def git(*args):
+    return subprocess.check_output(["git", *args])
+dep = git("log", "--diff-filter=A", "--format=%H", "--", entry).decode().splitlines()[-1]
+env = dict(os.environ, CARGO_BUILD_JOBS="2", CARGO_NET_OFFLINE="true", MACOSX_DEPLOYMENT_TARGET="14.0")
+for key in ("RUSTFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_ENCODED_RUSTFLAGS"):
+    env.pop(key, None)
+command = ["cargo", "build", "--offline", "--locked", "-j", "2", "-p", "moteshift", "--lib"]
+with tempfile.TemporaryDirectory() as work:
+    root = pathlib.Path(work)
+    archive = git("archive", "--format=tar", base)
+    for name in ("base", "dep"):
+        (root / name).mkdir()
+        subprocess.run(["tar", "-xf", "-"], input=archive, cwd=root / name, check=True)
+    for f in ("Cargo.lock", "crates/moteshift/Cargo.toml"):
+        (root / "dep" / f).write_bytes(git("show", dep + ":" + f))
+    for i, name in enumerate(("base", "dep", "dep", "base", "dep", "base", "base", "dep")):
+        while os.getloadavg()[0] > 10:
+            time.sleep(12)
+        with tempfile.TemporaryDirectory(dir=root) as target, (root / "build.log").open("wb") as log:
+            env["CARGO_TARGET_DIR"] = target
+            row = dict(round=i // 2 + 1, kind=name)
+            for item in ("clean", "unchanged"):
+                start = time.perf_counter()
+                subprocess.run(command, cwd=root / name, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+                row[item] = round(time.perf_counter() - start, 5)
+            print(json.dumps(row), flush=True)
+BENCH
+```

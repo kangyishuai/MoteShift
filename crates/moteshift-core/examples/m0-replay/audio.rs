@@ -151,7 +151,40 @@ fn computer(events: &[&str]) -> Result<Counts> {
     Ok(counts)
 }
 
+fn live(events: &[&str]) -> Result<Counts> {
+    use moteshift_core::live::{Effect, Event, Order};
+    let mut order = Order::default();
+    let mut counts = Counts::from([
+        ("packets", 0),
+        ("previews", 0),
+        ("offers", 0),
+        ("discarded", 0),
+    ]);
+    for e in events {
+        let next = match *e {
+            "frame" => Event::Frame,
+            "partial" => Event::Text,
+            "finish" => Event::Finish,
+            "final" => Event::Final,
+            "ack" => Event::Done,
+            "cancel" => Event::Cancel,
+            _ => return Err("unknown stream event"),
+        };
+        match order.apply(next) {
+            Effect::Write => increment(&mut counts, "packets"),
+            Effect::Preview => increment(&mut counts, "previews"),
+            Effect::Offer => increment(&mut counts, "offers"),
+            Effect::Discard => increment(&mut counts, "discarded"),
+            Effect::Seal | Effect::Hold | Effect::None => {}
+        }
+    }
+    Ok(counts)
+}
+
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
+    if setup == "realtime" {
+        return live(events);
+    }
     if setup == "computer_tap" {
         return computer(events);
     }

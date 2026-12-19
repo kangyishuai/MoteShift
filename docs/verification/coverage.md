@@ -52,7 +52,7 @@
 | C05 | 有限 | [手选已安装的虚拟输出并确认](../../apps/desktop/src/cable.rs) | 不安装驱动，须用两款接收软件对照 | T11 T12 |
 | C06 | 有限 | [已有输入法的本机临时区](../engineering/dictation.md) | 语音键由用户在原输入法触发，轻遥不模拟启停或保证外部软件不会发送 | T11 T12 |
 | C07 | 延后 | [使用外部本机识别接口](../engineering/dictation.md) | 不自带模型，体积和常驻成本另评 | T13 |
-| C08 | 有限 | [本机或内网识别、表单与返回字段映射](../../crates/moteshift/src/services.rs) | 目前整段 WAV 提交，实时流未接入，真实服务效果待验 | T13 T14 T30 |
+| C08 | 接入 | [整段请求、字段映射和单独确认的本机实时识别](../engineering/dictation.md) | 实时限指定 C++ 接口与遥控器。实机、服务互通与准确率待验 | T13 T14 T30 T34 |
 | C09 | 有限 | [受处理范围限制的外部识别服务](../../crates/moteshift/src/services.rs) | 未使用真实付费接口，凭据和出口待验 | T13 |
 | C10 | 有限 | [应用内草稿条件写入，确认复制并返回](../../apps/desktop/src/media/destination.rs) | 未核实编辑版本的外部框只能手动粘贴 | T07 |
 | C11 | 接入 | [开始前固定返回窗口，目标变化封存旧段](../../apps/desktop/src/media/destination.rs) | 真机控件、标题变化及焦点切换需核对 | T09 T27 |
@@ -123,7 +123,7 @@
 | I02 | 接入 | [本机直连，无需硬件中继](../../apps/desktop/src/peer.rs) | 双向网络、配对和重连待真机验证 | T26 |
 | I03 | 有限 | [显示本机、收件机和控制状态](../../apps/desktop/ui/peer.js) | 对方切出前台时不继续业务控制 | T27 |
 | I04 | 有限 | [方向键本机处理和仅传草稿](../engineering/link.md) | UU 直通需人工核对，无自动模式检测，未证明远控链路全程隔离 | T28 |
-| I05 | 接入 | [有限时间保留失败音频，手动核对重试](../../apps/desktop/src/media/providers.rs) | 不自动换云服务，未知外部接收不能召回 | T10 T16 T30 |
+| I05 | 接入 | [整段失败后短暂保留音频，手动核对重试](../../apps/desktop/src/media/providers.rs) | 不自动换云服务，未知外部接收不能召回 | T10 T16 T30 |
 | I06 | 有限 | [应用清单、手动隐私与失焦停止并清理](../../apps/desktop/src/session.rs) | 无法识别的远程内容仍须人工限制 | T16 T27 T30 T34 |
 | I07 | 接入 | [对代码词、数字和否定等差异提示](../../crates/moteshift/src/text.rs) | 不保证识别纠错覆盖所有术语 | T17 |
 | I08 | 接入 | [按段改写、重说、撤销和补齐](../../apps/desktop/src/media/segments.rs) | 复核交错完成、原尝试迟到、隐私清除 | T10 T18 |

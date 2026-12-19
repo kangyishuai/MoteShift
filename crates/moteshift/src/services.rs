@@ -1,5 +1,6 @@
-//! Explicit, bounded HTTP transfers. No automatic redirect, proxy, fallback or retry.
+//! Explicit, bounded HTTP and local WebSocket transfers. No automatic redirect, proxy, fallback or retry.
 mod observation;
+pub mod realtime;
 mod speech;
 use crate::config::{Boundary, Fields, Service};
 use crate::storage::{Result, local_ref};
@@ -9,22 +10,41 @@ pub use speech::{Speech, check_speech};
 use std::io::{self, Read};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicU8, Ordering},
 };
 use std::time::{Duration, Instant};
 
 /// A cancellation belongs to one attempt. Check before sending each block and
 /// before accepting the reply. Already delivered bytes cannot be recalled.
 #[derive(Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel(Arc<AtomicU8>);
+
+const STOPPED: u8 = 1;
+const WRITING: u8 = 2;
+
+// A stop never waits on a socket, nor can completion clear a concurrent
+// cancellation. At most one already-admitted write can be in flight.
+struct Admission<'a>(&'a AtomicU8);
+impl Drop for Admission<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_and(!WRITING, Ordering::Release);
+    }
+}
+
 impl Cancel {
     /// Invalidate this attempt together with any clones held by workers.
     pub fn stop(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.fetch_or(STOPPED, Ordering::AcqRel);
     }
     /// Operations are never re-enabled after cancellation.
     pub fn stopped(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.load(Ordering::Acquire) & STOPPED != 0
+    }
+    fn admit(&self) -> Option<Admission<'_>> {
+        self.0
+            .compare_exchange(0, WRITING, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Admission(&self.0))
     }
     fn check(&self) -> Result<()> {
         if self.stopped() {
@@ -139,6 +159,9 @@ impl Transfer<'_> {
         limit: u64,
     ) -> Result<(Vec<u8>, Measurement)> {
         self.cancel.check()?;
+        if self.service.is_realtime() {
+            return Err("实时服务不能用作文件请求");
+        }
         let endpoint = self.service.transfer_url(self.allowed)?;
         if data.is_empty() || data.len() > 8 * 1024 * 1024 {
             return Err("请求内容为空或超过上限");

@@ -999,6 +999,90 @@
         "accepted": 1,
         "discarded": 0
       }
+    },
+    {
+      "id": "stream-early",
+      "rule": "audio",
+      "scenario": "T14",
+      "context": "本机仍在送音时，服务提前宣布结束",
+      "setup": "realtime",
+      "events": [
+        "frame",
+        "partial",
+        "final",
+        "finish",
+        "ack"
+      ],
+      "expect": {
+        "packets": 1,
+        "previews": 1,
+        "offers": 0,
+        "discarded": 1
+      }
+    },
+    {
+      "id": "stream-cancel",
+      "rule": "audio",
+      "scenario": "T34",
+      "context": "整段已交给本机服务，收到结束结果后立即取消，再到达整段回执和迟到帧",
+      "setup": "realtime",
+      "events": [
+        "frame",
+        "partial",
+        "finish",
+        "final",
+        "cancel",
+        "ack",
+        "frame"
+      ],
+      "expect": {
+        "packets": 1,
+        "previews": 1,
+        "offers": 0,
+        "discarded": 1
+      }
+    },
+    {
+      "id": "stream-partial",
+      "rule": "audio",
+      "scenario": "T30",
+      "context": "只有临时文字和完成通知，没有明确结束的最终结果",
+      "setup": "realtime",
+      "events": [
+        "frame",
+        "partial",
+        "finish",
+        "ack",
+        "final"
+      ],
+      "expect": {
+        "packets": 1,
+        "previews": 1,
+        "offers": 0,
+        "discarded": 1
+      }
+    },
+    {
+      "id": "stream-complete",
+      "rule": "audio",
+      "scenario": "T13",
+      "context": "收尾时收到末段修正，随后给出两次完成通知",
+      "setup": "realtime",
+      "events": [
+        "frame",
+        "partial",
+        "finish",
+        "partial",
+        "final",
+        "ack",
+        "ack"
+      ],
+      "expect": {
+        "packets": 1,
+        "previews": 1,
+        "offers": 1,
+        "discarded": 0
+      }
     }
   ]
 }

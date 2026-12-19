@@ -185,6 +185,38 @@ impl Fields {
 }
 
 impl Service {
+    /// Reserved protocol profile. Never infer streaming from a port, a
+    /// friendly name, or a provider response.
+    pub fn is_realtime(&self) -> bool {
+        self.kind == "stream"
+    }
+    /// Exact numeric loopback WebSocket origin for an explicitly registered
+    /// local service. It cannot receive credentials, paths, or query strings.
+    pub fn realtime_address(&self) -> Result<std::net::SocketAddr, &'static str> {
+        let bad = "请核对本机实时服务。仅接受回环地址和独立端口";
+        if !self.is_realtime()
+            || self.model != "sherpa-onnx-stream-v1"
+            || self.mapping.is_some()
+            || self.boundary != Boundary::Local
+        {
+            return Err(bad);
+        }
+        let url = self.transfer_url(Boundary::Local)?;
+        if url.scheme() != "ws"
+            || url.path() != "/"
+            || !matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+        {
+            return Err(bad);
+        }
+        let port = url.port().filter(|n| *n >= 1024).ok_or(bad)?;
+        let ip = match url.host() {
+            Some(Host::Ipv4(v)) => std::net::IpAddr::V4(v),
+            Some(Host::Ipv6(v)) => std::net::IpAddr::V6(v),
+            _ => return Err(bad),
+        };
+        Ok(std::net::SocketAddr::new(ip, port))
+    }
+
     /// Only use an address exactly as reviewed. Old noncanonical settings remain
     /// editable and their old vault slot can still be deleted.
     pub fn transfer_url(&self, policy: Boundary) -> Result<Url, &'static str> {
@@ -203,8 +235,10 @@ impl Service {
     /// Only numeric loopback addresses support unencrypted HTTP. No user info,
     /// query, anchors or trailing routing overrides are allowed.
     pub fn endpoint(&self, policy: Boundary) -> Result<Url, &'static str> {
-        if !matches!(self.kind.as_str(), "asr" | "llm" | "tts" | "agent")
-            || !(1..=120).contains(&self.timeout_secs)
+        if !matches!(
+            self.kind.as_str(),
+            "asr" | "llm" | "tts" | "agent" | "stream"
+        ) || !(1..=120).contains(&self.timeout_secs)
             || !token(&self.id)
             || !label(&self.name, 80)
             || self.model.len() > 128
@@ -244,7 +278,19 @@ impl Service {
             }
             _ => return Err("不支持此类服务地址"),
         };
-        if url.scheme() != "https" && !(url.scheme() == "http" && actual == Boundary::Local) {
+        if self.is_realtime() {
+            if url.scheme() != "ws"
+                || actual != Boundary::Local
+                || self.boundary != Boundary::Local
+                || self.model != "sherpa-onnx-stream-v1"
+                || url.path() != "/"
+                || !url.port().is_some_and(|n| n >= 1024)
+                || !matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+            {
+                return Err("仅支持本机实时 WebSocket 地址和独立端口");
+            }
+        } else if url.scheme() != "https" && !(url.scheme() == "http" && actual == Boundary::Local)
+        {
             return Err("非本机服务需使用 HTTPS");
         }
         if self.boundary < actual || self.boundary > policy {
@@ -322,7 +368,11 @@ impl Preferences {
         {
             return Err("配置版本或选项不支持");
         }
-        if self.services.len() > 24
+        // Older installations can still add all 24 HTTP services without
+        // knowing about these extra machine-local entries.
+        let live = self.services.iter().filter(|s| s.is_realtime()).count();
+        if live > 8
+            || self.services.len() - live > 24
             || self.dictionaries.len() > 32
             || self.prompts.len() > 60
             || self.custom_prompt.len() > 4096
@@ -334,6 +384,9 @@ impl Preferences {
         let mut ids = BTreeSet::new();
         for service in &self.services {
             service.endpoint(Boundary::Cloud)?;
+            if service.is_realtime() {
+                service.realtime_address()?;
+            }
             if !ids.insert(&service.id) {
                 return Err("服务编号重复");
             }
@@ -342,7 +395,7 @@ impl Preferences {
             if !self
                 .services
                 .iter()
-                .any(|s| s.kind == *stage && s.id == *selected)
+                .any(|s| s.kind == *stage && s.id == *selected && !s.is_realtime())
             {
                 return Err("所选服务不存在或类型不对");
             }
@@ -382,7 +435,16 @@ impl Preferences {
             return Err("无效应用或保留键");
         }
         if serde_json::to_vec(self).map_err(|_| "配置编码失败")?.len() > MAX_CONFIG {
-            return Err("配置过大");
+            let mut compatible = self.clone();
+            compatible.services.retain(|s| !s.is_realtime());
+            if live == 0
+                || serde_json::to_vec(&compatible)
+                    .map_err(|_| "配置编码失败")?
+                    .len()
+                    > MAX_CONFIG
+            {
+                return Err("配置过大");
+            }
         }
         Ok(())
     }

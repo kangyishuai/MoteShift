@@ -19,11 +19,13 @@ function probeResult(){
         h(test.pending?'只提交确认过的测试样本。已发出的部分无法收回。':test.message)+'</p></div>';
 }
 function serviceList(p){
-    return '<section class="panel"><div class="spread"><h2>本机与外部服务</h2><div class="actions">'+btn('addModelHost','添加 OpenCode','agents','chip')+btn('serviceEdit','添加语音服务','plus','primary')+'</div></div>'+
+    return '<section class="panel"><div class="spread"><h2>本机与外部服务</h2><div class="actions">'+btn('addModelHost','添加 OpenCode','agents','chip')+btn('addLive','添加实时识别','wave','chip')+btn('serviceEdit','添加语音服务','plus','primary')+'</div></div>'+
         '<div id="probeStatus" role="status">'+probeResult()+'</div>'+
         p.services.map(s=>{
             const usable=Object.hasOwn(serviceRoles,s.kind),active=p.selected[s.kind]===s.id;
             const key='data-key="'+h(s.id)+'"';
+            if(realtimeService(s))return '<div class="row service-row">'+tile('wave')+'<span class="body"><b>'+h(s.name)+'</b><small>实时识别 · 仅本机 · '+h(liveOrigin(s))+'</small></span>'+
+                '<div class="actions">'+badge('按次选择')+btn('serviceEdit','管理','','chip',key)+'</div></div>';
             return '<div class="row service-row">'+tile(s.kind==='asr'?'voice':'bolt')+'<span class="body"><b>'+h(s.name)+'</b><small>'+h((isModelHost(s)?'OpenCode V2':serviceKinds[s.kind])+' · '+modeNames[s.boundary]+' · '+s.url)+'</small></span>'+
                 '<div class="actions">'+(usable?(active?badge('已选','good'):btn('chooseService','选用','','chip',key))+(s.kind==='tts'?'':btn('probeStart','测试','','chip',key)):(isModelHost(s)?badge('按任务选择'):badge('仅保存地址')))+
                 btn('credentials','凭据','','chip',key)+btn('serviceEdit','管理','','chip',key)+'</div></div>';
@@ -68,6 +70,7 @@ function newServiceId(){
 function serviceDialog(id,copy=false){
     const p=state.preferences,rev=state.revision;
     const source=p.services.find(t=>t.id===id);
+    if(realtimeService(source))return registerRealtime(id,copy);
     if(source&&isModelHost(source)){modelHostDialog(id,copy);return;}
     if(id&&!source)throw Error('服务已变化');
     const old=copy?null:source;
@@ -121,7 +124,7 @@ function serviceActions(){return {
     serviceRemove:b=>{
         const p=state.preferences,id=b.dataset.key,rev=state.revision;
         const s=p.services.find(s=>s.id===id);if(!s)return;
-        confirmDialog('移除服务',serviceSummary(s)+'<p>'+h(serviceImpact(s))+'</p><p class="small">只移除本机配置。需要清除密钥时，先关闭此窗口，点「凭据」移除。</p>','移除配置',async()=>{
+        confirmDialog('移除服务',realtimeService(s)?'<p>移除 '+h(s.name)+' · '+h(liveOrigin(s))+'。不影响已选的整段识别服务。</p>':serviceSummary(s)+'<p>'+h(serviceImpact(s))+'</p><p class="small">只移除本机配置。需要清除密钥时，先关闭此窗口，点「凭据」移除。</p>','移除配置',async()=>{
             if(state.revision!==rev)throw Error('设置已变化，请重新打开');
             const selected={...p.selected};
             if(selected[s.kind]===id)delete selected[s.kind];

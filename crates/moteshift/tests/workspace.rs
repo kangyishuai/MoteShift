@@ -289,3 +289,98 @@ fn second_schema_upgrades_once_preserving_pending_and_settings() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn local_streams_are_atomic_invisible_to_old_clients_and_never_portable() -> Test {
+    let dir = Directory::new()?;
+    let mut store = Store::open(&dir.0)?;
+    let (rev, mut prefs) = store.settings()?;
+    let model = "sherpa-onnx-stream-v1";
+    let old = &mut prefs.services[0];
+    old.model = model.into();
+    let mut profile = old.clone();
+    profile.id = "live-demo".into();
+    profile.kind = "stream".into();
+    profile.url = "ws://127.0.0.1:6006/".into();
+    profile.mapping = None;
+    profile.boundary = Boundary::Local;
+    let legacy = prefs.clone();
+    let before = store.save(rev, &legacy)?;
+    prefs.services.push(profile.clone());
+    let active = store.save(before, &prefs)?;
+    assert!(!prefs.backup()?.contains(model));
+    assert!(!prefs.backup()?.contains("6006"));
+    assert!(store.save(before, &legacy).is_err());
+    assert_eq!(store.settings()?, (active, prefs.clone()));
+    drop(store);
+    let db = rusqlite::Connection::open(dir.0.join("state.sqlite3"))?;
+    let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    assert_eq!(version, 3);
+    let raw: String = db.query_row("SELECT data FROM config WHERE id=1", [], |r| r.get(0))?;
+    assert!(!raw.contains("ws://"));
+    assert_eq!(serde_json::from_str::<Preferences>(&raw)?, legacy);
+
+    // Simulate a v3 write. It can edit all regular services without
+    // overwriting or selecting the unknown local table.
+    let mut changed = legacy;
+    changed.theme = "dark".into();
+    while changed.services.len() < 24 {
+        let mut extra = changed.services[0].clone();
+        extra.id = format!("old-{}", changed.services.len());
+        changed.services.push(extra);
+    }
+    db.execute(
+        "UPDATE config SET data=?1,revision=revision+1 WHERE id=1",
+        [serde_json::to_string(&changed)?],
+    )?;
+    let mut reopened = Store::open(&dir.0)?;
+    let (n, full) = reopened.settings()?;
+    assert_eq!(n, active + 1);
+    let mut expected = changed.clone();
+    expected.services.push(profile.clone());
+    assert_eq!(full, expected);
+    assert!(!full.services[0].is_realtime());
+
+    db.execute_batch("CREATE TRIGGER deny_profile BEFORE UPDATE ON live_profiles BEGIN SELECT RAISE(ABORT,'synthetic'); END;")?;
+    expected.theme = "light".into();
+    expected.services.last_mut().ok_or("missing")?.name = "changed".into();
+    assert!(reopened.save(n, &expected).is_err());
+    assert_eq!(reopened.settings()?, (n, full));
+    db.execute_batch("DROP TRIGGER deny_profile;")?;
+    let saved = reopened.save(n, &expected)?;
+    let restored = reopened.rollback(saved)?;
+    let (_, after) = reopened.settings()?;
+    assert_eq!(after.theme, "dark");
+    assert_eq!(after.services, expected.services);
+    reopened.save(restored, &changed)?;
+    drop(reopened);
+    assert_eq!(Store::open(&dir.0)?.settings()?.1, changed);
+    let count: i64 = db.query_row("SELECT COUNT(*) FROM live_profiles", [], |r| r.get(0))?;
+    assert_eq!(count, 0);
+    Ok(())
+}
+
+#[test]
+fn stream_profiles_have_a_separate_limit_and_cannot_be_routed_as_default() -> Test {
+    let mut prefs = Preferences::default();
+    let mut stream = prefs.services[0].clone();
+    stream.kind = "stream".into();
+    stream.url = "ws://[::1]:6006/".into();
+    stream.model = "sherpa-onnx-stream-v1".into();
+    stream.boundary = Boundary::Local;
+    stream.mapping = None;
+    for i in 0..8 {
+        stream.id = format!("live-{i}");
+        prefs.services.push(stream.clone());
+    }
+    prefs.validate()?;
+    for name in ["asr", "stream"] {
+        let mut invalid = prefs.clone();
+        invalid.selected.insert(name.into(), stream.id.clone());
+        assert!(invalid.validate().is_err());
+    }
+    stream.id = "live-8".into();
+    prefs.services.push(stream);
+    assert!(prefs.validate().is_err());
+    Ok(())
+}

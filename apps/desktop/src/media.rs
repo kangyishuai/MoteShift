@@ -6,6 +6,8 @@ mod gate;
 mod ime;
 mod narration;
 mod providers;
+mod realtime;
+pub use realtime::StreamEvent;
 mod speaker;
 pub use narration::Generated;
 mod updates;
@@ -109,6 +111,7 @@ struct Segment {
 pub struct Media {
     observation: std::cell::Cell<u64>,
     reports: diagnostics::Reports,
+    live: realtime::Live,
     narration: narration::Narration,
     input: Option<ime::Input>,
     computer: Option<computer::Panel>,
@@ -163,6 +166,9 @@ fn selected(session: &Session, kind: &str) -> Result<Service> {
         .iter()
         .find(|s| &s.id == id && s.kind == kind)
         .ok_or("当前服务已移除")?;
+    if service.is_realtime() {
+        return Err("实时识别需单独选择");
+    }
     service.transfer_url(prefs.boundary)?;
     Ok(service.clone())
 }
@@ -175,7 +181,7 @@ impl Media {
             let output=self.book.preview(s.ticket);
             let risk=output.map(|out|text::risks(&s.original,out)).unwrap_or_default();
             json!({"job":s.job,"from":s.origin.tag(),"intended":s.origin.caption(),"moved":s.origin.number()!=self.destination_number(),"order":i+1,"text":output,"original":s.original,"service":s.service.name,"serviceId":s.service.id,"attempt":s.attempt,
-                "span":s.span.as_ref().map(Scope::summary),"group":s.group,"retaking":s.retaking,"undo":s.undo,"kind":s.service.kind,"time":s.timing.snapshot(),
+                "span":s.span.as_ref().map(Scope::summary),"group":s.group,"retaking":s.retaking,"undo":s.undo,"kind":s.service.kind,"realtime":s.service.is_realtime(),"time":s.timing.snapshot(),
                 "risk":risk,"error":s.failure,"adopted":s.adopted,"capturing":self.capture.as_ref()==Some(&s.job),
                 "deferred":s.deferred(),"retry":!s.token.stopped()&&s.failure.is_some() && s.sample.is_some() && s.started.elapsed()<KEEP})
         }).collect();
@@ -183,7 +189,7 @@ impl Media {
             .battery
             .filter(|(_, time)| time.elapsed() < Duration::from_secs(120))
             .map(|(v, t)| (v, t.elapsed().as_secs()));
-        json!({"type":"voice","observation":self.observation.get().to_string(),"computer":self.computer.as_ref().map(computer::Panel::info),"speech":self.narration.state(),"destination":self.destination.summary(),"probe":self.probe.as_ref().map(providers::Probe::status),"group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
+        json!({"type":"voice","live":self.live.status(),"observation":self.observation.get().to_string(),"computer":self.computer.as_ref().map(computer::Panel::info),"speech":self.narration.state(),"destination":self.destination.summary(),"probe":self.probe.as_ref().map(providers::Probe::status),"group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
             "label":self.label,"level":self.level,"rows":rows,"battery":battery.map(|t|t.0),"batteryAge":battery.map(|t|t.1)})
     }
     pub fn deadline(&self) -> Option<Instant> {
@@ -209,6 +215,7 @@ impl Media {
             .chain(self.reports.deadline())
             .chain(self.versions.deadline())
             .chain(self.narration.deadline())
+            .chain(self.live.deadline())
             .chain(self.computer.as_ref().map(computer::Panel::deadline))
             .chain(self.mics.as_ref().map(|v| v.until))
             .chain(self.battery.map(|(_, t)| t + Duration::from_secs(120)))
@@ -241,6 +248,7 @@ impl Media {
         self.reports.expire(session, &self.gate);
         self.versions.expire(session);
         self.narration.expire(session, self.destination_number());
+        self.live.expire(session, self.destination_number());
         if self
             .preview
             .as_ref()
@@ -327,6 +335,8 @@ impl Media {
         }
     }
     pub fn stop(&mut self, session: &Session, clear: bool) {
+        self.cancel_stream(session, "实时听写已停止");
+        self.live.retire();
         self.input = None;
         self.end_panel(session, "已停止");
         if self.mics.take().is_some() {
@@ -388,7 +398,15 @@ impl Media {
             return Err("请先整理已有片段或等待上一段处理结束");
         }
         let job = format!("{:016x}", local_ref()?);
-        let token = self.gate.arm(self.entered, &job, &service.id);
+        let token = self.gate.arm(
+            self.entered,
+            &job,
+            if service.is_realtime() {
+                "@realtime"
+            } else {
+                &service.id
+            },
+        );
         if token.stopped() {
             return Err("处理已取消");
         }
@@ -568,6 +586,14 @@ impl Media {
         if self.capture.as_deref() != Some(job) || session.locked || session.no_retention() {
             return Ok(false);
         }
+        if self.streaming() && !matches!(event["type"].as_str(), Some("capture" | "battery")) {
+            self.cancel_stream(session, "实时收音格式异常，未采用临时文字");
+            return Ok(true);
+        }
+        if self.streaming() && event["phase"] == "cancelled" {
+            self.cancel_stream(session, "遥控器收音已停止，未采用临时文字");
+            return Ok(true);
+        }
         if self.computer_event(session, event, received)? {
             return Ok(true);
         }
@@ -700,6 +726,26 @@ impl Media {
         callback: impl FnOnce(Reply) + Send + 'static,
     ) -> Result<Option<Value>> {
         let cmd = r["type"].as_str().unwrap_or("");
+        if self.streaming() {
+            if matches!(cmd, "voice_cancel" | "voice_discard")
+                && self.capture.as_deref() == r["job"].as_str()
+            {
+                self.cancel_stream(session, "已取消实时听写，不会采用迟到的结果。");
+                return Ok(Some(self.state()));
+            }
+            if matches!(
+                cmd,
+                "draft"
+                    | "voice_leave"
+                    | "undo_draft"
+                    | "correct_apply"
+                    | "voice_adopt"
+                    | "voice_group_adopt"
+                    | "voice_group"
+            ) {
+                self.cancel_stream(session, "上下文改变，已结束本次实时听写。");
+            }
+        }
         if matches!(cmd, "voice_undo" | "voice_cancel" | "voice_discard")
             && self.capture.is_some()
             && self.capture.as_deref() == r["job"].as_str()
@@ -1121,6 +1167,9 @@ impl Media {
                     .iter()
                     .find(|s| s.id == r["id"])
                     .ok_or("服务不存在")?;
+                if cmd == "vault_save" && service.is_realtime() {
+                    return Err("本机实时协议不使用密钥");
+                }
                 let mut action = json!({"type":"vaultForget","slot":scoped(service)});
                 if cmd == "vault_save" {
                     let secret = r["value"]

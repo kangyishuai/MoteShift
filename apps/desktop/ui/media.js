@@ -11,10 +11,12 @@ function mediaButtons(){
     const wait=!live&&mic==='remote'&&state.capture&&!voiceStatus.destination?.bound?btn('standby','等下一句','','quiet',state.private?'disabled':''):'';
     return wait+btn(live?'cancelAudio':'record',live?'取消':state.capture?'准备听写':'音源未就绪',live?'stop':'voice',live?'danger':'primary',state.private||!state.capture?'disabled':'');
 }
+const visibleSegment=s=>!s.realtime||!s.capturing;
+const hasSegments=()=>voiceStatus.rows?.some(visibleSegment);
 function mediaRows(){
-    if(!voiceStatus.rows?.length||state.private||state.locked)return '';
+    if(!hasSegments()||state.private||state.locked)return '';
     return '<section class="panel stack"><div class="spread"><h2>待核对的片段</h2><span class="small">按开始顺序排列</span></div>'+
-        voiceStatus.rows.map(s=>{
+        voiceStatus.rows.filter(visibleSegment).map(s=>{
             const data='data-key="'+h(s.job)+'"';
             const body=s.deferred?'<p class="tip">'+h(s.error)+'</p>':s.error?'<p class="badtext">'+h(s.error)+'</p>':s.text?'<p class="limit">'+h(s.text)+'</p>':'<p class="small">'+(s.capturing?'收音中':'处理中…')+'</p>';
             const before=s.original?'<details><summary>处理前</summary><p class="limit">'+h(s.original)+'</p></details>':'';
@@ -33,6 +35,7 @@ function voiceEvent(event){
         if(n<=lastVoiceObservation)return false;
         lastVoiceObservation=n;
     }
+    if(observeLive(event)===false)return false;
     const previous=voiceStatus;voiceStatus=event;
     reflectMic(event);
     if(previous.phase!==event.phase||previous.group!==event.group||previous.destination?.tag!==event.destination?.tag||
@@ -43,10 +46,14 @@ function voiceEvent(event){
         $('#captureRoute').textContent=audioRoute();
         $('#captureState').textContent=event.label||'等待开始';
         $('#level').style.width=Math.min(100,Math.max(0,event.level||0))+'%';
-        if(previous.phase!==event.phase||previous.destination?.tag!==event.destination?.tag)$('#captureButtons').innerHTML=mediaButtons();
+        // Keep the same stop button between down and up, including the
+        // listening -> finishing transition. A new job must replace it.
+        if(previous.job!==event.job||(previous.phase==='idle')!==(event.phase==='idle')||
+            (event.phase==='idle'&&previous.destination?.tag!==event.destination?.tag))$('#captureButtons').innerHTML=mediaButtons();
         if($('#grouping')&&(previous.group!==event.group||previous.phase!==event.phase||previous.rows?.length!==event.rows?.length))$('#grouping').innerHTML=grouping();
         if(previous.group!==event.group||previous.phase!==event.phase||JSON.stringify(previous.rows)!==JSON.stringify(event.rows))$('#segments').innerHTML=mediaRows();
-        $('#segments').hidden=!event.rows?.length;
+        $('#segments').hidden=!hasSegments();
+        refreshLive(previous);
     }
     if($('#battery'))$('#battery').textContent=batteryText();
     return true;
@@ -162,7 +169,11 @@ function mediaActions(){return {
             '<p class="small">需要保持前台。失焦、休眠、断连、关闭或按 Esc 都会停止等待。不会主动唤醒遥控器，长时间保持蓝牙连接可能额外耗电。</p>',
             '前往轻面板',()=>api('standby_open',{confirmed:true,revision,seconds:Number($('#standbyDuration').value)}));
     },
-    cancelAudio:async()=>voiceEvent(await api('voice_cancel',{job:voiceStatus.job})),
+    cancelAudio:async()=>{
+        const job=voiceStatus.job;
+        if(liveOwner){liveIntent++;concealLive();}
+        voiceEvent(await api('voice_cancel',{job}));
+    },
     retryAudio:b=>transferPrompt('voice_retry',b.dataset.key),
     cancelRetake:async b=>{
         try{voiceEvent(await api('voice_cancel',{job:b.dataset.key}));}

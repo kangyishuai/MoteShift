@@ -76,6 +76,8 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(items["voice-finish"]["expect"]["tail_words"], 1)
         for name, accepted in [("tap-before-sample", 0), ("tap-finish-cut", 0), ("tap-finish-tail", 1)]:
             self.assertEqual(items[name]["expect"]["accepted"], accepted)
+        for name in ("stream-early", "stream-cancel", "stream-partial", "stream-complete"):
+            self.assertEqual(items[name]["expect"]["offers"], int(name == "stream-complete"))
         for reason in ("cancel", "panic", "private", "revoke"):
             result = items["voice-" + reason]["expect"]
             self.assertEqual((result["new_upload"], result["late_delivery"]), (0, 0))
@@ -135,6 +137,10 @@ class ScopeTests(unittest.TestCase):
             ("tap-before-sample", "events", ["begin", "first_frame", "finish", "payload"]),
             ("tap-finish-cut", "scenario", "T08"),
             ("tap-finish-tail", "setup", "toggle"),
+            ("stream-cancel", "events", items["stream-complete"]["events"]),
+            ("stream-early", "scenario", "T34"),
+            ("stream-partial", "setup", "buffered"),
+            ("stream-complete", "events", ["frame", "partial", "ack"]),
             ("cancel-stale-turn", "events", ["stop_a_requested", "stop_a_arrives"]),
             ("interrupt-lost", "setup", "shared_session"),
             ("cancel-admission-only", "setup", "turn_checked"),

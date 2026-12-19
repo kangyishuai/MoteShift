@@ -351,3 +351,7 @@ dialog:has(.window-slot){max-width:min(96vw,42rem)}
 
 #tapMic{font-size:1.13rem;min-height:3.8rem}
 #tapMic[aria-disabled=true]{opacity:.68;cursor:wait}
+
+.live-sheet{border-style:dashed;overflow-wrap:anywhere}
+.live-sheet .limit{white-space:pre-wrap;max-height:9em;overflow:auto;user-select:none}
+#liveControls small{flex:1;min-width:min(12em,100%)}
