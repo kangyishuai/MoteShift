@@ -1,6 +1,6 @@
 # RC003 与双机通路核查
 
-2026-12-19 技术调研。厂商文件、源码、用户报告和设计建议分别判断。[项目证据](../research/projects.md)可回查具体版本。未连接硬件，未验证设备兼容性。
+2026-12-19 技术调研。厂商文件、源码、用户报告和设计建议分别判断。[项目证据](../research/projects.md)可回查具体版本。原调研没有连接硬件。后续已在一台 Mac 完成局部验证，数据、失败项和范围见[M0 记录](../verification/m0.md)。
 
 ## 一、能配对、能读键、能改键、能收音是四次不同的判断
 
@@ -17,7 +17,7 @@
 
 **身份核对。** `2717:32B8` 只能筛选候选。首次先确认中立测试窗口已获得焦点，再按候选方向键。普通按键只证明 HID 来源。结合自报型号、软件、固件、PnP、服务和系统关联证据分别核对两个通路。Windows 可查[设备分组](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/container-ids)。无法唯一关联时取消自动绑定，只保留一只候选后分测语音起停。多候选时拒收另一只的声音，身份变化重新核对。
 
-**重要反例。** [OpenRemoteAssistant 的设备检查](https://github.com/ru-gong/OpenRemoteAssistant/blob/6fd396b651355df6622c06c1f11c46a18666d889/apps/macos/Sources/DeviceProfile.swift#L52-L72) 固定了软件 A.7.0.6。[议题 1](https://github.com/ru-gong/OpenRemoteAssistant/issues/1) 报告的样机是固件 2671、软件 A.7.0.7，曾被拒绝绑定，后经作者之外的本地试验可收音。多个变量同时改变，不能认定某一种缓冲策略就是修复。轻遥对新组合只开放识别与无副作用的探测，按能力逐项放行。当前用户手里的固件、软件和实物键型未知。
+**重要反例。** [OpenRemoteAssistant 的设备检查](https://github.com/ru-gong/OpenRemoteAssistant/blob/6fd396b651355df6622c06c1f11c46a18666d889/apps/macos/Sources/DeviceProfile.swift#L52-L72) 固定了软件 A.7.0.6。[议题 1](https://github.com/ru-gong/OpenRemoteAssistant/issues/1) 报告的样机是固件 2671、软件 A.7.0.7，曾被拒绝绑定，后经作者之外的本地试验可收音。多个变量同时改变，不能认定某一种缓冲策略就是修复。轻遥对新组合只开放识别与无副作用的探测，按能力逐项放行。首轮样机也报告了固件 2671 与软件 A.7.0.7。其余组合仍需分别验证。
 
 ### 13 个物理位置怎么查
 

@@ -26,10 +26,13 @@ Windows 将 `python3` 换为 `py -3 -X utf8`。工具脚本只依赖标准库。
 | `staged` | 读取暂存区真实字节，可识别工作区改过但暂存区未改的敏感内容 |
 | `test` | 仓库工具的单元测试，正向与拒绝样例 |
 | `rust` | 格式检查、Clippy、工作区测试与文档构建，使用锁文件 |
-| `check` | verify、test 和 rust，未提交的新文件需先选择性加入 Git |
+| `m0` | 逐案输出离线回放计数，并运行当前系统原生工具的合成自测。没有硬件访问 |
+| `check` | verify、test、rust 和 M0，未提交的新文件需先选择性加入 Git |
 | `history-check` | 检查 HEAD 的全部可达提交，含中间版本的文件、路径与提交说明。需要完整克隆 |
 | `source-check` | 检验已提交 HEAD 的临时源代码包，结束后自动清理 |
 | `release-check --manifest <路径>` | 只检查发布清单、证据引用与制品摘要。准备版本必须失败 |
+
+需要按键或蓝牙实测时单独查阅 [M0 复测指南](docs/verification/m0-runbook.md)。日常流程不启动实机测试。
 
 ## 首次推到公开仓库之前
 
