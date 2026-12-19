@@ -199,14 +199,46 @@ fn three_recordings_finish_out_of_order_with_the_same_live_sender() {
         assert!(!rx.finish(stream, 1, segment));
         assert!(rx.deliver(segment).is_some());
         assert!(rx.finish(stream, 1, segment));
-        let Some(detached) = sender.detach(stream) else {
-            panic!("detach")
-        };
-        pending.push((stream, detached));
+        assert!(sender.detach(stream));
+        pending.push(stream);
     }
     for index in [1, 2, 0] {
-        let (id, job) = &mut pending[index];
-        assert!(job.accept_final(*id));
-        assert!(!job.accept_final(*id));
+        assert!(sender.accept_final(pending[index]));
+        assert!(!sender.accept_final(pending[index]));
     }
+}
+
+#[test]
+fn revocation_reaches_detached_callbacks() {
+    let mut tx = loaded();
+    assert!(tx.finish(SOURCE, Mode::Hold));
+    while tx.upload(SOURCE).is_some() {}
+    assert!(tx.detach(SOURCE));
+    assert!(tx.start(NEXT, Mode::Hold));
+    assert!(tx.cancel(SOURCE));
+    assert!(!tx.accept_final(SOURCE));
+    assert_eq!(tx.state(), State::Recording);
+    tx.revoke();
+    assert_eq!(tx.state(), State::Idle);
+}
+#[test]
+fn duplicate_release_keeps_pending_but_revocation_needs_a_new_grant() {
+    let mut tx = loaded();
+    tx.finish(SOURCE, Mode::Hold);
+    while tx.upload(SOURCE).is_some() {}
+    assert!(tx.detach(SOURCE));
+    assert!(!tx.finish(SOURCE, Mode::Hold));
+    assert!(tx.accept_final(SOURCE));
+    tx.revoke();
+    assert!(!tx.start(NEXT, Mode::Hold));
+    assert!(!tx.authorize(SOURCE.epoch));
+    assert!(tx.authorize(SOURCE.epoch + 1));
+    assert!(!tx.start(NEXT, Mode::Hold));
+    assert!(tx.start(
+        Stream {
+            epoch: SOURCE.epoch + 1,
+            segment: 1
+        },
+        Mode::Hold
+    ));
 }
