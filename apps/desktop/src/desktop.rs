@@ -1,0 +1,332 @@
+use crate::session::Session;
+use moteshift::storage::{Result, Store};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tao::dpi::LogicalSize;
+use tao::event::{Event, StartCause, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
+use tao::window::{Window, WindowBuilder};
+use tray_icon::{
+    TrayIcon, TrayIconBuilder,
+    menu::{Menu, MenuEvent, MenuItem},
+};
+use wry::{WebView, WebViewBuilder};
+
+const HTML: &str = include_str!("../ui/index.html");
+const CSS: &str = include_str!("../ui/style.css");
+const SCRIPT: &str = concat!(
+    include_str!("../ui/icons.js"),
+    "\n",
+    include_str!("../ui/app.js")
+);
+
+#[derive(Debug)]
+enum Message {
+    Menu(String),
+    Browser(u64, String, Arc<std::sync::atomic::AtomicUsize>),
+    Native(String),
+}
+
+struct View {
+    web: WebView,
+    window: Window,
+    generation: u64,
+}
+
+fn data_path(testing: bool) -> Result<PathBuf> {
+    if testing {
+        return Ok(std::env::temp_dir().join(format!(
+            "moteshift-selftest-{}",
+            moteshift::storage::local_ref()?
+        )));
+    }
+    #[cfg(target_os = "macos")]
+    let base = PathBuf::from(std::env::var_os("HOME").ok_or("没有用户主目录")?)
+        .join("Library/Application Support");
+    #[cfg(target_os = "windows")]
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("用户数据目录不可用")?);
+    if !base.is_absolute() {
+        return Err("用户目录必须是绝对路径");
+    }
+    Ok(base.join("MoteShift"))
+}
+
+fn open_view(
+    target: &EventLoopWindowTarget<Message>,
+    proxy: EventLoopProxy<Message>,
+    generation: u64,
+    testing: bool,
+) -> Result<View> {
+    let mut builder = WindowBuilder::new()
+        .with_title("轻遥  ·  MoteShift")
+        .with_inner_size(LogicalSize::new(1110., 760.))
+        .with_min_inner_size(LogicalSize::new(570., 520.))
+        .with_visible(false);
+    if testing {
+        builder = builder.with_focused(false);
+    }
+    let window = builder.build(target).map_err(|_| "无法启动窗口")?;
+    if let Some(monitor) = window.current_monitor() {
+        let p = monitor.position();
+        let m = monitor.size();
+        let w = window.outer_size();
+        window.set_outer_position(tao::dpi::PhysicalPosition::new(
+            p.x + (m.width.saturating_sub(w.width) / 2) as i32,
+            p.y + (m.height.saturating_sub(w.height) / 2) as i32,
+        ));
+    }
+    let content = HTML
+        .replace("/*MOTE_STYLE*/", CSS)
+        .replace("/*MOTE_APP*/", SCRIPT);
+    let pending = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let web = WebViewBuilder::new()
+        .with_html(content)
+        .with_incognito(true)
+        .with_devtools(false)
+        .with_navigation_handler(|url| url == "about:blank" || url == "about:srcdoc")
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_permission_handler(|_| wry::PermissionResponse::Deny)
+        .with_ipc_handler(move |request| {
+            use std::sync::atomic::Ordering::Relaxed;
+            if request.body().len() <= 524288 && pending.load(Relaxed) < 64 {
+                pending.fetch_add(1, Relaxed);
+                if proxy
+                    .send_event(Message::Browser(
+                        generation,
+                        request.into_body(),
+                        pending.clone(),
+                    ))
+                    .is_err()
+                {
+                    pending.fetch_sub(1, Relaxed);
+                }
+            }
+        })
+        .build(&window)
+        .map_err(|_| "无法加载系统网页组件，请检查 WebView2 或 WebKit")?;
+    if !testing {
+        window.set_visible(true);
+        window.set_focus();
+    }
+    Ok(View {
+        web,
+        window,
+        generation,
+    })
+}
+
+fn tray(proxy: EventLoopProxy<Message>) -> Result<TrayIcon> {
+    let menu = Menu::new();
+    for (id, title) in [
+        ("home", "打开轻遥"),
+        ("windows", "切换窗口"),
+        ("voice", "语音草稿"),
+        ("agents", "助手待办"),
+        ("remote", "练习按键"),
+        ("lock", "锁定轻遥"),
+        ("emergency", "停止当前操作"),
+        ("settings", "设置"),
+        ("quit", "退出轻遥"),
+    ] {
+        menu.append(&MenuItem::with_id(id, title, true, None))
+            .map_err(|_| "菜单创建失败")?;
+    }
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+        let _ = proxy.send_event(Message::Menu(event.id.0));
+    })));
+    let mut pixels = Vec::new();
+    for y in 0..44 {
+        for x in 0..44 {
+            let a = (2 * x - 43i32).abs();
+            let b = (2 * y - 43i32).abs();
+            let radius = a * a + b * b;
+            let on = radius <= 121 || ((880..=1550).contains(&radius) && a > 3 && b > 3);
+            pixels.extend_from_slice(&[0, 149, 127, if on { 255u8 } else { 0 }]);
+        }
+    }
+    let icon = tray_icon::Icon::from_rgba(pixels, 44, 44).map_err(|_| "托盘图标无效")?;
+    let builder = TrayIconBuilder::new()
+        .with_tooltip("轻遥 · 本机")
+        .with_menu(Box::new(menu));
+    #[cfg(windows)]
+    let builder = builder.with_icon(icon);
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_icon_templated(icon);
+    builder.build().map_err(|_| "托盘不可用")
+}
+
+fn tell(view: &Option<View>, event: Value) {
+    if let Some(v) = view {
+        let _ = v
+            .web
+            .evaluate_script(&format!("window.moteReceive?.({event})"));
+    }
+}
+
+pub fn launch() -> Result<()> {
+    let mode = std::env::args().nth(1);
+    if mode.as_deref() == Some("--native-test") {
+        moteshift_platform::listen(|_| {});
+        if crate::session::native(json!({"type":"ping"}))?["ok"] != true {
+            return Err("原生往返失败");
+        }
+        println!("Native platform: JSON round trip, no device operation");
+        return Ok(());
+    }
+    let testing = mode.as_deref() == Some("--self-test");
+    let dir = data_path(testing)?;
+    let db = Store::open(&dir)?;
+    let lock_path = dir.join("session.lock");
+    if lock_path.is_symlink() {
+        return Err("工作区锁文件无效");
+    }
+    let single = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|_| "不能打开工作区锁")?;
+    single
+        .try_lock()
+        .map_err(|_| "轻遥已经运行，请从菜单栏或托盘打开")?;
+    let mut guard = Some(single);
+    let mut owned_session = Some(Session::new(db, testing)?);
+    let event_loop = EventLoopBuilder::<Message>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    let mut event_loop = event_loop;
+    #[cfg(target_os = "macos")]
+    {
+        use tao::platform::macos::EventLoopExtMacOS;
+        event_loop.set_activate_ignoring_other_apps(false);
+    }
+    let proxy = event_loop.create_proxy();
+    let native = proxy.clone();
+    moteshift_platform::listen(move |event| {
+        let _ = native.send_event(Message::Native(event));
+    });
+    if testing && crate::session::native(json!({"type":"ping"}))?["ok"] != true {
+        return Err("系统通信自测失败");
+    }
+    let mut menu = None;
+    let mut view = None;
+    let mut generation = 0;
+    let mut opening = String::from("home");
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let mut outcome = 1;
+    event_loop.run(move |event, target, flow| {
+        *flow = if testing {
+            ControlFlow::WaitUntil(deadline)
+        } else {
+            ControlFlow::Wait
+        };
+        if matches!(event, Event::LoopDestroyed) {
+            view.take();
+            menu.take();
+            owned_session.take();
+            guard.take();
+            if testing {
+                let _ = std::fs::remove_dir_all(&dir);
+                std::process::exit(outcome);
+            }
+            return;
+        }
+        let Some(session) = owned_session.as_mut() else {
+            return;
+        };
+        if testing && Instant::now() >= deadline {
+            *flow = ControlFlow::ExitWithCode(1);
+            return;
+        }
+        let display = |view: &mut Option<View>, generation: &mut u64| {
+            if let Some(v) = view {
+                v.window.set_minimized(false);
+                v.window.set_visible(true);
+                v.window.set_focus();
+            } else {
+                *generation += 1;
+                *view = open_view(target, proxy.clone(), *generation, testing).ok();
+            }
+        };
+        match event {
+            Event::NewEvents(StartCause::Init) => {
+                if !testing {
+                    menu = tray(proxy.clone()).ok();
+                }
+                display(&mut view, &mut generation);
+                if view.is_none() {
+                    *flow = ControlFlow::ExitWithCode(1);
+                }
+            }
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::CloseRequested,
+                ..
+            } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
+                session.end_view();
+                view.take();
+                if menu.is_none() {
+                    *flow = ControlFlow::Exit;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Event::Reopen { .. } if !testing => display(&mut view, &mut generation),
+            Event::UserEvent(Message::Menu(id)) => {
+                if id == "quit" {
+                    *flow = ControlFlow::Exit;
+                    return;
+                }
+                if matches!(id.as_str(), "emergency" | "lock") {
+                    if id == "lock" {
+                        tell(&view, json!({"type":"mask"}));
+                    }
+                    let _ = session.handle(&json!({"type":id}));
+                    tell(&view, json!({"type":"refresh","message":"已停止当前操作"}));
+                } else {
+                    opening = id;
+                    let existing = view.is_some();
+                    display(&mut view, &mut generation);
+                    if existing {
+                        tell(&view, json!({"type":"page","page":opening}));
+                    }
+                }
+            }
+            Event::UserEvent(Message::Browser(epoch, msg, pending))
+                if view.as_ref().is_some_and(|v| v.generation == epoch) =>
+            {
+                pending.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                let Ok(request) = serde_json::from_str::<Value>(&msg) else {
+                    return;
+                };
+                let Some(seq) = request["seq"].as_u64() else {
+                    return;
+                };
+                if request["type"] == "mounted" {
+                    if testing && request["ready"] == true {
+                        println!(
+                            "MoteShift desktop self-test: mounted, IPC connected, offline profile"
+                        );
+                        outcome = 0;
+                        *flow = ControlFlow::Exit;
+                    }
+                    return;
+                }
+                let result = session.handle(&request);
+                let event = match result {
+                    Ok(data) => json!({"seq":seq,"data":data,"page":opening}),
+                    Err(reason) => json!({"seq":seq,"error":reason}),
+                };
+                tell(&view, event);
+            }
+            Event::UserEvent(Message::Native(raw)) => {
+                if let Ok(msg) = serde_json::from_str::<Value>(&raw) {
+                    tell(&view, msg);
+                }
+            }
+            _ => {}
+        }
+    })
+}

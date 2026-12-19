@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/moteshift-core", "crates/moteshift"]
+members = ["crates/moteshift-core", "crates/moteshift", "crates/moteshift-platform", "apps/desktop"]
 resolver = "3"
 
 [workspace.package]

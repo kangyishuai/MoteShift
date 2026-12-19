@@ -312,6 +312,15 @@ impl Store {
 
     /// Expired entries are never returned, including after clock rollback.
     pub fn history(&mut self, now: u64) -> Result<Vec<(u64, String)>> {
+        Ok(self
+            .entries(now)?
+            .into_iter()
+            .map(|(_, t, s)| (t, s))
+            .collect())
+    }
+
+    /// Obtain stable local IDs for user-initiated restore. Never cache pre-expiry bodies in UI.
+    pub fn entries(&mut self, now: u64) -> Result<Vec<(u64, u64, String)>> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -323,10 +332,10 @@ impl Store {
         tx.execute("DELETE FROM history WHERE expires<=?1 OR stamp>?1", [now])
             .map_err(|_| PERSIST)?;
         let mut stmt = tx
-            .prepare("SELECT stamp,body FROM history ORDER BY id DESC LIMIT 100")
+            .prepare("SELECT id,stamp,body FROM history ORDER BY id DESC LIMIT 100")
             .map_err(|_| BROKEN)?;
         let records = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .map_err(|_| BROKEN)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|_| BROKEN)?;
