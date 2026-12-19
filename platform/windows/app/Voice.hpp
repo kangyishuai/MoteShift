@@ -151,21 +151,21 @@ void computerCapture(std::shared_ptr<Recording> op){
                 throw std::runtime_error("buffer");
         }
         if(op->cancelled||!op->active()||inputPath(op->endpoint.index)!=op->endpoint.path||waveInStart(device))throw std::runtime_error("start");
-        auto start=steady_clock::now(),last=start;
+        auto start=steady_clock::now(),lastPacket=start;
         size_t next=0;
         while(!op->cancelled && op->active() && steady_clock::now()-start<seconds(90)){
             bool ending=op->stopping.load();
             if(ending){
                 if(waveInStop(device)||waveInReset(device))throw std::runtime_error("stop");
             }else if(WaitForSingleObject(pulse,60)==WAIT_FAILED){throw std::runtime_error("wait");}
-            if(steady_clock::now()-last>seconds(3))throw std::runtime_error("lost");
+            if(steady_clock::now()-lastPacket>seconds(3))throw std::runtime_error("lost");
             for(size_t i=0;i<headers.size();++i){
                 auto& h=headers[next];
                 if(!(h.dwFlags&WHDR_DONE))break;
                 if(op->cancelled||!op->active()||h.dwBytesRecorded>h.dwBufferLength || h.dwBytesRecorded%2 ||
                    op->pcm.size()+h.dwBytesRecorded>2880000)throw std::runtime_error("cancel");
                 if(h.dwBytesRecorded){
-                    last=steady_clock::now();
+                    lastPacket=steady_clock::now();
                     auto bytes=reinterpret_cast<uint8_t*>(h.lpData);
                     op->pcm.insert(op->pcm.end(),bytes,bytes+h.dwBytesRecorded);
                     int peak=0;

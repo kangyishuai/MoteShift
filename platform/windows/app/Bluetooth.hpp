@@ -188,7 +188,7 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
             try{if(args.Status()!=DeviceAccessStatus::Allowed)op->cancelled=true;}
             catch(...){op->cancelled=true;}
         });
-        linkToken=device.ConnectionStatusChanged([op](const BluetoothLEDevice& peer, const IInspectable&){
+        linkToken=device.ConnectionStatusChanged([op](const BluetoothLEDevice& peer, const winrt::Windows::Foundation::IInspectable&){
             try{if(peer.ConnectionStatus()!=BluetoothConnectionStatus::Connected)op->cancelled=true;}
             catch(...){op->cancelled=true;}
         });
