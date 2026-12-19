@@ -1,0 +1,274 @@
+// Win32 desktop operations. Only invoke from the owning UI thread.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define UNICODE
+#define _UNICODE
+#include <windows.h>
+#include <roapi.h>
+#include <shellapi.h>
+#include <commdlg.h>
+#include <winrt/base.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Data.Json.h>
+#include <array>
+#include <fstream>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <cstring>
+#include <vector>
+extern "C" {
+#include <hidsdi.h>
+}
+using namespace winrt;
+using namespace winrt::Windows::Data::Json;
+using namespace std::literals;
+namespace fs=std::filesystem;
+using Emitter=void(*)(const uint8_t*,size_t);
+
+namespace {
+JsonObject error(const wchar_t* msg) {
+    JsonObject out;
+    out.SetNamedValue(L"error",JsonValue::CreateStringValue(msg));
+    return out;
+}
+JsonObject done() {
+    JsonObject out;
+    out.SetNamedValue(L"ok",JsonValue::CreateBooleanValue(true));
+    return out;
+}
+void put(JsonObject const& dest, const wchar_t* field, std::wstring_view text) {
+    dest.SetNamedValue(field,JsonValue::CreateStringValue(text));
+}
+struct WindowRef {HWND window;DWORD pid;DWORD thread;ULONGLONG until;};
+std::map<std::wstring,WindowRef> windows;
+HWINEVENTHOOK lifecycle=nullptr;
+void clearInventory(){
+    if(lifecycle)UnhookWinEvent(lifecycle);
+    lifecycle=nullptr;
+    windows.clear();
+}
+void CALLBACK destroyed(HWINEVENTHOOK watcher,DWORD,HWND hwnd,LONG object,LONG child,DWORD,DWORD){
+    if(lifecycle!=watcher || object!=OBJID_WINDOW || child!=0)return;
+    for(auto it=windows.begin();it!=windows.end();){
+        if(it->second.window==hwnd)it=windows.erase(it);else ++it;
+    }
+}
+unsigned long long serial=0;
+static BOOL CALLBACK enumerate(HWND hwnd,LPARAM opaque) {
+    try {
+        if (!IsWindowVisible(hwnd) || GetWindow(hwnd,GW_OWNER) ||
+            (GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_TOOLWINDOW)) return TRUE;
+        DWORD pid=0;
+        auto thread=GetWindowThreadProcessId(hwnd,&pid);
+        if(!thread || !pid || pid==GetCurrentProcessId()) return TRUE;
+        wchar_t title[256]{};
+        if (!GetWindowTextW(hwnd,title,256)) return TRUE;
+        std::wstring app=L"应用";
+        HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+        if(process) {
+            wchar_t full[2048]{};
+            DWORD length=2048;
+            const bool ok=QueryFullProcessImageNameW(process,0,full,&length)!=FALSE;
+            CloseHandle(process);
+            if(ok) app=fs::path(full).stem().wstring();
+        }
+        std::wstring id=std::to_wstring(++serial);
+        windows.emplace(id,WindowRef{hwnd,pid,thread,GetTickCount64()+30000});
+        JsonObject row;
+        put(row,L"id",id);put(row,L"app",app);put(row,L"bundle",app);
+        put(row,L"title",title);
+        row.SetNamedValue(L"exact",JsonValue::CreateBooleanValue(true));
+        row.SetNamedValue(L"hidden",JsonValue::CreateBooleanValue(IsIconic(hwnd)!=FALSE));
+        reinterpret_cast<JsonArray*>(opaque)->Append(row);
+        return windows.size()<150;
+    } catch(...) {return FALSE;}
+}
+
+JsonObject focus(std::wstring const& key) {
+    auto found=windows.find(key);
+    if(found==windows.end()) return error(L"窗口列表已刷新");
+    auto ref=found->second;
+    DWORD pid=0;
+    if(!lifecycle || GetTickCount64()>=ref.until || !IsWindow(ref.window)||GetWindowThreadProcessId(ref.window,&pid)!=ref.thread || pid!=ref.pid)
+        return error(L"窗口已经变化，请重新选择");
+    clearInventory();
+    if(IsIconic(ref.window)) ShowWindowAsync(ref.window,SW_RESTORE);
+    if(!SetForegroundWindow(ref.window))return error(L"系统没有允许切换窗口");
+    JsonObject out=done();
+    put(out,L"message",GetForegroundWindow()==ref.window?L"已切换窗口":L"已请求切换窗口");
+    return out;
+}
+
+JsonObject copyText(std::wstring text) {
+    if (text.empty() || text.size()>65536 || text.find(L'\0')!=std::wstring::npos)
+        return error(L"文字内容为空或超长");
+    size_t bytes=(text.size()+1)*sizeof(wchar_t);
+    HGLOBAL h=GlobalAlloc(GMEM_MOVEABLE,bytes);
+    if (!h)return error(L"内存不足");
+    auto data=GlobalLock(h);
+    if(!data){GlobalFree(h);return error(L"内存不足");}
+    std::memcpy(data,text.c_str(),bytes);
+    GlobalUnlock(h);
+    HWND active=GetActiveWindow();
+    if(!active || active!=GetForegroundWindow() || !OpenClipboard(active)) {GlobalFree(h);return error(L"剪贴板被占用");}
+    bool copied=EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,h)!=nullptr;
+    CloseClipboard();
+    if(!copied){GlobalFree(h);return error(L"复制失败");}
+    return done();
+}
+
+JsonObject fileDialog(JsonObject const& request,bool save) {
+    std::array<wchar_t,32768> name{};
+    if(save) wcscpy_s(name.data(),name.size(),request.GetNamedString(L"name",L"")==L"report" ?
+                                    L"MoteShift-Diagnostics.json":L"MoteShift-Settings.json");
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=GetActiveWindow();
+    dialog.lpstrFilter=L"JSON\0*.json\0\0";
+    dialog.lpstrFile=name.data();dialog.nMaxFile=static_cast<DWORD>(name.size());dialog.lpstrDefExt=L"json";
+    dialog.Flags=OFN_NOCHANGEDIR|OFN_DONTADDTORECENT|OFN_PATHMUSTEXIST|OFN_NODEREFERENCELINKS|
+        (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+    if(!(save?GetSaveFileNameW(&dialog):GetOpenFileNameW(&dialog))) {
+        JsonObject cancelled;
+        cancelled.SetNamedValue(L"cancelled",JsonValue::CreateBooleanValue(true));
+        return cancelled;
+    }
+    fs::path path(name.data());
+    if(path.extension()!=L".json" || fs::is_symlink(path))return error(L"请使用普通 JSON 文件");
+    if(save) {
+        auto body=to_string(request.GetNamedString(L"text"));
+        if(body.size()>524288)return error(L"导出内容过大");
+        auto tmp=path.wstring()+L".tmp."+std::to_wstring(GetCurrentProcessId());
+        HANDLE file=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(file==INVALID_HANDLE_VALUE)return error(L"无法创建临时文件");
+        DWORD n=0;
+        bool saved=WriteFile(file,body.data(),static_cast<DWORD>(body.size()),&n,nullptr) && n==body.size() && FlushFileBuffers(file);
+        CloseHandle(file);
+        if(!saved || !MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(tmp.c_str());
+            return error(L"无法保存，原文件未替换");
+        }
+        return done();
+    }
+    if(!fs::is_regular_file(path)||fs::file_size(path)>262144) return error(L"请选择小于 256 KiB 的文件");
+    std::ifstream input(path,std::ios::binary);
+    std::string data(262145,'\0');
+    input.read(data.data(),static_cast<std::streamsize>(data.size()));
+    if(!input.eof() || input.gcount()<=0) return error(L"无法读取备份");
+    data.resize(static_cast<size_t>(input.gcount()));
+    JsonObject response;
+    put(response,L"text",to_hstring(data));
+    return response;
+}
+
+const std::map<std::wstring,std::vector<std::wstring>> appPaths={
+    {L"codex",{L"Programs\\Codex\\Codex.exe",L"OpenAI\\Codex\\Codex.exe"}},
+    {L"claude",{L"AnthropicClaude\\Claude.exe",L"Programs\\Claude\\Claude.exe"}},
+    {L"opencode",{L"Programs\\OpenCode\\OpenCode.exe",L"OpenCode\\OpenCode.exe"}},
+    {L"antigravity",{L"Programs\\Antigravity\\Antigravity.exe"}},
+    {L"dsh",{L"Programs\\DeepSeek Harness\\DeepSeek Harness.exe"}}
+};
+std::wstring executable(std::wstring const& id) {
+    auto paths=appPaths.find(id);
+    if(paths==appPaths.end())return {};
+    for (auto key:{L"LOCALAPPDATA",L"ProgramFiles"}) {
+        wchar_t dir[2048]{};
+        auto len=GetEnvironmentVariableW(key,dir,2048);
+        if(!len||len>=2048)continue;
+        for(auto const& relative:paths->second){
+            auto path=fs::path(dir)/relative;
+            if(fs::is_regular_file(path))return path.wstring();
+        }
+    }
+    return {};
+}
+JsonObject devices() {
+    UINT count=0;unsigned matches=0;bool known=true;
+    if(GetRawInputDeviceList(nullptr,&count,sizeof(RAWINPUTDEVICELIST))!=0 || count>4096)
+        return error(L"无法读取设备列表");
+    std::vector<RAWINPUTDEVICELIST> list(count);
+    UINT got=GetRawInputDeviceList(list.data(),&count,sizeof(RAWINPUTDEVICELIST));
+    if(got==UINT(-1)||got>list.size())return error(L"设备列表已变化");
+    for(UINT i=0;i<got;i++){
+        if(list[i].dwType!=RIM_TYPEKEYBOARD)continue;
+        UINT chars=0;
+        auto device=list[i].hDevice;
+        if(!device||GetRawInputDeviceInfoW(device,RIDI_DEVICENAME,nullptr,&chars)!=0 || !chars || chars>32768) {
+            known=false;continue;
+        }
+        std::vector<wchar_t> name(static_cast<size_t>(chars)+1);
+        if(GetRawInputDeviceInfoW(device,RIDI_DEVICENAME,name.data(),&chars)==UINT(-1)){known=false;continue;}
+        auto h=CreateFileW(name.data(),0,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,0,nullptr);
+        if(h==INVALID_HANDLE_VALUE){known=false;continue;}
+        HIDD_ATTRIBUTES attrs{};attrs.Size=sizeof(attrs);
+        bool read=HidD_GetAttributes(h,&attrs)!=FALSE;
+        CloseHandle(h);
+        if(!read) known=false;
+        if(read && attrs.VendorID==0x2717 && attrs.ProductID==0x32b8) ++matches;
+    }
+    JsonObject out;
+    out.SetNamedValue(L"count",JsonValue::CreateNumberValue(matches));
+    out.SetNamedValue(L"inventory_complete",JsonValue::CreateBooleanValue(known));
+    out.SetNamedValue(L"matched",JsonValue::CreateBooleanValue(known && matches==1));
+    out.SetNamedValue(L"isolation",JsonValue::CreateBooleanValue(false));
+    put(out,L"os",L"Windows");
+    return out;
+}
+
+JsonObject dispatch(JsonObject const& request) {
+    auto kind=request.GetNamedString(L"type");
+    if(kind==L"ping") return done();
+    if(kind==L"invalidate"){clearInventory();return done();}
+    if(kind==L"device")return devices();
+    if(kind==L"windows") {
+        clearInventory();
+        lifecycle=SetWinEventHook(EVENT_OBJECT_DESTROY,EVENT_OBJECT_DESTROY,nullptr,destroyed,
+                                  0,0,WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS);
+        if(!lifecycle)return error(L"无法核对窗口生命周期");
+        JsonArray items;
+        EnumWindows(enumerate,reinterpret_cast<LPARAM>(&items));
+        JsonObject out;out.SetNamedValue(L"items",items);return out;
+    }
+    if(kind==L"focus")return focus(std::wstring(request.GetNamedString(L"id")));
+    if(kind==L"copy")return copyText(std::wstring(request.GetNamedString(L"text")));
+    if(kind==L"export" || kind==L"import")return fileDialog(request,kind==L"export");
+    if(kind==L"apps"){
+        JsonObject installed,out;
+        for(const auto& item:appPaths)
+            installed.SetNamedValue(item.first,JsonValue::CreateBooleanValue(!executable(item.first).empty()));
+        out.SetNamedValue(L"installed",installed);
+        return out;
+    }
+    if(kind==L"launch"){
+        auto file=executable(std::wstring(request.GetNamedString(L"app")));
+        if(file.empty())return error(L"未找到此应用");
+        return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",file.c_str(),nullptr,nullptr,SW_NORMAL))>32?
+            done():error(L"应用启动失败");
+    }
+    if(kind==L"help"){
+        auto key=request.GetNamedString(L"key");
+        if(key!=L"microphone" && key!=L"bluetooth") return error(L"没有对应的 Windows 设置页");
+        auto target=key==L"microphone"?L"ms-settings:privacy-microphone":L"ms-settings:bluetooth";
+        return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",target,nullptr,nullptr,SW_NORMAL))>32?
+            done():error(L"请手动打开系统设置");
+    }
+    return error(L"当前平台未提供这项功能");
+}
+}
+
+extern "C" size_t ms_dispatch(const uint8_t* input,size_t length,uint8_t* output,size_t capacity,Emitter) noexcept {
+    try {
+        if(!input||!length||length>4194304||!output)return 0;
+        static const bool ready=[] {
+            HRESULT hr=RoInitialize(RO_INIT_SINGLETHREADED);
+            return SUCCEEDED(hr) || hr==RPC_E_CHANGED_MODE;
+        }();
+        if(!ready) return 0;
+        auto text=to_hstring(std::string_view(reinterpret_cast<const char*>(input),length));
+        auto reply=to_string(dispatch(JsonObject::Parse(text)).Stringify());
+        if(reply.size()>capacity)return 0;
+        std::memcpy(output,reply.data(),reply.size());
+        return reply.size();
+    } catch(...) {return 0;}
+}

@@ -14,9 +14,11 @@ MODES = ("self-test", "inventory", "window")
 
 BUILD = r"""@echo off
 setlocal DisableDelayedExpansion
+cd /d "%MOTE_ROOT%"
+if errorlevel 1 exit /b 1
 call "%MOTE_VCVARS%"
 if errorlevel 1 exit /b 1
-cl.exe /nologo /std:c++17 /utf-8 /W4 /WX /EHsc /DUNICODE /D_UNICODE /Fe:KeyCheck.exe "%MOTE_SOURCE%" user32.lib gdi32.lib hid.lib
+cl.exe /nologo /std:c++17 /utf-8 /W4 /WX /EHsc /DUNICODE /D_UNICODE /Fo"%MOTE_OUTPUT%\KeyCheck.obj" /Fe"%MOTE_OUTPUT%\KeyCheck.exe" "%MOTE_SOURCE%" user32.lib gdi32.lib hid.lib
 exit /b %errorlevel%
 """
 
@@ -39,13 +41,16 @@ def run(mode: str) -> None:
     if not root or not vcvars.is_file():
         raise ValueError("Visual Studio C++ x64 build tools and Windows SDK required")
     source = ROOT / "platform/windows/m0/KeyCheck.cpp"
-    env = dict(os.environ, MOTE_VCVARS=str(vcvars), MOTE_SOURCE=str(source))
     with TemporaryDirectory(prefix="moteshift-win-") as name:
         scratch = Path(name)
+        # MSVC helpers may outlive the compiler and pin their working directory.
+        # Keep object files inside the scratch directory but never launch tools there.
+        env = dict(os.environ, MOTE_VCVARS=str(vcvars), MOTE_SOURCE=str(source),
+                   MOTE_ROOT=str(ROOT), MOTE_OUTPUT=name)
         (scratch / "build.cmd").write_text(BUILD, encoding="ascii")
         interpreter = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
         subprocess.run([interpreter, "/d", "/c", "build.cmd"], cwd=scratch, env=env, check=True)
-        subprocess.run([scratch / "KeyCheck.exe", "--" + mode], cwd=scratch, check=True)
+        subprocess.run([scratch / "KeyCheck.exe", "--" + mode], cwd=ROOT, check=True)
 
 
 if __name__ == "__main__":

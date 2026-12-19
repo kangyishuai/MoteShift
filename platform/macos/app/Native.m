@@ -1,0 +1,200 @@
+// Typed command boundary for the macOS client. UI operations stay on the main thread.
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <Security/Security.h>
+#import <IOKit/hid/IOHIDLib.h>
+#import <IOKit/hidsystem/IOHIDLib.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <AVFoundation/AVFoundation.h>
+#import <CoreBluetooth/CoreBluetooth.h>
+
+typedef void (*Emitter)(const uint8_t *,size_t);
+static Emitter receiver;
+static NSDictionary *ok(void) {return @{@"ok":@YES};}
+static NSDictionary *fail(NSString *reason) {return @{@"error":reason};}
+static void emitEvent(NSDictionary *event) {
+    NSData *data=[NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
+    if (data && data.length<=4194304 && receiver) receiver(data.bytes,data.length);
+}
+
+static NSSet *remotes(void) {
+    IOHIDManagerRef manager=IOHIDManagerCreate(kCFAllocatorDefault,kIOHIDOptionsTypeNone);
+    if (!manager) return nil;
+    NSDictionary *match=@{@"VendorID":@0x2717,@"ProductID":@0x32b8,
+                           @"PrimaryUsagePage":@1,@"PrimaryUsage":@6,@"Transport":@"Bluetooth Low Energy"};
+    IOHIDManagerSetDeviceMatching(manager,(__bridge CFDictionaryRef)match);
+    NSSet *devices=CFBridgingRelease(IOHIDManagerCopyDevices(manager));
+    CFRelease(manager);
+    return devices;
+}
+
+static BOOL canRead(void) {
+    return IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)==kIOHIDAccessTypeGranted;
+}
+
+static NSDictionary *deviceSummary(void) {
+    NSSet *devices=remotes();
+    BOOL matched=NO;
+    if (devices.count==1) {
+        IOHIDDeviceRef hid=(__bridge IOHIDDeviceRef)devices.anyObject;
+        NSString *product=(__bridge NSString *)IOHIDDeviceGetProperty(hid,CFSTR("Product"));
+        matched=[product isKindOfClass:NSString.class] && [product containsString:@"小米"] && [product containsString:@"遥控器"];
+    }
+    return @{@"count":@(devices.count),@"matched":@(matched),@"read":@(canRead()),
+             @"accessibility":@(AXIsProcessTrusted()),@"bluetooth":@(CBManager.authorization==CBManagerAuthorizationAllowedAlways),
+             @"microphone":@([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]==AVAuthorizationStatusAuthorized),
+             @"isolation":@NO,@"os":@"macOS"};
+}
+
+static NSDictionary<NSString*,NSArray<NSString*>*> *knownApps(void) {
+    return @{@"codex":@[@"com.openai.codex",@"com.openai.Codex"],
+             @"claude":@[@"com.anthropic.claudefordesktop"],@"opencode":@[@"ai.opencode.desktop",@"com.opencode.desktop"],
+             @"dsh":@[@"com.deepseek.dsh"],@"antigravity":@[@"com.google.antigravity",@"com.google.antigravity.ide"]};
+}
+static NSURL *appURL(NSString *name) {
+    for (NSString *identifier in knownApps()[name]) {
+        NSURL *url=[NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:identifier];
+        if(url) return url;
+    }
+    return nil;
+}
+
+static id attribute(AXUIElementRef element,CFStringRef key) {
+    CFTypeRef result=NULL;
+    return AXUIElementCopyAttributeValue(element,key,&result)==kAXErrorSuccess ? CFBridgingRelease(result) : nil;
+}
+
+// Opaque references last for one inventory only. Window names are display data,
+// never a fallback to identify a recipient.
+static NSMutableDictionary<NSString*,NSDictionary*> *targets;
+static NSArray *listWindows(void) {
+    targets=[NSMutableDictionary dictionary];
+    NSMutableArray *rows=[NSMutableArray array];
+    NSTimeInterval until=NSProcessInfo.processInfo.systemUptime+0.45;
+    for(NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if(app.activationPolicy!=NSApplicationActivationPolicyRegular || app.terminated ||
+           app.processIdentifier==NSProcessInfo.processInfo.processIdentifier || !app.localizedName.length) continue;
+        NSMutableArray *handles=[NSMutableArray array];
+        if (AXIsProcessTrusted() && NSProcessInfo.processInfo.systemUptime<until) {
+            AXUIElementRef ax=AXUIElementCreateApplication(app.processIdentifier);
+            AXUIElementSetMessagingTimeout(ax,0.09);
+            id list=attribute(ax,kAXWindowsAttribute);
+            if([list isKindOfClass:NSArray.class]) {
+                for(id win in list){
+                    if(CFGetTypeID((__bridge CFTypeRef)win)!=AXUIElementGetTypeID()) continue;
+                    [handles addObject:win];
+                    if(handles.count>=30) break;
+                }
+            }
+            CFRelease(ax);
+        }
+        if(handles.count==0) [handles addObject:NSNull.null];
+        for(id handle in handles){
+            BOOL exact=handle!=NSNull.null;
+            if(exact) AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)handle,0.035);
+            id title=exact && NSProcessInfo.processInfo.systemUptime<until ? attribute((__bridge AXUIElementRef)handle,kAXTitleAttribute) : nil;
+            if(![title isKindOfClass:NSString.class]) title=@"";
+            if([title length]>160) title=[title substringToIndex:160];
+            NSString *token=NSUUID.UUID.UUIDString;
+            targets[token]=@{@"app":app,@"handle":handle};
+            [rows addObject:@{@"id":token,@"app":app.localizedName,@"bundle":app.bundleIdentifier?:@"",
+                              @"title":title,@"exact":@(exact),@"hidden":@(app.hidden)}];
+            if(rows.count>=150) return rows;
+        }
+    }
+    return rows;
+}
+
+static NSDictionary *focusTarget(NSString *key) {
+    NSDictionary *ref=targets[key];
+    NSRunningApplication *app=ref[@"app"];
+    if(!app || app.terminated || ![app isEqual:[NSRunningApplication runningApplicationWithProcessIdentifier:app.processIdentifier]]) {
+        return fail(@"窗口已关闭或已刷新，请重新选择");
+    }
+    id handle=ref[@"handle"];
+    if(handle!=NSNull.null) {
+        if(!AXIsProcessTrusted())return fail(@"辅助功能权限已变更，请重新扫描窗口");
+        AXUIElementRef element=(__bridge AXUIElementRef)handle;
+        pid_t pid=0;
+        if(AXUIElementGetPid(element,&pid)!=kAXErrorSuccess || pid!=app.processIdentifier) return fail(@"目标窗口已变化");
+        if([attribute(element,kAXMinimizedAttribute) boolValue])
+            AXUIElementSetAttributeValue(element,kAXMinimizedAttribute,kCFBooleanFalse);
+        if(AXUIElementPerformAction(element,kAXRaiseAction)!=kAXErrorSuccess) return fail(@"系统未能置顶该窗口");
+    }
+    if(![app activateWithOptions:0]) return fail(@"系统未切换到目标应用");
+    return @{@"ok":@YES,@"message":handle==NSNull.null?@"已请求打开应用，未指定窗口":@"已请求切换窗口"};
+}
+
+static NSDictionary *fileSheet(NSDictionary *request,BOOL save){
+    NSString *body=request[@"text"];
+    if(save && (![body isKindOfClass:NSString.class] || [body lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>524288))
+        return fail(@"导出内容过大");
+    NSSavePanel *sheet=save?[NSSavePanel savePanel]:[NSOpenPanel openPanel];
+    sheet.allowedContentTypes=@[UTTypeJSON];
+    if(save) sheet.nameFieldStringValue=[request[@"name"] isEqual:@"report"] ? @"MoteShift-Diagnostics.json" : @"MoteShift-Settings.json";
+    if([sheet runModal]!=NSModalResponseOK) return @{@"cancelled":@YES};
+    NSURL *url=sheet.URL;
+    if(save) return [body writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil] ? ok() : fail(@"无法保存文件");
+    NSNumber *regular=nil,*size=nil;
+    [url getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil];
+    [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+    if(!regular.boolValue||!size||size.unsignedLongLongValue>262144) return fail(@"请选择小于 256 KiB 的 JSON 备份");
+    NSString *data=[NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+    return data?@{@"text":data}:fail(@"无法读取 UTF-8 文件");
+}
+
+static NSDictionary *dispatchMessage(NSDictionary *r) {
+    NSString *cmd=r[@"type"];
+    if([cmd isEqual:@"ping"])return ok();
+    if([cmd isEqual:@"invalidate"]){targets=nil;return ok();}
+    if([cmd isEqual:@"device"])return deviceSummary();
+    if([cmd isEqual:@"windows"])return @{@"items":listWindows()};
+    if([cmd isEqual:@"focus"])return focusTarget(r[@"id"]);
+    if([cmd isEqual:@"apps"]){
+        NSMutableDictionary *state=[NSMutableDictionary dictionary];
+        for (NSString *name in knownApps()) state[name]=@(appURL(name)!=nil);
+        return @{@"installed":state};
+    }
+    if([cmd isEqual:@"launch"]){
+        NSURL *url=appURL(r[@"app"]);
+        if(!url)return fail(@"未找到这个应用");
+        [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:[NSWorkspaceOpenConfiguration configuration]
+            completionHandler:^(NSRunningApplication *app,NSError *error){
+            if(error || !app)emitEvent(@{@"type":@"error",@"message":@"系统未能打开应用"});
+        }];
+        return ok();
+    }
+    if([cmd isEqual:@"copy"]){
+        NSString *body=r[@"text"];
+        if(![body isKindOfClass:NSString.class]||!body.length||body.length>65536)return fail(@"没有可复制的内容");
+        NSPasteboard *pb=NSPasteboard.generalPasteboard;
+        [pb clearContents];
+        return [pb setString:body forType:NSPasteboardTypeString]?ok():fail(@"剪贴板不可用");
+    }
+    if([cmd isEqual:@"export"]||[cmd isEqual:@"import"])return fileSheet(r,[cmd isEqual:@"export"]);
+    if([cmd isEqual:@"help"]){
+        NSDictionary *pages=@{@"accessibility":@"Privacy_Accessibility",@"read":@"Privacy_ListenEvent",
+                              @"microphone":@"Privacy_Microphone",@"bluetooth":@"Privacy_Bluetooth"};
+        NSString *page=pages[r[@"key"]];
+        if(!page)return fail(@"未知设置");
+        NSString *address=[@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:page];
+        return [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:address]]?ok():fail(@"请手动打开系统设置");
+    }
+    return fail(@"当前平台未提供这项功能");
+}
+
+size_t ms_dispatch(const uint8_t *input,size_t length,uint8_t *output,size_t capacity,Emitter emit) {
+    @autoreleasepool {
+        if(!input || !length || length>4194304 || !output || !NSThread.isMainThread)return 0;
+        if(!receiver)receiver=emit;
+        @try {
+            id msg=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:input length:length] options:0 error:nil];
+            if(![msg isKindOfClass:NSDictionary.class])return 0;
+            NSDictionary *response=dispatchMessage(msg);
+            NSData *payload=[NSJSONSerialization dataWithJSONObject:response options:0 error:nil];
+            if(payload.length>capacity || !payload.length)return 0;
+            memcpy(output,payload.bytes,payload.length);
+            return payload.length;
+        } @catch(NSException *exception){(void)exception;return 0;}
+    }
+}
