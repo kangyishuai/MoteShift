@@ -59,6 +59,8 @@ REQUIRED = {
                             blocked_sessions=1, other_allowed=1, **NO_REPLAY),
     "prompt-review-unknown": case("agent", "T24",
                                   "submit_a error_maybe_queued review_inconclusive restart try_submit_b", **FROZEN),
+    "prompt-incomplete-page": case("agent", "T24",
+                                   "submit_a ack_lost page_incomplete restart try_submit_b", **FROZEN),
     "prompt-receive-crash": case("agent", "T24",
                                  "persist_pending submit_a host_received crash_before_receipt restart "
                                  "reconnect_new_epoch try_waking_query try_submit_b submit_other",

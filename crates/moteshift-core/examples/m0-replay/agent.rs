@@ -113,7 +113,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                     return Err("host never received request");
                 }
             }
-            "error_maybe_queued" | "ack_lost" | "review_inconclusive" => {
+            "error_maybe_queued" | "ack_lost" | "review_inconclusive" | "page_incomplete" => {
                 store.observe(Evidence::Unknown);
             }
             "compose_b" => {

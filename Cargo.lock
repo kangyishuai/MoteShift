@@ -1280,6 +1280,7 @@ version = "0.0.0"
 dependencies = [
  "getrandom 0.4.4",
  "moteshift-core",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

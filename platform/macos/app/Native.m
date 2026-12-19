@@ -163,9 +163,22 @@ static NSDictionary *dispatchMessage(NSDictionary *r) {
         for (NSString *name in knownApps()) state[name]=@(appURL(name)!=nil);
         return @{@"installed":state};
     }
-    if([cmd isEqual:@"launch"]){
+    if([cmd isEqual:@"launch"]||[cmd isEqual:@"open_task"]){
         NSURL *url=appURL(r[@"app"]);
         if(!url)return fail(@"未找到这个应用");
+        if([cmd isEqual:@"open_task"] && [r[@"app"] isEqual:@"codex"]){
+            NSString *ref=r[@"reference"];
+            if(![ref isKindOfClass:NSString.class] || ref.length!=36 || ![[NSUUID alloc] initWithUUIDString:ref])
+                return fail(@"会话编号无效");
+            NSURL *link=[NSURL URLWithString:[@"codex://threads/" stringByAppendingString:ref]];
+            if(!link || ![knownApps()[@"codex"] containsObject:[NSBundle bundleWithURL:url].bundleIdentifier])
+                return fail(@"无法核对应用");
+            [NSWorkspace.sharedWorkspace openURLs:@[link] withApplicationAtURL:url
+                configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:^(NSRunningApplication *app,NSError *error){
+                if(error || !app)emitEvent(@{@"type":@"error",@"message":@"系统未能打开会话链接"});
+            }];
+            return @{@"linked":@YES};
+        }
         [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:[NSWorkspaceOpenConfiguration configuration]
             completionHandler:^(NSRunningApplication *app,NSError *error){
             if(error || !app)emitEvent(@{@"type":@"error",@"message":@"系统未能打开应用"});

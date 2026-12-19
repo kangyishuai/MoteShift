@@ -689,6 +689,27 @@
         "forbidden_payload": 0,
         "forwarded_secret": 0
       }
+    },
+    {
+      "id": "prompt-incomplete-page",
+      "rule": "agent",
+      "scenario": "T24",
+      "context": "回执丢失，核对结果只取到一页，不能确认该消息唯一且已结束",
+      "setup": "idle",
+      "events": [
+        "submit_a",
+        "ack_lost",
+        "page_incomplete",
+        "restart",
+        "try_submit_b"
+      ],
+      "expect": {
+        "blocked_sessions": 1,
+        "new_submit": 0,
+        "retries": 0,
+        "wake": 0,
+        "append": 0
+      }
     }
   ]
 }

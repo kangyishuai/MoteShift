@@ -17,7 +17,7 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const native=(type,data={})=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_cancel','voice_discard','speech_stop','vault_remove'].includes(type);
+    const urgent=['lock','private','emergency','voice_cancel','voice_discard','speech_stop','vault_remove','task_abort'].includes(type);
     if(calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
     const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},120000);
     calls.set(id,{resolve,reject,timeout});
@@ -47,6 +47,10 @@ window.moteReceive=payload=>{
     if(payload.type==='error')notify(payload.message,true);
     if(payload.type==='refresh'){locking=false;dismiss();refresh().catch(report);if(payload.message)notify(payload.message);}
     if(payload.type==='voice')voiceEvent(payload);
+    if(payload.type==='tasksRefresh'&&state&&!state.locked&&!state.private){
+        notify(payload.message);loadBoard().catch(report);
+        if(page!=='agents')api('snapshot').then(d=>{if(!state.locked&&!state.private){state.blocked=d.blocked;renderRail();}}).catch(report);
+    }
 };
 async function api(type,data){return (await native(type,data)).data;}
 function btn(action,label,ico='',style='',attrs=''){
@@ -79,6 +83,7 @@ function confirmDialog(name,body,accept,run,destructive=false){
 function dismiss(){if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
+    if(taskPreview)abortTask();
     dom.dialog.replaceChildren();dialogCommit=null;
     delete actions.restoreText;
     if(lastFocus?.isConnected)lastFocus.focus();else dom.page.focus({preventScroll:true});});
@@ -99,7 +104,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>state&&
 function cover(){
     contextVersion++;dismiss();cancelGestures();
     activeView++;winList=[];voiceStatus={phase:'idle'};delete actions.restoreText;
-    state.locked=true;state.draft='';
+    clearTasks();state.locked=true;state.draft='';
     render();
 }
 function render(){
@@ -113,6 +118,7 @@ function go(key){
     if(!Object.hasOwn(pages,key))return;
     if(page==='voice'&&key!=='voice'&&voiceStatus.phase!=='idle'){api('voice_cancel',{job:voiceStatus.job}).then(voiceEvent).catch(report);}
     if(page==='windows'&&key!=='windows'){api('leave_windows').catch(()=>{});}
+    if(page==='agents'){if(key!==page)abortTask();clearTasks();}
     cancelGestures();
     dismiss();page=key;activeView++;
     if(page!=='windows')winList=[];
@@ -120,7 +126,7 @@ function go(key){
     if(state.locked)return;
     if(page==='voice'&&!state.private)api('voice_state').then(voiceEvent).catch(report);
     if(page==='windows')listWindows().catch(report);
-    if(page==='agents')apps().catch(report);
+    if(page==='agents'){apps().catch(report);loadBoard().catch(report);}
 }
 async function refresh(){
     state=await api('snapshot');
@@ -197,11 +203,11 @@ async function apps(){
 
 function agents(){
     const prompts=state.preferences.prompts;
-    return title('助手','定位应用或准备提示词，所有正文先进入草稿。',btn('promptNew','新建提示词','plus','primary'))+
-        (state.blocked.length?'<div class="alert">待核对的操作 '+state.blocked.map(b=>'#'+b.id+' '+(b.queued?'已入队':'回执未知')).join('、')+'。请先回原宿主确认。</div><div class="spacer"></div>':'')+
+    return title('助手','先找到正在等你的会话，再决定下一步。',btn('promptNew','新建提示词','plus'))+
+        '<section class="panel">'+taskRows()+'</section><div class="spacer"></div>'+
         '<div class="cols"><section class="panel"><h2>本机应用</h2>'+Object.entries(agentNames).map(([k,v])=>
         row('launch','agents',v,installed[k]?'打开应用':'未找到应用','data-key="'+k+'" '+(installed[k]?'':'disabled'),'violet')).join('')+'</section><div class="stack">'+
-        '<section class="panel"><h2>待处理</h2><p class="small">没有已核对的任务。这里只显示明确登记的会话，不能从窗口标题推断助手状态。</p></section>'+
+
         '<section class="panel"><h2>常用提示词</h2>'+prompts.map((p,i)=>'<div class="row">'+
             '<button type="button" class="body flat" style="text-align:left;display:block;padding:0" data-action="promptUse" data-key="'+i+'"><b>'+h(p.name)+'</b><small>'+h(p.text.slice(0,76))+'</small></button>'+
             btn('promptEdit','','edit','square quiet','aria-label="编辑 '+h(p.name)+'" data-key="'+i+'"')+
@@ -327,7 +333,7 @@ const actions={
     practice,lock:async()=>{locking=true;cover();try{state=await api('lock');}catch(e){notify('未确认停止，请使用托盘急停',true);return;}finally{locking=false;}go('home');},
     unlock:()=>confirmDialog('解锁轻遥','<p>请确认遥控器已拿稳。解锁不会重放之前的按键或口述。</p>','确认解锁',async()=>{state=await api('unlock');render();}),
     private:()=>confirmDialog(state.private?'退出隐私模式':'打开隐私模式','<p>切换模式会立即清空当前草稿，并取消正在进行的收音和识别。已交付的内容不能召回。</p>','清空并切换',async()=>{
-        contextVersion++;voiceStatus={phase:'idle'};state=await api('private',{enabled:!state.private});render();
+        clearTasks();contextVersion++;voiceStatus={phase:'idle'};state=await api('private',{enabled:!state.private});render();if(page==='agents')await loadBoard();
     },true),
     windows:listWindows,focus:async b=>{const a=await api('focus',{id:b.dataset.key});notify(a.message||'已请求切换');},
     help:b=>api('help',{key:b.dataset.key}),launch:async b=>{await api('launch',{app:b.dataset.key});notify('已请求打开应用');},
@@ -401,6 +407,7 @@ const actions={
         if(a.text===state.draft){notify('未发现可替换的词条');return;}
         confirmDialog('核对词表修改','<p class="limit">'+h(a.text)+'</p>'+(a.risks.length?'<p class="alert">'+h(a.risks.join('、'))+'</p>':''),'采用修改',()=>setDraft(a.text,true));
     },
+    ...taskActions(),
     ...mediaActions()
 };
 document.addEventListener('click',e=>{
@@ -520,7 +527,8 @@ document.addEventListener('keyup',e=>{
 });
 window.addEventListener('blur',()=>{
     cancelGestures();
-    if(dom.dialog.open&&$('#practice'))dismiss();
+    if(dom.dialog.open&&($('#practice')||taskPreview))dismiss();
+    if(page==='agents'&&board?.items.some(t=>t.scope))abortTask();
     if(state?.private){contextVersion++;dismiss();dom.dialog.replaceChildren();state.draft='';if($('#editor'))$('#editor').value='';api('draft',{text:''}).catch(report);}
 });
 (async()=>{
