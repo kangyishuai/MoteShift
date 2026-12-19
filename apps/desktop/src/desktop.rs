@@ -26,6 +26,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/media.js"),
     "\n",
+    include_str!("../ui/tasks.js"),
+    "\n",
     include_str!("../ui/app.js")
 );
 
@@ -34,6 +36,7 @@ enum Message {
     Browser(u64, String, Arc<std::sync::atomic::AtomicUsize>),
     Native(String),
     Media(Reply),
+    Inbox(crate::inbox::Completion),
 }
 
 struct View {
@@ -110,6 +113,7 @@ fn open_view(
                                 | "voice_cancel"
                                 | "voice_discard"
                                 | "speech_stop"
+                                | "task_abort"
                                 | "vault_remove"
                         )
                     )
@@ -238,6 +242,7 @@ pub fn launch() -> Result<()> {
     let mut generation = 0;
     let mut opening = String::from("home");
     let mut media = Media::default();
+    let mut inbox = crate::inbox::Inbox::default();
     let deadline = Instant::now() + Duration::from_secs(25);
     let mut outcome = 1;
     event_loop.run(move |event, target, flow| {
@@ -247,6 +252,7 @@ pub fn launch() -> Result<()> {
             ControlFlow::Wait
         };
         if matches!(event, Event::LoopDestroyed) {
+            inbox.invalidate();
             view.take();
             menu.take();
             if let Some(s) = owned_session.as_ref() {
@@ -305,6 +311,7 @@ pub fn launch() -> Result<()> {
                 event: WindowEvent::Focused(false),
                 ..
             } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
+                inbox.invalidate();
                 if media.needs_foreground() {
                     media.stop(session, session.sensitive);
                     tell(&view, media.state());
@@ -320,6 +327,7 @@ pub fn launch() -> Result<()> {
             } if view.as_ref().is_some_and(|v| v.window.id() == window_id) => {
                 media.stop(session, session.sensitive);
                 session.end_view();
+                inbox.invalidate();
                 view.take();
                 if menu.is_none() {
                     *flow = ControlFlow::Exit;
@@ -328,6 +336,7 @@ pub fn launch() -> Result<()> {
             #[cfg(target_os = "macos")]
             Event::Reopen { .. } if !testing => display(&mut view, &mut generation),
             Event::UserEvent(Message::Menu(id)) => {
+                inbox.invalidate();
                 if id == "quit" {
                     *flow = ControlFlow::Exit;
                     return;
@@ -368,16 +377,29 @@ pub fn launch() -> Result<()> {
                     }
                     return;
                 }
-                let result = match media.handle(session, &request, complete) {
-                    Ok(Some(event)) => Ok(event),
-                    Ok(None) => session.handle(&request),
-                    Err(reason) => Err(reason),
-                };
+                let sender = proxy.clone();
+                let result = (|| {
+                    if let Some(value) = inbox.handle(session, &request, &dir, move |answer| {
+                        let _ = sender.send_event(Message::Inbox(answer));
+                    })? {
+                        return Ok(value);
+                    }
+                    if let Some(value) = media.handle(session, &request, complete)? {
+                        return Ok(value);
+                    }
+                    session.handle(&request)
+                })();
                 let event = match result {
                     Ok(data) => json!({"seq":seq,"data":data,"page":opening}),
                     Err(reason) => json!({"seq":seq,"error":reason}),
                 };
                 tell(&view, event);
+            }
+            Event::UserEvent(Message::Inbox(reply)) => {
+                let message = inbox.receive(reply);
+                if !session.locked && !session.sensitive {
+                    tell(&view, json!({"type":"tasksRefresh","message":message}));
+                }
             }
             Event::UserEvent(Message::Media(reply)) => {
                 media.complete(session, reply);

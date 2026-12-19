@@ -74,7 +74,7 @@ impl Session {
             .snapshot()
             .1
             .into_iter()
-            .map(|(op, state)| json!({"id":op.serial,"queued":state==Evidence::Queued}))
+            .map(|(op, state)| json!({"id":op.serial.to_string(),"queued":state==Evidence::Queued}))
             .collect::<Vec<_>>();
         Ok(
             json!({"revision":self.revision,"preferences":self.preferences,

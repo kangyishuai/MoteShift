@@ -14,7 +14,7 @@ const PERSIST: &str = "保存失败，未执行后续操作";
 
 /// Uses SQLite's write transaction as the single-writer boundary.
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
     uncertain: bool,
 }
 
@@ -76,8 +76,16 @@ impl Store {
         let integrity: String = db
             .pragma_query_value(None, "quick_check", |r| r.get(0))
             .map_err(|_| BROKEN)?;
-        if version != 1 || integrity != "ok" || !marker.is_file() {
+        if !matches!(version, 1 | 2) || integrity != "ok" || !marker.is_file() {
             return Err(BROKEN);
+        }
+        if version == 1 {
+            let txn = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| PERSIST)?;
+            txn.execute_batch(crate::tasks::MIGRATE)
+                .map_err(|_| BROKEN)?;
+            txn.commit().map_err(|_| PERSIST)?;
         }
         let store = Self {
             db,
@@ -85,6 +93,7 @@ impl Store {
         };
         store.settings()?;
         store.journal()?;
+        store.verify_links()?;
         Ok(store)
     }
 
@@ -214,6 +223,17 @@ impl Store {
         intent: Intent,
         supported: &[Intent],
     ) -> Result<Operation> {
+        self.reserve_if(target, busy, intent, supported, |_, _| Ok(()))
+    }
+
+    pub(crate) fn reserve_if(
+        &mut self,
+        target: Conversation,
+        busy: bool,
+        intent: Intent,
+        supported: &[Intent],
+        check: impl FnOnce(&Connection, Operation) -> Result<()>,
+    ) -> Result<Operation> {
         if self.uncertain {
             return Err(BROKEN);
         }
@@ -231,6 +251,7 @@ impl Store {
             params![op.serial, target.device, target.host, target.session],
         )
         .map_err(|_| PERSIST)?;
+        check(&txn, op)?;
         txn.execute("UPDATE journal SET high_water=?1 WHERE id=1", [op.serial])
             .map_err(|_| PERSIST)?;
         txn.commit().map_err(|_| PERSIST)?;
@@ -248,20 +269,70 @@ impl Store {
         if evidence == Evidence::NotReceived {
             return Ok(false);
         }
-        let result = self.reconcile_tx(op, evidence);
+        self.observe_link(op, evidence, None, None)
+    }
+
+    pub(crate) fn observe_link(
+        &mut self,
+        op: Operation,
+        evidence: Evidence,
+        ticket: Option<&crate::tasks::Binding>,
+        receipt: Option<&str>,
+    ) -> Result<bool> {
+        if self.uncertain {
+            return Err(BROKEN);
+        }
+        let result = self.reconcile_tx(op, evidence, ticket, receipt);
         if result.is_err() {
             self.uncertain = true;
         }
         result
     }
 
-    fn reconcile_tx(&mut self, op: Operation, evidence: Evidence) -> Result<bool> {
+    fn reconcile_tx(
+        &mut self,
+        op: Operation,
+        evidence: Evidence,
+        ticket: Option<&crate::tasks::Binding>,
+        receipt: Option<&str>,
+    ) -> Result<bool> {
         let txn = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| PERSIST)?;
         Self::load_current(&txn)?;
         let mut live = Self::load_pending(&txn)?;
+        let count: u64 = txn
+            .query_row(
+                "SELECT COUNT(*) FROM queue_links WHERE serial=?1",
+                [op.serial],
+                |r| r.get(0),
+            )
+            .map_err(|_| BROKEN)?;
+        if let Some(key) = ticket {
+            let verified = txn
+                .execute(
+                    "UPDATE queue_links SET receipt=coalesce(?1,receipt)
+                WHERE serial=?2 AND ticket=?3 AND scope=?4 AND receipt IS ?5
+                AND scope=(SELECT scope FROM tasks WHERE id=queue_links.task)
+                AND (SELECT queued FROM pending WHERE serial=?2)=?6",
+                    params![
+                        receipt,
+                        op.serial,
+                        key.ticket,
+                        key.scope,
+                        key.receipt,
+                        key.receipt.is_some()
+                    ],
+                )
+                .map_err(|_| BROKEN)?;
+            if verified != 1 {
+                return Ok(false);
+            }
+        } else if count != 0 || (op.target.device == 1 && op.target.host == 1) {
+            // Codex requires a matching host ticket. No generic settlement.
+            return Ok(false);
+        }
         if !live.observe(op, evidence, |_| true) {
             return Ok(false);
         }

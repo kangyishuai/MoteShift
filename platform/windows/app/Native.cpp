@@ -248,7 +248,7 @@ JsonObject dispatch(JsonObject const& request,Emitter callback) {
         out.SetNamedValue(L"installed",installed);
         return out;
     }
-    if(kind==L"launch"){
+    if(kind==L"launch"||kind==L"open_task"){
         auto file=executable(std::wstring(request.GetNamedString(L"app")));
         if(file.empty())return error(L"未找到此应用");
         return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",file.c_str(),nullptr,nullptr,SW_NORMAL))>32?

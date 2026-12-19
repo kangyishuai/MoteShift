@@ -210,3 +210,9 @@ kbd{white-space:nowrap}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
 [data-motion=off] *,[data-motion=off] *::before,[data-motion=off] *::after{transition:none!important;animation:none!important}
 @media(forced-colors:active){button{border:1px solid ButtonText}.nav[aria-current=page]{border:2px solid Highlight}}
+
+.task-list{margin-top:.65rem;max-height:min(24rem,44vh);overflow:auto;padding:.25rem .45rem}
+.task-list .badge{flex:none}
+.task-list .row{flex-wrap:wrap}
+.task-list .row .body{flex:1 1 9rem}
+.dialog-body .inset{overflow-wrap:anywhere}

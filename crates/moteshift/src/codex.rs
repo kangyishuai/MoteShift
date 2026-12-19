@@ -1,0 +1,808 @@
+//! Minimal, explicitly invoked Codex proxy adapter. No user prompt is passed
+//! via process arguments. No automatic resume, creation, approval or retry.
+use crate::{
+    storage::{Result, Store},
+    tasks::{Binding, Task, digest, thread_id},
+};
+use moteshift_core::agent::Evidence;
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    path::PathBuf,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+        mpsc,
+    },
+    time::Duration,
+    time::Instant,
+};
+
+const FAILURE: &str = "未能确认 Codex 代理，请核对本机运行实例和协议版本";
+const UNKNOWN: &str = "回执未知，请在原宿主核对。不会自动重试。";
+
+/// Resolved by desktop bundle location or an explicitly configured absolute CLI path.
+/// Never perform PATH lookup in an untrusted workspace.
+pub fn executable() -> Option<PathBuf> {
+    let mut choices = Vec::new();
+    if let Some(p) = std::env::var_os("MOTESHIFT_CODEX_BINARY") {
+        choices.push(PathBuf::from(p));
+    }
+    #[cfg(target_os = "macos")]
+    for name in [
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+        "/Applications/Codex.app/Contents/Resources/codex",
+        "/opt/homebrew/bin/codex",
+        "/usr/local/bin/codex",
+    ] {
+        choices.push(name.into());
+    }
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        choices.push(PathBuf::from(local).join("Programs/Codex/codex.exe"));
+    }
+    choices.into_iter().find(|p| {
+        p.is_absolute()
+            && p.is_file()
+            && p.file_stem()
+                .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case("codex"))
+    })
+}
+
+struct Proxy {
+    process: Child,
+    closing: Arc<std::sync::atomic::AtomicBool>,
+    writer: mpsc::SyncSender<Frame>,
+    gate: Gate,
+    end: Instant,
+    messages: mpsc::Receiver<Result<Value>>,
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        // This is our own short-lived proxy process. It is not the agent or daemon.
+        self.closing.store(true, Ordering::Release);
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+fn pump(
+    stdout: impl Read,
+    tx: mpsc::SyncSender<Result<Value>>,
+    gate: Gate,
+    closing: Arc<std::sync::atomic::AtomicBool>,
+) {
+    struct Close(Gate, Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            if !self.1.load(Ordering::Acquire) {
+                self.0.cancel();
+            }
+        }
+    }
+    let guard = Close(gate, closing);
+    let mut input = BufReader::new(stdout);
+    for _ in 0..64 {
+        let mut line = Vec::new();
+        if input
+            .by_ref()
+            .take(1_048_577)
+            .read_until(b'\n', &mut line)
+            .is_err()
+            || line.len() > 1_048_576
+            || !line.ends_with(b"\n")
+        {
+            return;
+        }
+        let Ok(message) = serde_json::from_slice::<Value>(&line) else {
+            return;
+        };
+        // No server-initiated request can receive a fabricated approval.
+        if message.get("method").is_some() {
+            if message.get("id").is_some() {
+                guard.0.cancel();
+                let _ = tx.try_send(Err(FAILURE));
+                return;
+            }
+            continue;
+        }
+        if tx.try_send(Ok(message)).is_err() {
+            return;
+        }
+    }
+}
+
+const CANCELLED: &str = "已停止，尚未交给助手";
+const WAIT: u8 = 0;
+const SENT: u8 = 1;
+const VOID: u8 = 2;
+/// One-shot send authority. The pipe writer and the foreground cancellation
+/// handler compete for the same token. At most one of them can win.
+#[derive(Clone)]
+pub struct Gate {
+    phase: Arc<AtomicU8>,
+    expires: Instant,
+}
+impl Gate {
+    /// Deadline starts at preview, not at the end of the handshake.
+    pub fn until(expires: Instant) -> Self {
+        Self {
+            phase: Arc::new(AtomicU8::new(WAIT)),
+            expires,
+        }
+    }
+    /// False means the transport may have received the request.
+    pub fn cancel(&self) -> bool {
+        self.phase
+            .compare_exchange(WAIT, VOID, Ordering::AcqRel, Ordering::Acquire)
+            != Err(SENT)
+    }
+    /// True only before revocation, timeout or use.
+    pub fn valid(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == WAIT && Instant::now() < self.expires
+    }
+    fn check(&self) -> Result<()> {
+        if self.phase.load(Ordering::Acquire) == VOID || Instant::now() >= self.expires {
+            Err(CANCELLED)
+        } else {
+            Ok(())
+        }
+    }
+    fn claim(&self) -> Result<()> {
+        self.check()?;
+        self.phase
+            .compare_exchange(WAIT, SENT, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| CANCELLED)?;
+        Ok(())
+    }
+}
+
+struct Frame {
+    bytes: Vec<u8>,
+    gate: Gate,
+    effect: bool,
+    deadline: Instant,
+    done: mpsc::Sender<Result<()>>,
+}
+
+fn write_pipe(mut input: ChildStdin, rx: mpsc::Receiver<Frame>) {
+    for frame in rx {
+        let result = (|| {
+            if Instant::now() >= frame.deadline {
+                return Err(FAILURE);
+            }
+            if frame.effect {
+                frame.gate.claim()?;
+            } else {
+                frame.gate.check()?;
+            }
+            input
+                .write_all(&frame.bytes)
+                .and_then(|_| input.flush())
+                .map_err(|_| FAILURE)
+        })();
+        if frame.done.send(result).is_err() || result.is_err() {
+            return;
+        }
+    }
+}
+
+trait Rpc {
+    fn request(&mut self, id: u32, method: &str, params: Value) -> Result<Value>;
+    fn ready(&mut self) -> Result<()>;
+}
+
+impl Proxy {
+    fn connect(gate: &Gate) -> Result<Self> {
+        gate.check()?;
+        let path = executable().ok_or("找不到受支持的 Codex CLI")?;
+        let mut command = Command::new(path);
+        command
+            .args(["app-server", "proxy"])
+            .current_dir(std::env::temp_dir())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let process = command.spawn().map_err(|_| FAILURE)?;
+        Self::supervise(process, gate, Duration::from_secs(15))
+    }
+    fn supervise(process: Child, gate: &Gate, budget: Duration) -> Result<Self> {
+        // This owner never blocks on a pipe. Dropping it on timeout also
+        // closes a child that has stopped reading its standard input.
+        let (tx, messages) = mpsc::sync_channel(2);
+        let (writer, rx) = mpsc::sync_channel(1);
+        let closing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut owner = Self {
+            closing: closing.clone(),
+            process,
+            writer,
+            messages,
+            gate: gate.clone(),
+            end: Instant::now() + budget,
+        };
+        let stdout = owner.process.stdout.take().ok_or(FAILURE)?;
+        let stdin = owner.process.stdin.take().ok_or(FAILURE)?;
+        let active = gate.clone();
+        std::thread::Builder::new()
+            .spawn(move || pump(stdout, tx, active, closing))
+            .map_err(|_| FAILURE)?;
+        std::thread::Builder::new()
+            .spawn(move || write_pipe(stdin, rx))
+            .map_err(|_| FAILURE)?;
+        Ok(owner)
+    }
+    fn wait<T>(&self, rx: &mpsc::Receiver<Result<T>>, deadline: Instant) -> Result<T> {
+        loop {
+            if self.gate.phase.load(Ordering::Acquire) == VOID {
+                return Err(CANCELLED);
+            }
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or(FAILURE)?;
+            match rx.recv_timeout(left.min(Duration::from_millis(40))) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => return Err(FAILURE),
+            }
+        }
+    }
+    fn send(&self, message: Value, effect: bool, deadline: Instant) -> Result<()> {
+        self.gate.check()?;
+        let (done, rx) = mpsc::channel();
+        let mut bytes = serde_json::to_vec(&message).map_err(|_| FAILURE)?;
+        bytes.push(b'\n');
+        self.writer
+            .try_send(Frame {
+                bytes,
+                gate: self.gate.clone(),
+                effect,
+                deadline,
+                done,
+            })
+            .map_err(|_| FAILURE)?;
+        self.wait(&rx, deadline)
+    }
+}
+impl Rpc for Proxy {
+    fn request(&mut self, id: u32, method: &str, params: Value) -> Result<Value> {
+        let deadline = self.end.min(Instant::now() + Duration::from_secs(7));
+        self.send(
+            json!({"id":id,"method":method,"params":params}),
+            method == "thread/queue/add",
+            deadline,
+        )?;
+        let reply = self.wait(&self.messages, deadline)?;
+        if reply["id"] != id || reply.get("error").is_some() {
+            return Err(FAILURE);
+        }
+        reply.get("result").cloned().ok_or(FAILURE)
+    }
+    fn ready(&mut self) -> Result<()> {
+        self.send(json!({"method":"initialized","params":{}}), false, self.end)
+    }
+}
+
+fn nonempty(v: &Value) -> Result<&str> {
+    v.as_str()
+        .filter(|x| !x.trim().is_empty() && x.len() <= 1024 && !x.chars().any(char::is_control))
+        .ok_or(FAILURE)
+}
+
+fn verify(link: &mut impl Rpc, task: &Task, sending: bool) -> Result<String> {
+    let reference = thread_id(&task.entry.reference)?;
+    if task.entry.provider != "codex"
+        || task.entry.instance != "local"
+        || reference != task.entry.reference
+    {
+        return Err(FAILURE);
+    }
+    let init=link.request(1,"initialize",json!({
+        "clientInfo":{"name":"moteshift","title":"MoteShift","version":env!("CARGO_PKG_VERSION")},
+        "capabilities":{"experimentalApi":true}
+    }))?;
+    let agent = nonempty(&init["userAgent"])?;
+    let home = nonempty(&init["codexHome"])?;
+    if !(agent.to_lowercase().contains("codex") || agent.starts_with("moteshift/"))
+        || !std::path::Path::new(home).is_absolute()
+        || init["platformOs"] != std::env::consts::OS
+        || init["platformFamily"] != std::env::consts::FAMILY
+    {
+        return Err(FAILURE);
+    }
+    link.ready()?;
+    let snapshot = link.request(
+        2,
+        "thread/read",
+        json!({"threadId":reference,"includeTurns":false}),
+    )?;
+    let thread = &snapshot["thread"];
+    if thread["id"] != reference {
+        return Err("会话不匹配，停止操作");
+    }
+    if sending {
+        if thread["canAcceptDirectInput"] != true || thread["status"]["type"] != "active" {
+            return Err("仅允许给正在运行的会话排队。空闲或未加载时请回原会话。");
+        }
+        if !thread["status"]["activeFlags"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+        {
+            return Err("无法排除待答或审批，请回原会话处理");
+        }
+    }
+    Ok(digest(&format!("codex\0{home}\0{reference}")))
+}
+
+fn post(
+    link: &mut impl Rpc,
+    db: &mut Store,
+    task: &Task,
+    config: u64,
+    text: &str,
+    gate: &Gate,
+    verified_scope: &str,
+) -> Result<()> {
+    if !task.can_queue() || text.trim().is_empty() || text.len() > 16384 || text.contains('\0') {
+        return Err("请检查会话和草稿");
+    }
+    gate.check()?;
+    let (current, settings) = db.settings()?;
+    if config != current || settings.boundary != crate::config::Boundary::Cloud {
+        return Err("请核对处理范围");
+    }
+    let scope = verify(link, task, true)?;
+    if scope != verified_scope {
+        return Err("宿主实例已改变，未发出草稿");
+    }
+    gate.check()?;
+    let b = db.reserve_queue(task, config, scope)?;
+    let ack = link.request(
+        3,
+        "thread/queue/add",
+        json!({"threadId":task.entry.reference,
+        "clientUserMessageId":b.ticket,"input":[{"type":"text","text":text}]}),
+    );
+    if gate.cancel() {
+        // Only if our pipe writer provably never took the frame. No host
+        // claim, timeout, local button or later connection can assert this.
+        db.accept(&b, Evidence::NotReceived, None)?;
+        return Err(CANCELLED);
+    }
+    let response = ack.map_err(|_| UNKNOWN)?;
+    let item = &response["queuedSubmission"];
+    if item["clientUserMessageId"] != b.ticket
+        || !item["input"]
+            .as_array()
+            .is_some_and(|a| a.len() == 1 && a[0]["type"] == "text" && a[0]["text"] == text)
+    {
+        return Err(UNKNOWN);
+    }
+    let receipt = digest(nonempty(&item["id"]).map_err(|_| UNKNOWN)?);
+    db.accept(&b, Evidence::Queued, Some(&receipt))
+}
+
+/// Explicit user-requested identity probe. No prompt, no turns, no resume.
+pub fn inspect_local(task: &Task, gate: &Gate) -> Result<String> {
+    if !task.can_queue() {
+        return Err(FAILURE);
+    }
+    let scope = verify(&mut Proxy::connect(gate)?, task, true)?;
+    gate.check()?;
+    Ok(scope)
+}
+
+/// Add only to a running, exactly matched task. Never create, steer, wake,
+/// respond to an approval, pass a prompt in argv, or resend on failure.
+pub fn queue_local(
+    db: &mut Store,
+    task: &Task,
+    config: u64,
+    text: &str,
+    gate: &Gate,
+    verified_scope: &str,
+) -> Result<()> {
+    post(
+        &mut Proxy::connect(gate)?,
+        db,
+        task,
+        config,
+        text,
+        gate,
+        verified_scope,
+    )
+}
+
+fn proof(link: &mut impl Rpc, task: &Task, b: &Binding, gate: &Gate) -> Result<()> {
+    if verify(link, task, false)? != b.scope {
+        return Err(UNKNOWN);
+    }
+    let mut matches = 0;
+    let mut cursor = Value::Null;
+    let mut complete = false;
+    let mut seen = std::collections::BTreeSet::new();
+    for page in 0..8 {
+        gate.check()?;
+        let turns=link.request(3+page,"thread/turns/list",json!({
+            "threadId":task.entry.reference,"limit":12,"cursor":cursor,"sortDirection":"desc","itemsView":"summary","deferImages":true
+        }))?;
+        let data = turns["data"]
+            .as_array()
+            .filter(|a| a.len() <= 12)
+            .ok_or(UNKNOWN)?;
+        for turn in data {
+            let id = nonempty(&turn["id"])?;
+            if !seen.insert(id.to_string())
+                || !matches!(turn["itemsView"].as_str(), Some("summary" | "full"))
+            {
+                return Err(UNKNOWN);
+            }
+            for item in turn["items"].as_array().ok_or(UNKNOWN)? {
+                if item["type"] == "userMessage" && item["clientId"] == b.ticket {
+                    nonempty(&item["id"])?;
+                    if !matches!(
+                        turn["status"].as_str(),
+                        Some("completed" | "failed" | "interrupted")
+                    ) || !matches!((turn["startedAt"].as_i64(),turn["completedAt"].as_i64()),(Some(start),Some(end)) if start>0 && start<=end)
+                    {
+                        return Err("原轮次还没结束，保留待核对");
+                    }
+                    matches += 1;
+                }
+            }
+        }
+        cursor = turns.get("nextCursor").cloned().ok_or(UNKNOWN)?;
+        if cursor.is_null() {
+            complete = true;
+            break;
+        }
+        nonempty(&cursor)?;
+    }
+    if !complete || matches != 1 {
+        return Err(UNKNOWN);
+    }
+    cursor = Value::Null;
+    for page in 0..4 {
+        gate.check()?;
+        let queue = link.request(
+            11 + page,
+            "thread/queue/list",
+            json!({"threadId":task.entry.reference,"cursor":cursor,"limit":64}),
+        )?;
+        for row in queue["data"]
+            .as_array()
+            .filter(|a| a.len() <= 64)
+            .ok_or(UNKNOWN)?
+        {
+            if nonempty(&row["clientUserMessageId"])? == b.ticket
+                || b.receipt.as_ref() == Some(&digest(nonempty(&row["id"])?))
+            {
+                return Err(UNKNOWN);
+            }
+        }
+        cursor = queue.get("nextCursor").cloned().ok_or(UNKNOWN)?;
+        if cursor.is_null() {
+            return gate.check();
+        }
+        nonempty(&cursor)?;
+    }
+    Err(UNKNOWN)
+}
+
+/// Explicit, read-only host lookup limited to the bound thread. Ignore any
+/// browser-supplied status. Require a terminal turn and no queued copy.
+pub fn recheck_local(db: &mut Store, task: &Task, gate: &Gate) -> Result<()> {
+    let binding = db.binding(task)?;
+    proof(&mut Proxy::connect(gate)?, task, &binding, gate)?;
+    gate.claim()?;
+    db.accept(&binding, Evidence::Terminal, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{storage::local_ref, tasks::Entry};
+    type Test = std::result::Result<(), Box<dyn std::error::Error>>;
+    const A: &str = "11111111-1111-4111-8111-111111111111";
+    const B: &str = "22222222-2222-4222-8222-222222222222";
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn sample(id: &str, status: &str) -> Entry {
+        Entry {
+            provider: "codex".into(),
+            reference: id.into(),
+            title: "同名测试".into(),
+            state: status.into(),
+            instance: "local".into(),
+            project: "测试".into(),
+        }
+    }
+    fn setup() -> Result<(Temp, Store, Task)> {
+        let tmp = Temp(std::env::temp_dir().join(format!("mote-inbox-{}", local_ref()?)));
+        let mut store = Store::open(&tmp.0)?;
+        let (v, mut pref) = store.settings()?;
+        pref.boundary = crate::config::Boundary::Cloud;
+        store.save(v, &pref)?;
+        let id = store.bind_task(sample(A, "running"), 1)?;
+        let task = store.task(&id, 1)?;
+        Ok((tmp, store, task))
+    }
+    struct Mock {
+        init: Value,
+        thread: Value,
+        gate: Gate,
+        cancel: bool,
+        received: u32,
+        ack: bool,
+        queue: Value,
+        turns: Value,
+    }
+    impl Mock {
+        fn new() -> Self {
+            Self {
+                init: json!({"userAgent":"codex/0.1","codexHome":std::env::temp_dir(),
+                    "platformFamily":std::env::consts::FAMILY,"platformOs":std::env::consts::OS}),
+                thread: json!({"id":A,"canAcceptDirectInput":true,"status":{"type":"active","activeFlags":[]}}),
+                gate: Gate::until(Instant::now() + Duration::from_secs(60)),
+                cancel: false,
+                received: 0,
+                ack: true,
+                queue: json!({"data":[],"nextCursor":null}),
+                turns: json!({"data":[]}),
+            }
+        }
+        fn run(&mut self, db: &mut Store, t: &Task) -> Result<()> {
+            let scope = digest(&format!("codex\0{}\0{A}", std::env::temp_dir().display()));
+            post(self, db, t, 2, "sample", &self.gate.clone(), &scope)
+        }
+    }
+    impl Rpc for Mock {
+        fn ready(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn request(&mut self, id: u32, method: &str, params: Value) -> Result<Value> {
+            if id != 1 {
+                assert_eq!(params["threadId"], A);
+            }
+            match (id, method) {
+                (1, "initialize") => Ok(self.init.clone()),
+                (2, "thread/read") => {
+                    assert_eq!(params["includeTurns"], false);
+                    Ok(json!({"thread":self.thread}))
+                }
+                (3, "thread/queue/add") => {
+                    assert_eq!(params["input"][0]["text"], "sample");
+                    if self.cancel {
+                        assert!(self.gate.cancel());
+                    }
+                    self.gate.claim()?;
+                    self.received += 1;
+                    assert!(!self.gate.cancel());
+                    let ticket = if self.ack {
+                        params["clientUserMessageId"].clone()
+                    } else {
+                        json!("wrong")
+                    };
+                    Ok(
+                        json!({"queuedSubmission":{"id":"response","clientUserMessageId":ticket,"input":params["input"]}}),
+                    )
+                }
+                (3, "thread/turns/list") => Ok(self.turns.clone()),
+                (4, "thread/turns/list") => Ok(self.turns["more"].clone()),
+                (11, "thread/queue/list") => Ok(self.queue.clone()),
+                (12, "thread/queue/list") => Ok(self.queue["more"].clone()),
+                _ => Err(FAILURE),
+            }
+        }
+    }
+
+    #[test]
+    fn stale_labels_and_reordered_lists_never_retarget() -> Test {
+        let (_tmp, mut db, t) = setup()?;
+        assert!(
+            db.bind_task(sample(&format!("codex://threads/{A}"), "idle"), 2)
+                .is_err()
+        );
+        let other = db.bind_task(sample(B, "approval"), 2)?;
+        assert_eq!(db.tasks()?[0].id, other);
+        for n in 0..100 {
+            assert_eq!(db.task(&t.id, 1)?.entry.reference, A);
+            assert!(!db.task(&other, n + 1)?.can_queue());
+            db.mark_task(
+                &other,
+                n + 1,
+                if n % 2 == 0 { "question" } else { "approval" },
+                n + 3,
+            )?;
+        }
+        db.mark_task(&t.id, 1, "approval", 999)?;
+        assert!(Mock::new().run(&mut db, &t).is_err());
+        assert!(db.unbind_task(&t.id, 1).is_err());
+        let original = t.target()?;
+        db.unbind_task(&t.id, 2)?;
+        let replacement = db.bind_task(sample(A, "running"), 1000)?;
+        assert_ne!(replacement, t.id);
+        assert_eq!(db.task(&replacement, 1)?.target()?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_hosts_idle_approval_and_last_instant_cancellation_fail_closed() -> Test {
+        let (_tmp, mut db, t) = setup()?;
+        for test in 0..12 {
+            let mut host = Mock::new();
+            match test {
+                0 => host.init = Value::Null,
+                1 => host.thread["id"] = json!(B),
+                2 => host.thread["status"] = json!({"type":"idle"}),
+                3 => host.thread["status"] = json!({"type":"active"}),
+                4 => host.thread["status"]["activeFlags"] = json!("wrong"),
+                5 => host.thread["canAcceptDirectInput"] = json!(false),
+                6 => host.thread["status"]["activeFlags"] = json!(["waitingOnApproval"]),
+                7 => host.cancel = true,
+                8 => host.gate = Gate::until(Instant::now()),
+                9 => host.init["platformOs"] = json!("other"),
+                10 => host.init["codexHome"] = json!(std::env::temp_dir().join("other")),
+                _ => {
+                    host.gate.cancel();
+                }
+            }
+            assert!(host.run(&mut db, &t).is_err());
+            assert_eq!(host.received, 0);
+            assert_eq!(db.journal()?.blocked_count(), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn restart_refuses_string_receipts_and_requires_a_unique_terminal_turn() -> Test {
+        for ack in [true, false] {
+            let (tmp, mut db, t) = setup()?;
+            let mut host = Mock::new();
+            host.ack = ack;
+            assert_eq!(host.run(&mut db, &t).is_ok(), ack);
+            assert_eq!(host.received, 1);
+            drop(db);
+            let mut db = Store::open(&tmp.0)?;
+            let bound = db.binding(&t)?;
+            assert_eq!(bound.receipt.is_some(), ack);
+            assert!(db.unbind_task(&t.id, 1).is_err());
+            assert!(!db.reconcile(bound.op, Evidence::Terminal)?);
+            assert!(Mock::new().run(&mut db, &t).is_err());
+            assert!(db.journal()?.blocked(t.target()?));
+            let mut reader = Mock::new();
+            let g = reader.gate.clone();
+            assert!(proof(&mut reader, &t, &bound, &g).is_err());
+            let turn = json!({"id":"round","itemsView":"summary","startedAt":40,"completedAt":42,"status":"completed",
+                "items":[{"type":"userMessage","id":"item","clientId":bound.ticket}]});
+            reader.turns = json!({"data":[turn,turn]});
+            assert!(proof(&mut reader, &t, &bound, &g).is_err());
+            reader.turns = json!({"data":[turn],"nextCursor":null});
+            reader.turns["data"][0]["itemsView"] = json!(99);
+            assert!(proof(&mut reader, &t, &bound, &g).is_err());
+            reader.turns["data"][0]["itemsView"] = json!("full");
+            reader.turns["data"][0]["startedAt"] = json!(43);
+            assert!(proof(&mut reader, &t, &bound, &g).is_err());
+            reader.turns["data"][0]["startedAt"] = json!(40);
+            reader.turns["data"][0]["status"] = json!("inProgress");
+            assert!(proof(&mut reader, &t, &bound, &g).is_err());
+            reader.turns = json!({"data":[turn],"nextCursor":null});
+            reader.queue = json!({"data":[{"id":"other","clientUserMessageId":bound.ticket}]});
+            assert!(proof(&mut reader, &t, &bound, &g).is_err());
+            reader.queue = json!({"data":[]});
+            assert!(proof(&mut reader, &t, &bound, &g).is_err());
+            reader.queue = json!({"data":[],"nextCursor":"q","more":{"data":[{"id":"response","clientUserMessageId":bound.ticket}],"nextCursor":null}});
+            assert!(proof(&mut reader, &t, &bound, &g).is_err());
+            reader.queue = json!({"data":[],"nextCursor":null});
+            reader.turns = json!({"data":[turn]});
+            assert!(proof(&mut reader, &t, &bound, &g).is_err());
+            let mut later = turn.clone();
+            later["id"] = json!("later");
+            reader.turns =
+                json!({"data":[turn],"nextCursor":"c","more":{"data":[later],"nextCursor":null}});
+            assert!(proof(&mut reader, &t, &bound, &g).is_err());
+            reader.turns =
+                json!({"data":[],"nextCursor":"c","more":{"data":[turn],"nextCursor":null}});
+            proof(&mut reader, &t, &bound, &g)?;
+            db.accept(&bound, Evidence::Terminal, None)?;
+            assert!(!Store::open(&tmp.0)?.journal()?.blocked(t.target()?));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn broken_schema_is_never_recreated_over_pending_records() -> Test {
+        for sql in [
+            "DROP TABLE tasks",
+            "DELETE FROM queue_links",
+            "UPDATE queue_links SET receipt=NULL",
+            "UPDATE queue_links SET scope=lower(hex(randomblob(32)))",
+            "UPDATE tasks SET reference='bad'",
+        ] {
+            let (tmp, mut db, t) = setup()?;
+            Mock::new().run(&mut db, &t)?;
+            drop(db);
+            let raw = rusqlite::Connection::open(tmp.0.join("state.sqlite3"))?;
+            raw.execute_batch("PRAGMA foreign_keys=OFF")?;
+            raw.execute_batch(sql)?;
+            drop(raw);
+            assert!(Store::open(&tmp.0).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn incoming_approval_or_disconnect_voids_unsent_payload() {
+        for bytes in [
+            b"{\"id\":2,\"result\":{}}\n{\"method\":\"ask\",\"id\":44}\n".as_slice(),
+            b"{\"id\":2,\"result\":{}}\ninvalid\n",
+            b"{\"id\":2,\"result\":{}}\n",
+        ] {
+            let (tx, _rx) = mpsc::sync_channel(2);
+            let gate = Mock::new().gate;
+            pump(
+                bytes,
+                tx,
+                gate.clone(),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            );
+            assert!(gate.claim().is_err());
+        }
+    }
+
+    #[test]
+    fn unresponsive_pipe_fixture() {
+        if std::env::var_os("MOTE_TEST_HOLD_PIPE").is_some() {
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    }
+
+    #[test]
+    fn supervisor_recovers_its_own_child_even_if_writing_blocks() -> Test {
+        let mut child = Command::new(std::env::current_exe()?)
+            .args(["--exact", "codex::tests::unresponsive_pipe_fixture"])
+            .env("MOTE_TEST_HOLD_PIPE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let gate = Mock::new().gate;
+        let start = Instant::now();
+        // Keep the test harness output entirely separate from the simulated pipe.
+        let stdin = child.stdin.take().ok_or(FAILURE)?;
+        let (writer, rx) = mpsc::sync_channel(1);
+        let (_tx, messages) = mpsc::sync_channel(2);
+        let worker = std::thread::spawn(move || write_pipe(stdin, rx));
+        let mut proxy = Proxy {
+            process: child,
+            gate: gate.clone(),
+            messages,
+            writer,
+            closing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            end: start + Duration::from_millis(350),
+        };
+        assert!(
+            proxy
+                .request(
+                    3,
+                    "thread/queue/add",
+                    json!({"value":"x".repeat(2_000_000)})
+                )
+                .is_err()
+        );
+        drop(proxy);
+        worker.join().map_err(|_| FAILURE)?;
+        assert!(start.elapsed() >= Duration::from_millis(300));
+        assert!(start.elapsed() < Duration::from_secs(6));
+        Ok(())
+    }
+}
