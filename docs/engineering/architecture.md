@@ -7,8 +7,8 @@ M0 硬件实验和桌面开发并行推进。[桌面宿主](desktop.md)使用系
 - [按键与租期](../../crates/moteshift-core/src/input.rs)保留按下到余键的归属。隔离能力必须由适配器证明。现有 Mac 实机不具备已验证的整组后台隔离。
 - [音频](../../crates/moteshift-core/src/audio.rs)分别模拟采集端和接收端，使用独立的有界队列与接收端租期。音频队列每端最多 8 个 20 毫秒合成帧。实机蓝牙包另按协议解析。
 - [草稿](../../crates/moteshift-core/src/draft.rs)按授权版本、收件人、批次与段号处理迟到结果。单个实验工作区最多保留 16 批、每批 32 段、每段文本 16 KiB，达到上限拒绝新内容。授权版本在同一工作区单调递增。
-- [助手](../../crates/moteshift-core/src/agent.rs)要求先记录、后投递。实验以快照模拟持久化确认，最多登记 64 个未决操作。它没有安装任何助手适配器。
-- [耗时](../../crates/moteshift-core/src/timing.rs)只接受时间间隔并导出固定数字字段。不知道的阶段用空值。虚拟时钟不能代表真实端到端延迟。
+- [助手](../../crates/moteshift-core/src/agent.rs)要求先记录、后投递。核心回放以快照模拟持久化确认，最多登记 64 个未决操作。桌面端使用[本机数据库](../../crates/moteshift/src/storage.rs)保存待核对状态，[助手提示](activity.md)不能解锁。
+- [耗时](../../crates/moteshift-core/src/timing.rs)只接受时间间隔并导出固定数字字段。不知道的阶段用空值。虚拟时钟不能代表真实端到端延迟。桌面[诊断摘要](diagnostics.md)区分服务请求、原生回调和编辑框刷新。
 - [Mac](../../tools/mac_probe.py) 与 [Windows](../../tools/windows_probe.py) 各有单独启动的诊断入口。验键窗口只计五键。Mac 蓝牙程序按需检查一个已连接的遥控器，短测只输出统计值。详见[操作和停止条件](../verification/m0-runbook.md)。
 
 以下是后续产品边界。上述实验限制不代表最终配额。
