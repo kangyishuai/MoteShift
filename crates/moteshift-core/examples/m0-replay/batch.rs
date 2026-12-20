@@ -173,6 +173,10 @@ fn local_receipt(events: &[&str]) -> Result<Counts> {
         turn: 2,
         action: Operation::Undo,
     };
+    let clear = Request {
+        action: Operation::Clear,
+        ..original
+    };
     let received = Request {
         action: Operation::Receive,
         ..original
@@ -184,7 +188,10 @@ fn local_receipt(events: &[&str]) -> Result<Counts> {
     let mut counts = Counts::from([("writes", 0), ("found", 0), ("missed", 0)]);
     for event in events {
         match *event {
-            "receive_without_reply"
+            "clear_without_reply"
+            | "repeat_clear"
+            | "refused_clear"
+            | "receive_without_reply"
             | "repeat_receive"
             | "refused_receive"
             | "merge_without_reply"
@@ -195,12 +202,16 @@ fn local_receipt(events: &[&str]) -> Result<Counts> {
             | "repeat_undo" => {
                 let request = match *event {
                     "undo_without_reply" | "repeat_undo" => undo,
+                    "clear_without_reply" | "repeat_clear" | "refused_clear" => clear,
                     "receive_without_reply" | "repeat_receive" | "refused_receive" => received,
                     "try_future" => future,
                     _ => original,
                 };
                 if let Some(permit) = receipts.reserve(request, v)
-                    && !matches!(*event, "refused_merge" | "refused_receive")
+                    && !matches!(
+                        *event,
+                        "refused_merge" | "refused_receive" | "refused_clear"
+                    )
                 {
                     increment(&mut counts, "writes");
                     v.edit += 1;
@@ -211,10 +222,11 @@ fn local_receipt(events: &[&str]) -> Result<Counts> {
             }
             "new_edit" => v.edit += 1,
             "new_view" => v.view += 1,
-            "read_merge" | "read_undo" | "read_receive" => {
+            "read_merge" | "read_undo" | "read_receive" | "read_clear" => {
                 let query = match *event {
                     "read_undo" => undo,
                     "read_receive" => received,
+                    "read_clear" => clear,
                     _ => original,
                 };
                 increment(

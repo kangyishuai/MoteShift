@@ -25,7 +25,12 @@ fn decimal(v: &Value) -> Result<u64> {
 fn operation(kind: &str) -> bool {
     matches!(
         kind,
-        "voice_adopt" | "voice_group_adopt" | "correct_apply" | "undo_draft" | "peer_adopt"
+        "voice_adopt"
+            | "voice_group_adopt"
+            | "correct_apply"
+            | "undo_draft"
+            | "peer_adopt"
+            | "clear_draft"
     )
 }
 
@@ -102,6 +107,7 @@ fn identity(s: &Session, r: &Value, kind: &str) -> Result<Request> {
         "voice_group_adopt" => Operation::Merge,
         "correct_apply" => Operation::Correct,
         "undo_draft" => Operation::Undo,
+        "clear_draft" => Operation::Clear,
         "peer_adopt" => Operation::Receive,
         _ => return Err(STALE),
     };
@@ -163,6 +169,7 @@ impl Media {
                     && r["attempts"] == json!(attempts)
                     && decimal(&r["to"]) == Ok(self.destination_number())
             }
+            Operation::Clear => r["before"].as_str().is_some_and(|text| !text.is_empty()),
             Operation::Correct | Operation::Undo | Operation::Receive => true,
         }
     }
@@ -245,6 +252,13 @@ impl Media {
         current(s, &live)?;
         let result = match self.handle(s, r, complete) {
             Ok(Some(data)) => Ok(data),
+            Ok(None) if request.action == Operation::Clear => {
+                // The reset is local and final. Never leave a second body
+                // in the undo slot or mint a new authorization to deliver.
+                current(s, &live)?;
+                s.clear_draft();
+                Ok(s.draft_snapshot())
+            }
             Ok(None) if matches!(request.action, Operation::Correct | Operation::Undo) => {
                 s.handle(r)
             }
@@ -347,6 +361,69 @@ mod tests {
         r["to"] = json!("1");
         r["move"] = json!(false);
         Ok(r)
+    }
+
+    #[test]
+    fn clear_after_an_identical_edit_is_refused_before_taking_the_undo_entry() -> Result<()> {
+        fixture(|m, s| {
+            s.replace_draft("A".into(), false)?;
+            let stale = envelope(s, "clear_draft", 1);
+            s.replace_draft("A and X".into(), true)?;
+            assert!(apply(m, s, &stale).is_err());
+            assert_eq!(s.scratch, "A and X");
+            s.replace_draft("A".into(), true)?;
+            let mut later = stale.clone();
+            later["turn"] = json!("2");
+            assert!(apply(m, s, &later).is_err());
+            let edit = s.edit;
+            let mut wrong = envelope(s, "clear_draft", 3);
+            wrong["before"] = json!("B");
+            assert!(apply(m, s, &wrong).is_err());
+            let denied = envelope(s, "clear_draft", 4);
+            assert!(dispatch(m, s, &denied, || false).is_err());
+            assert!(apply(m, s, &denied).is_err());
+            assert_eq!(s.edit, edit);
+            assert_eq!(s.scratch, "A");
+            assert_eq!(s.draft_snapshot()["undo"], true);
+            let undo = envelope(s, "undo_draft", 5);
+            apply(m, s, &undo)?;
+            assert_eq!(s.scratch, "A and X");
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn explicit_clear_is_local_final_and_observable_after_a_lost_reply() -> Result<()> {
+        fixture(|m, s| {
+            let job = finished(m, s, "synthetic take")?;
+            s.replace_draft("first".into(), false)?;
+            s.replace_draft("A🪶X".into(), true)?;
+            let clear = envelope(s, "clear_draft", 1);
+            let edit = s.edit;
+            drop(apply(m, s, &clear)?);
+            assert_eq!(s.edit, edit + 1);
+            assert!(s.scratch.is_empty() && m.slots.iter().any(|v| v.job == job));
+            assert!(apply(m, s, &clear).is_err());
+            let mut other = query(&clear);
+            other["operation"] = json!("voice_group_adopt");
+            assert!(m.draft_check(s, &other, || true)?["draftReceipt"].is_null());
+            for _ in 0..2 {
+                let proof = read(m, s, &clear)?;
+                assert_eq!(proof["draftReceipt"]["operation"], "clear_draft");
+                assert_eq!(proof["draft"], "");
+                assert_eq!(proof["undo"], false);
+            }
+            for (turn, kind) in [(2, "clear_draft"), (3, "undo_draft")] {
+                let denied = envelope(s, kind, turn);
+                assert!(apply(m, s, &denied).is_err());
+            }
+            assert_eq!(s.edit, edit + 1);
+            s.replace_draft("new input".into(), false)?;
+            assert!(read(m, s, &clear)?["draftReceipt"].is_null());
+            assert!(apply(m, s, &clear).is_err());
+            assert_eq!(s.scratch, "new input");
+            Ok(())
+        })
     }
 
     #[test]

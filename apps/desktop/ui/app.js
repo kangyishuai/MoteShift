@@ -31,7 +31,7 @@ const postNative=(type,data,retire)=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
     const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','peer_decline','segments_drop','history_drop','prompt_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_open_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop_letter','peer_letter_drop','peer_stop'].includes(type);
     if(!retire&&!['practice_stop','routine_stop','player_stop','speech_stop','emergency','lock','task_abort'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
-    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:['voice_adopt','voice_group_adopt','undo_draft','correct_apply','draft_check','draft','save','private','resident_save','resident_status','task_open_prepare','task_open_confirm','segments_review','segments_apply','voice_state','peer_letter_review','peer_adopt','peer_discard','peer_state','peer_stop_letter','peer_preview','peer_confirm'].includes(type)?6000:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
+    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:['voice_adopt','voice_group_adopt','undo_draft','clear_draft','private_erase','correct_apply','draft_check','draft','save','private','resident_save','resident_status','task_open_prepare','task_open_confirm','segments_review','segments_apply','voice_state','peer_letter_review','peer_adopt','peer_discard','peer_state','peer_stop_letter','peer_preview','peer_confirm'].includes(type)?6000:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
     calls.set(id,{resolve,reject,timeout});
     window.ipc.postMessage(JSON.stringify({...data,inventory:inventoryVersion.toString(),type,seq:id}));
 });
@@ -312,7 +312,7 @@ function home(){
         row('go','voice','语音草稿',workflowOptions[p.workflow]+' · '+modeNames[p.boundary],'data-page="voice"')+
         row('go','agents','助手待办',state.blocked.length?state.blocked.length+' 项待核对':'打开常用助手或整理提示词','data-page="agents"','violet')+'</section>'+
         '<section class="panel"><div class="spread"><h2>当前草稿</h2>'+jump('voice',state.draft?'继续编辑':'新建草稿')+'</div><p class="small">'+
-        h(state.private?'隐私模式下不显示摘要':state.draft?state.draft.slice(0,92):'这里会保留本次使用中的文字。')+'</p></section></div>'+
+        h(state.private?'隐私模式下不显示摘要':reconciliation?.query.operation==='clear_draft'?'清空结果待核对，请回语音草稿查看。':state.draft?state.draft.slice(0,92):'这里会保留本次使用中的文字。')+'</p></section></div>'+
         '<section class="panel"><div class="spread"><h2>遥控器</h2>'+hardwareBadge()+'</div>'+handset()+
         '<div class="keyhelp"><h3>'+h(positionNames[chosen])+'</h3><p>点按图上的键，查看它的可用操作</p>'+jump('remote','编辑键位')+'</div></section></div>';
 }
@@ -370,7 +370,7 @@ function voice(){
         '<div id="segmentCheck" role="status" hidden></div>'+
         '<div id="segments" '+(hasSegments()?'':'hidden')+'>'+mediaRows()+'</div>'+
         '<section class="panel stack"><div class="spread"><h2>编辑草稿</h2><div class="actions"><span id="charCount" class="small">'+[...pendingText()].length+' 字</span>'+btn('startInput','用已有输入法','edit','chip',state.private?'disabled':'')+'</div></div>'+
-        '<div id="draftStatus" role="status" '+(reconciliation?'':'hidden')+'>'+draftNotice()+'</div>'+
+        '<div id="draftStatus" role="status" '+(reconciliation||privateCheckNotice()?'':'hidden')+'>'+draftNotice()+'</div>'+
         area('editor',pendingText(),'可以在这里手动输入，或接收听写结果…','class="editor" aria-label="编辑草稿"')+
         '<p class="small" id="selectionSize"></p>'+
         '<div class="actions">'+workflowControl()+
@@ -429,15 +429,6 @@ function settings(){
     }
     return title('设置','更改只对当前用户生效。')+'<div class="stack">'+menu+body+'</div>';
 }
-async function setDraft(text,replace=false){
-    draftReady();
-    const requestVersion=contextVersion,edit=++userEdit;
-    if(!replace && state.draft)text=state.draft+'\n'+text;
-    const status=await api('draft',{text,before:state.draft,edit:state.edit});
-    if(requestVersion!==contextVersion||state.locked||edit!==userEdit)return;
-    state.draft=text;state.undo=false;state.edit=status?.edit;
-    if(page!=='voice')go('voice');else render();
-}
 const keyMap={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Enter:'ok',Escape:'back',Home:'home',ContextMenu:'menu',F5:'voice',AudioVolumeUp:'volumeUp',AudioVolumeDown:'volumeDown',Backquote:'tv'};
 const actions={
     go:b=>go(b.dataset.page),reload:async()=>{if(await refresh())notify('已重新检查');},
@@ -482,7 +473,7 @@ const actions={
     diagnostics:reviewReport,
     ...templateActions(),
     copy:async()=>{const span=editorSpan();await api('copy',{span});notify(span.selected?'已复制选区，未发送':'已复制全文，未发送');},
-    clear:()=>confirmDialog('清空当前草稿','<p>已保存的历史记录不受影响。</p>','清空',()=>setDraft('',true),true),
+    clear:reviewClearDraft,checkPrivateDraft:checkPrivateInput,
     ...historyActions(),
     privacySettings:()=>{tab='privacy';go('settings');},
     correct:correctRange,reviewUp:()=>reviewPage(-1),reviewDown:()=>reviewPage(1),
@@ -515,6 +506,9 @@ document.addEventListener('input',e=>{
     if(e.target.tagName!=='SELECT')routineChange(e.target);
     if(e.target.id==='query')renderWindows();
     if(e.target.id==='editor'){
+        if(state.private&&(e.target.readOnly||privateDraftCheck?.wiping)){
+            e.target.value=state.draft;return;
+        }
         if(!fitsDraft(e.target.value)){
             const pos=e.target.selectionStart;
             e.target.value=draftText(pendingText());
@@ -532,12 +526,15 @@ document.addEventListener('input',e=>{
         if($('#undoDraft')){$('#undoDraft').hidden=true;$('#undoDraft').disabled=true;}
         const v=userEdit,scope=contextVersion;
         const wasPrivate=state.private,life=draftLife,view=state.editorView,entered=wasPrivate?null:state.draft;
-        const current=()=>life===draftLife&&v===userEdit&&!state.locked&&state.editorView===view&&state.private===wasPrivate;
-        const pending=wasPrivate?null:trackInput(v);
+        // Keep only the newest private input number. A late failure must
+        // never overwrite a later read or the independent focus-loss wipe.
+        const pending=wasPrivate?beginPrivateEdit(v,life,view):trackInput(v);
+        const current=()=>life===draftLife&&v===userEdit&&!state.locked&&state.editorView===view&&state.private===wasPrivate&&
+            (!wasPrivate||privateDraftCheck===pending);
         const lost=()=>{
             if(!current()){finishInput(pending,v);return;}
             if(wasPrivate){
-                if(scope===contextVersion){privateDraftCheck={v,life,view};void checkPrivateInput();}
+                pending.sending=false;paintDraftNotice();void checkPrivateInput();
                 return;
             }
             lostInput(entered,edit,pending);
@@ -545,7 +542,8 @@ document.addEventListener('input',e=>{
         api('draft',{text:state.draft,before,edit}).then(info=>{
             if(!current()){finishInput(pending,v);return;}
             if(info?.edit!==String(BigInt(edit)+1n)){lost();return;}
-            finishInput(pending,v);
+            if(wasPrivate)privateDraftCheck=null;
+            else finishInput(pending,v);
             if(scope===contextVersion&&voiceStatus.group)api('voice_state').then(voiceEvent).catch(report);
         }).catch(lost);
     }

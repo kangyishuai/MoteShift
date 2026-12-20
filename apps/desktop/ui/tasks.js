@@ -238,14 +238,14 @@ function showTask(i){
     else if(['approval','question'].includes(t.state))body+='<p class="small">请回原会话查看问题和权限。轻遥不会替你作答或批准。</p>';
     else if(t.canQueue&&board.queue){
         body+='<p class="small">'+(state.preferences.boundary!=='cloud'?'当前处理范围限制外发。可在语音草稿页更改。':
-            state.draft.trim()?'当前草稿共 '+[...state.draft].length+' 字。加入队列前将单独核对。':'先到语音草稿页准备内容，再来这里核对。')+'</p>';
+            reconciliation||queuedDraft?'请先到语音页核对草稿。':state.draft.trim()?'当前草稿共 '+[...state.draft].length+' 字。加入队列前将单独核对。':'先到语音草稿页准备内容，再来这里核对。')+'</p>';
     }
     body+='<div class="actions">'+btn('taskOpen',canLink?'打开会话链接':'打开应用','arrow','',attributes+(installed[t.provider]?'':' disabled'))+
         (state.monitored?btn('taskWindow','定位已开窗口','windows','',attributes):'')+
         (board.queue&&t.provider==='codex'?btn('taskLive','查当前状态','info','',attributes):'')+
         (board.queue&&t.provider==='codex'?btn('taskTurn','查看最近一轮','history','',attributes):'')+
         (board.queue&&t.provider==='codex'&&t.pending?btn('taskCheck','查原回执','refresh','',attributes):'')+
-        (board.queue&&!t.pending&&t.canQueue&&state.draft.trim()&&state.preferences.boundary==='cloud'?btn(t.scope?'taskQueue':'taskProbe',t.scope?'核对草稿':'检查会话','note','',attributes):'')+
+        (board.queue&&!t.pending&&t.canQueue&&!reconciliation&&!queuedDraft&&state.draft.trim()&&state.preferences.boundary==='cloud'?btn(t.scope?'taskQueue':'taskProbe',t.scope?'核对草稿':'检查会话','note','',attributes):'')+
         (t.pending?'':btn('taskRemove','移除登记','trash','quiet',attributes))+'</div>';
     body+=dshSection(t,attributes)+claudeSection(t,attributes)+permissionSection(t,attributes)+questionSection(t,attributes)+modelSection(t,attributes);
     body+='<div class="spread"><div><b>本机状态提示</b>'+activityLine(t)+'</div><div class="actions">'+
@@ -284,6 +284,7 @@ function queueApproval(p){
 }
 async function prepareTask(b,action,extra={},target=null){
     const t=target||taskAt(b),view=activeView,version=boardVersion,send=action==='queue';
+    if(send)draftReady();
     if(['permissions','forms','models','switch_model'].includes(action))forgetPermissionCounts();
     const request=++prepareSeq,ctx=contextVersion,started=performance.now(),edit=state.edit;
     const stale=()=>request!==prepareSeq||view!==activeView||version!==boardVersion||!dom.dialog.open||
@@ -324,6 +325,7 @@ async function prepareTask(b,action,extra={},target=null){
             if(taskPreview!==preview.token||ctx!==contextVersion||state.private||state.locked||!document.hasFocus())throw Error('已过期，请重新核对');
             if(action==='check'&&!board?.items.some(item=>item.id===t.id&&item.revision===t.revision&&receiptTag(item)===receiptTag(t)))
                 throw Error('操作或回执已变更，请回到任务列表重新核对');
+            if(send)draftReady();
             if(send&&(edit!==state.edit||state.draft!==preview.body||!validQueueTarget(preview,t)))throw Error('草稿已更新，请重新预览');
             if(dsh&&(!dshMatch(preview.dsh)||!currentTaskOnBoard(board,preview.target)))throw Error('请重新确认启动范围');
             if(claude&&(!$('#claudeScope')?.checked||!currentTaskOnBoard(board,preview.target)||

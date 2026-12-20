@@ -964,6 +964,7 @@ impl Media {
                 "draft"
                     | "voice_leave"
                     | "undo_draft"
+                    | "clear_draft"
                     | "correct_apply"
                     | "voice_adopt"
                     | "voice_group_adopt"
@@ -1012,6 +1013,7 @@ impl Media {
             "draft"
                 | "voice_leave"
                 | "undo_draft"
+                | "clear_draft"
                 | "voice_adopt"
                 | "correct_apply"
                 | "voice_group_adopt"
@@ -1028,7 +1030,13 @@ impl Media {
         }
         if matches!(
             cmd,
-            "draft" | "voice_adopt" | "undo_draft" | "correct_apply" | "rewrite" | "voice_leave"
+            "draft"
+                | "voice_adopt"
+                | "undo_draft"
+                | "clear_draft"
+                | "correct_apply"
+                | "rewrite"
+                | "voice_leave"
         ) {
             self.close_group();
         }

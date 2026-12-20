@@ -461,6 +461,28 @@ impl Session {
                 let range = crate::selection::Scope::local(self, &r["span"])?;
                 self.call(json!({"type":"copy","text":range.fragment(self)?}))
             }
+            // A user's explicit confirmation is tied to one edit. The
+            // unconditional loss-of-focus wipe below remains independent.
+            "private_erase" => {
+                if !self.no_retention()
+                    || !self.draft_origin(r)
+                    || self.scratch.is_empty()
+                    || r["confirmed"] != true
+                    || r["wipe"]
+                        .as_str()
+                        .is_none_or(|v| v != self.cleared.to_string())
+                    || r["edit"]
+                        .as_str()
+                        .is_none_or(|v| v != self.edit.to_string())
+                    || r["revision"] != self.revision
+                    || self.store.settings()?.0 != self.revision
+                    || self.edit == u64::MAX
+                    || (!self.testing && self.call(json!({"type":"foreground"}))?["active"] != true)
+                {
+                    return Err("私密草稿已改变，请重新核对");
+                }
+                Ok(self.wipe_private())
+            }
             "private_clear" => {
                 if !self.no_retention()
                     || !self.draft_origin(r)
@@ -833,6 +855,49 @@ mod tests {
         assert_eq!(after, before);
         assert!(s.handle(&json!({"type":"save","preferences":hidden["preferences"],"revision":hidden["revision"]})).is_err());
         assert_eq!(s.snapshot()?, before);
+        drop(s);
+        std::fs::remove_dir_all(path).map_err(|_| "fixture")
+    }
+
+    #[test]
+    fn private_clear_button_is_exact_while_blur_always_clears() -> Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "mote-manual-wipe-{}",
+            moteshift::storage::local_ref()?
+        ));
+        let mut s = Session::new(Store::open(&path)?, true)?;
+        s.handle(&json!({"type":"private","enabled":true}))?;
+        s.replace_draft("one".into(), false)?;
+        let mut clear = json!({"type":"private_erase","confirmed":true,"revision":s.revision,
+            "editorView":s.view.to_string(),"wipe":s.cleared.to_string(),"edit":s.edit.to_string()});
+        s.replace_draft("two".into(), false)?;
+        s.replace_draft("one".into(), false)?;
+        assert!(s.handle(&clear).is_err());
+        clear["edit"] = json!(s.edit.to_string());
+        for (key, value) in [
+            ("editorView", json!("0")),
+            ("confirmed", json!(false)),
+            ("wipe", json!("0")),
+            ("revision", json!(s.revision + 1)),
+            ("edit", json!(s.edit)),
+        ] {
+            let mut bad = clear.clone();
+            bad[key] = value;
+            assert!(s.handle(&bad).is_err());
+            assert_eq!(s.scratch, "one");
+        }
+        let closed = s.handle(&clear)?;
+        assert_eq!(closed["type"], "draftWiped");
+        assert!(closed.get("draft").is_none() && s.scratch.is_empty());
+        assert_eq!(closed["edit"], closed["wipe"]);
+        assert!(s.handle(&clear).is_err());
+        s.replace_draft("new".into(), false)?;
+        assert!(s.handle(&clear).is_err());
+        assert_eq!(s.scratch, "new");
+        let signal =
+            json!({"type":"private_clear","editorView":s.view.to_string(),"wipe":closed["wipe"]});
+        s.handle(&signal)?;
+        assert!(s.scratch.is_empty());
         drop(s);
         std::fs::remove_dir_all(path).map_err(|_| "fixture")
     }

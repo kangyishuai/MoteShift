@@ -1445,6 +1445,80 @@
       }
     },
     {
+      "id": "clear-lost",
+      "rule": "batch",
+      "scenario": "T17",
+      "context": "清空后未收到回执，重复确认不能清空第二次。两次复查都能找到同一结果",
+      "setup": "local_receipt",
+      "events": [
+        "clear_without_reply",
+        "repeat_clear",
+        "read_clear",
+        "read_clear",
+        "read_merge"
+      ],
+      "expect": {
+        "writes": 1,
+        "found": 2,
+        "missed": 1
+      }
+    },
+    {
+      "id": "clear-earlier-version",
+      "rule": "batch",
+      "scenario": "T09",
+      "context": "确认框打开后有新编辑，旧版本的清空与重试都不能写入",
+      "setup": "local_receipt",
+      "events": [
+        "new_edit",
+        "clear_without_reply",
+        "repeat_clear",
+        "read_clear"
+      ],
+      "expect": {
+        "writes": 0,
+        "found": 0,
+        "missed": 1
+      }
+    },
+    {
+      "id": "clear-followed-by-input",
+      "rule": "batch",
+      "scenario": "T17",
+      "context": "清空后又有手动输入，清空旧回执不能盖掉新文字",
+      "setup": "local_receipt",
+      "events": [
+        "clear_without_reply",
+        "new_edit",
+        "read_clear",
+        "repeat_clear"
+      ],
+      "expect": {
+        "writes": 1,
+        "found": 0,
+        "missed": 1
+      }
+    },
+    {
+      "id": "clear-cancelled",
+      "rule": "batch",
+      "scenario": "T18",
+      "context": "失去许可时拒绝清空，重开窗口不能重放旧确认",
+      "setup": "local_receipt",
+      "events": [
+        "refused_clear",
+        "repeat_clear",
+        "new_view",
+        "repeat_clear",
+        "read_clear"
+      ],
+      "expect": {
+        "writes": 0,
+        "found": 0,
+        "missed": 1
+      }
+    },
+    {
       "id": "draft-merge-lost",
       "rule": "batch",
       "scenario": "T10",
