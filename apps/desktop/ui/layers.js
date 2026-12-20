@@ -2,6 +2,7 @@
 // authority to launch arbitrary programs, approve, send text or start capture.
 let keySource=null,keyScope='global',layer='base',layerTimer,sourceChange=0;
 const layers={base:'基础',browse:'窗口',voice:'写作',agents:'待办'};
+const normalKeys={left:'移到侧栏',right:'下一项',up:'上一项',down:'下一项',ok:'选择当前项',back:'回到主页'};
 const presets={...appLayouts,
     browse:{'left:tap':'home','right:tap':'windows','up:tap':'previous','down:tap':'next','ok:tap':'confirm','menu:hold':'baseLayer'},
     voice:{'left:tap':'voice','right:tap':'agents','up:tap':'previous','down:tap':'next','ok:tap':'confirm','menu:hold':'baseLayer'},
@@ -102,7 +103,8 @@ function editedKey(){
 function pressPlan(key,b=state.preferences.bindings,current=layer){
     const tap=resolveKey(key,'tap',b,current),double=resolveKey(key,'double',b,current),hold=resolveKey(key,'hold',b,current);
     return {
-        key,hasHold:hold.scope!=='出厂',mapped:key!=='power'&&[tap,double,hold].some(v=>v.scope!=='出厂'),
+        key,hasHold:hold.scope!=='出厂',
+        factoryTap:tap.scope==='出厂'&&Object.hasOwn(normalKeys,key),
         intent:{tap:tap.action,double:double.action,hold:hold.action},sources:{tap,double,hold}
     };
 }

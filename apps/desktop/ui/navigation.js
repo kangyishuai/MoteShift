@@ -20,6 +20,34 @@ function moveWithin(list,direction){
     const i=n<0?(direction<0?list.length-1:0):(n+direction+list.length)%list.length;
     list[i].focus({preventScroll:true});list[i].scrollIntoView({block:'nearest',inline:'nearest'});
 }
+// A keypad digit is text unless the OS explicitly reports a matching
+// arrow. Never infer a device or merge gestures across physical key codes.
+const padDirections={Numpad2:'ArrowDown',Numpad4:'ArrowLeft',Numpad6:'ArrowRight',Numpad8:'ArrowUp'};
+function pageKey(e){
+    if(e.key==='Enter')return 'ok';
+    if(e.key.startsWith('Arrow')){
+        if(e.code===e.key||padDirections[e.code]===e.key)return keyMap[e.key];
+        return undefined;
+    }
+    if(e.code.startsWith('Arrow'))return undefined;
+    return keyMap[e.code];
+}
+function pressCode(e){
+    return e.code||pageKey(e);
+}
+// Use the same local focus movement for a plain directional key and
+// the inherited tap of a key that has a separate hold or double press.
+function moveInPage(key){
+    if(key==='left'){
+        ($('#rail [aria-current="page"]')||$('#rail .nav'))?.focus();
+        return true;
+    }
+    if(['up','down','right'].includes(key)){
+        moveWithin(foregroundControls(),key==='up'?-1:1);
+        return true;
+    }
+    return false;
+}
 function padFocus(e){
     if(e.metaKey||e.ctrlKey||e.altKey||e.shiftKey||e.isComposing)return false;
     const key=e.key,arrow=key.startsWith('Arrow');
@@ -31,7 +59,7 @@ function padFocus(e){
     if(key==='Enter'){
         if(!dom.dialog.open&&!target.closest('#rail')&&!target.matches('input[type="checkbox"],select,summary'))return false;
         e.preventDefault();
-        if(!e.repeat&&!pressed)beginPress('ok');
+        if(!e.repeat&&!pressed)beginPress('ok',pressCode(e));
         return true;
     }
     const advance=key==='ArrowDown'||key==='ArrowRight'?1:-1;
@@ -54,15 +82,11 @@ function padFocus(e){
         if(!e.repeat)moveWithin(visibleActions('#page button:not(:disabled)'),advance);
         return true;
     }
-    if(mapped(keyMap[e.code])&&!target.matches('select,input[type="checkbox"]'))return false;
-    if(key==='ArrowLeft'){
+    const logical=pageKey(e);
+    if(mapped(logical)&&!target.matches('select,input[type="checkbox"],summary'))return false;
+    if(arrow&&logical){
         e.preventDefault();cancelGestures();
-        if(!e.repeat)($('#rail [aria-current="page"]')||$('#rail .nav'))?.focus();
-        return true;
-    }
-    if(key==='ArrowRight'||key==='ArrowDown'||key==='ArrowUp'){
-        e.preventDefault();cancelGestures();
-        if(!e.repeat)moveWithin(foregroundControls(),advance);
+        if(!e.repeat)moveInPage(logical);
         return true;
     }
     return false;

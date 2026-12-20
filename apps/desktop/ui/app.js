@@ -571,13 +571,13 @@ function voiceKey(e,down){
     e.preventDefault();if(pressed?.key==='voice'||pendingTap?.key==='voice')cancelGestures();
     return true;
 }
-function beginPress(key){
+function beginPress(key,code=key){
     const previous=pendingTap;
-    const double=previous&&previous.key===key&&previous.button===document.activeElement&&performance.now()<=previous.until;
+    const double=previous&&previous.key===key&&previous.first.code===code&&sameFocus(previous.first)&&performance.now()<=previous.until;
     cancelGestures();
     const plan=pressPlan(key);
-    pressed={cycle:focusCycle,button:document.activeElement,epoch:activeView,modal:dom.dialog.open,page,started:performance.now(),key,double,
-        source:keySource?.activation,layer,revision:state.revision,hasHold:plan.hasHold,intent:plan.intent};
+    pressed={cycle:focusCycle,button:document.activeElement,epoch:activeView,modal:dom.dialog.open,page,started:performance.now(),key,code,double,
+        source:keySource?.activation,layer,revision:state.revision,hasHold:plan.hasHold,factoryTap:plan.factoryTap,intent:plan.intent};
 }
 function cancelGestures(){
     pressed=null;
@@ -602,18 +602,23 @@ function perform(name,s){
         moveWithin([...foregroundControls(),...visibleActions('#rail [aria-current=page]')],name==='next'?1:-1);
     }
 }
+function performGesture(s,gesture){
+    if(!sameFocus(s)||state.locked||dom.dialog.open)return;
+    if(gesture==='tap'&&s.factoryTap&&moveInPage(s.key))return;
+    if(s.intent[gesture]!=='off')perform(s.intent[gesture],s);
+}
 function resolveGesture(s){
     const elapsed=performance.now()-s.started;
     const result=classifyRelease(s,elapsed,s.double,state.preferences.hold_ms);
-    const single=s.intent.tap;
     cancelGestures();
-    if(result!=='wait'){
-        if(s.intent[result]!=='off')perform(s.intent[result],s);
-        return;
-    }
-    pendingTap={key:s.key,button:s.button,until:performance.now()+state.preferences.double_ms,timer:setTimeout(()=>{
-        pendingTap=null;if(!pressed)perform(single,s);
-    },state.preferences.double_ms)};
+    if(result!=='wait'){performGesture(s,result);return;}
+    const waiting={key:s.key,first:s,until:performance.now()+state.preferences.double_ms};
+    pendingTap=waiting;
+    waiting.timer=setTimeout(()=>{
+        if(pendingTap!==waiting)return;
+        pendingTap=null;
+        if(!pressed)performGesture(s,'tap');
+    },state.preferences.double_ms);
 }
 for(const op of ['copy','cut','dragstart'])document.addEventListener(op,e=>{
     if(state?.private||state?.locked){e.preventDefault();notify('当前状态不允许复制或拖出内容',true);}
@@ -639,22 +644,23 @@ document.addEventListener('keydown',e=>{
         e.preventDefault();if(!e.repeat)actions.stopCable().catch(report);return;
     }
     if(pointerKey(e,true)||playerKey(e,true))return;
-    const logical=e.key==='Enter'?'ok':keyMap[e.code];
-    if((pendingTap&&logical!==pendingTap.key)||(pressed&&pressed.key!==logical))cancelGestures();
+    const logical=pageKey(e),code=pressCode(e);
+    if((pendingTap&&(logical!==pendingTap.key||code!==pendingTap.first.code))||
+        (pressed&&(pressed.key!==logical||code!==pressed.code)))cancelGestures();
     if(!dom.dialog.open&&(e.ctrlKey||e.metaKey)&&e.key===','){e.preventDefault();go('settings');return;}
     if(observePractice(e,true))return;
     if(padFocus(e))return;
     if(e.target.matches('input,textarea,select,[contenteditable]')||e.isComposing||e.metaKey||e.ctrlKey||e.altKey||e.shiftKey){cancelGestures();return;}
     if(e.key==='Enter'){
         e.preventDefault();
-        if(!e.repeat && !pressed)beginPress('ok');
+        if(!e.repeat && !pressed)beginPress('ok',code);
         return;
     }
     if(dom.dialog.open||state.locked)return;
-    const key=keyMap[e.code];
+    const key=logical;
     if(key&&mapped(key)){
         e.preventDefault();
-        if(!e.repeat&&!pressed)beginPress(key);
+        if(!e.repeat&&!pressed)beginPress(key,code);
         return;
     }
 
@@ -666,7 +672,8 @@ document.addEventListener('keyup',e=>{
     if(e.key==='Enter'&&(e.metaKey||e.altKey||e.ctrlKey||e.shiftKey)){cancelGestures();return;}
     if(state&&observePractice(e,false))return;
     if(state&&(pointerKey(e,false)||playerKey(e,false)))return;
-    if(pressed && (keyMap[e.code]===pressed.key || (e.key==='Enter'&&pressed.key==='ok'))){
+    if(pressed&&(pageKey(e)===pressed.key||pressCode(e)===pressed.code)){
+        if(pressCode(e)!==pressed.code||pageKey(e)!==pressed.key){cancelGestures();return;}
         const saved=pressed;pressed=null;e.preventDefault();
         if(!sameFocus(saved))return;
         if(!dom.dialog.open&&!state.locked&&saved.key==='ok'&&saved.button.matches('button[data-action=cancelAudio]'))releaseControl(saved);
