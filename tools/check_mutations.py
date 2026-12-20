@@ -23,6 +23,7 @@ class Fault:
     before: str
     after: str
     violation: str
+    trigger: str | None = None
 
 
 CASES = (
@@ -38,6 +39,25 @@ CASES = (
           "            self.stream = None;\n            self.queue = Queue::default();",
           "if self.lease.release(id.epoch, id.segment) {\n            self.stream = None;",
           "read after receiver cut or lost an authorized frame"),
+    Fault("standby", "standby::foreground_wait_admits_only_one_timely_take",
+          "self.until.saturating_duration_since(now) > Duration::from_secs(20)",
+          "self.until.saturating_duration_since(now) >= Duration::from_secs(20)",
+          "standby accepted the wrong event or time", "(Frame, FrameLimit)"),
+    Fault("soundcheck", "meter::only_a_confirmed_current_check_can_report",
+          "if !current || at < self.last || at >= self.due",
+          "if (!current && !matches!(event, Event::End(_))) || at < self.last || at >= self.due",
+          "unexpected meter authority or result",
+          "(RevokedResult, Now)"),
+    Fault("soundcheck", "meter::only_a_confirmed_current_check_can_report",
+          "at >= self.due || event == Event::Cancel", "at == self.due || event == Event::Cancel",
+          "unexpected meter authority or result",
+          "(Confirm, AfterDeadline)"),
+    Fault("soundcheck", "meter::only_a_confirmed_current_check_can_report",
+          "MAX_US: u64 = 6_000_000", "MAX_US: u64 = 7_000_000", "unexpected meter authority or result",
+          "(End(LatePress), Now)"),
+    Fault("soundcheck", "meter::only_a_confirmed_current_check_can_report",
+          "TAIL_US: u64 = 80_000", "TAIL_US: u64 = 90_000", "unexpected meter authority or result",
+          "(End(LateTail), Now)"),
     Fault("draft", "drafts::switching_never_retargets_or_reopens_the_original",
           "batch.sealed = true;", "batch.sealed = false;",
           "sealed, consumed, unordered or incomplete write candidate"),
@@ -59,7 +79,14 @@ def mutate(path: Path, fault: Fault):
         path.write_text(source, encoding="utf-8")
 
 
-MODELS = frozenset({"press", "practice", "tx-same", "tx-new", "rx", "draft", "journal"})
+# Independently require the event choices per state and every named graph's
+# positive and negative witnesses. Fewer event choices must fail even when the local totals agree.
+MODELS = {
+    "press": (26, 0x1f), "practice": (33, 0xff), "tx-same": (22, 0x1ff), "tx-new": (22, 0x1ff),
+    "rx": (11, 0x1f), "draft": (17, 0x7f), "journal": (52, 0x7f),
+    "standby-short": (48, 0x3ffe), "standby-hour": (48, 0x3ffe), "standby-night": (48, 0x7ffd),
+    "meter": (90, 0x7ffff),
+}
 
 
 def model_totals(lines: str) -> tuple[int, int]:
@@ -75,23 +102,31 @@ def model_totals(lines: str) -> tuple[int, int]:
             raise ValueError("Unexpected or duplicate state graph")
         seen.add(match[1])
         states, transitions, choices, depth = map(int, match.groups()[1:5])
-        if not (1 < states <= 100000 and 0 < depth < states and choices > 0
-                and transitions == states * choices and int(match[6], 16) != 0):
+        expected, required = MODELS[match[1]]
+        witnesses = int(match[6], 16)
+        if not (1 < states <= 100000 and 0 < depth < states and choices == expected
+                and transitions == states * choices and witnesses < 2**32 and witnesses & required == required):
             raise ValueError("Incomplete state graph")
         nodes += states
         edges += transitions
-    if seen != MODELS:
+    if seen != MODELS.keys():
         raise ValueError("Missing state graph")
     return nodes, edges
 
 
 def witness(result: subprocess.CompletedProcess, fault: Fault) -> str:
-    trace = next((line for line in result.stdout.splitlines()
-                  if "counterexample " in line and fault.violation in line), None)
+    lines = result.stdout.splitlines()
+    traces = [line for line in lines if "counterexample " in line]
+    reason = re.escape(fault.violation)
+    match = re.fullmatch(r'Error: "(counterexample \[.*\] -> .+: ' + reason + r')"', traces[0]) if len(traces) == 1 else None
     if (result.returncode != 101 or "FAILED. 0 passed; 1 failed;" not in result.stdout
-            or f"test contracts::{fault.test} ... FAILED" not in result.stdout or trace is None):
+            or lines.count(f"test contracts::{fault.test} ... FAILED") != 1 or match is None):
         raise ValueError(f"{fault.file}: required counterexample was not observed")
-    return trace[trace.index("counterexample "):].rstrip('"')
+    # Several faults exercise the same invariant. One failing binary
+    # or trace must not count as evidence for a different injection.
+    if fault.trigger and not match[1].endswith(f" -> {fault.trigger}: {fault.violation}"):
+        raise ValueError(f"{fault.file}: wrong counterexample event")
+    return match[1]
 
 
 def verify(root: Path, environment: dict) -> None:

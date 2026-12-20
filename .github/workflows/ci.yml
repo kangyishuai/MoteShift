@@ -75,6 +75,9 @@ jobs:
         run: python -B tools/dev.py doctor
       - name: Verify specification, tooling and Rust workspace
         run: python -B tools/dev.py check
+      - name: Check isolated counterexamples against the Rust policies
+        if: runner.os == 'Linux'
+        run: python -B tools/check_mutations.py
       - name: Verify the temporary desktop ZIP and unpacked program
         if: runner.os == 'macOS' || runner.os == 'Windows'
         run: python -B tools/build_desktop.py --debug --verify-only
