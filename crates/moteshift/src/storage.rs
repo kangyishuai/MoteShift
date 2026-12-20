@@ -182,6 +182,23 @@ impl Store {
         self.save_configuration(revision, next, None, None, || true)
     }
 
+    /// Save just the reviewed template list or a detached W12 instruction.
+    /// Test the caller's nonblocking cancellation guard before local commit.
+    pub fn save_prompts(
+        &mut self,
+        revision: u64,
+        plan: &crate::text::prompts::Plan,
+        live: impl Fn() -> bool,
+    ) -> Result<(u64, Preferences)> {
+        let (version, current) = self.settings()?;
+        if version != revision || !live() {
+            return Err(BUSY);
+        }
+        let next = plan.apply(&current)?;
+        let new = self.save_configuration(version, &next, None, None, live)?;
+        Ok((new, next))
+    }
+
     fn save_configuration(
         &mut self,
         revision: u64,

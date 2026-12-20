@@ -183,7 +183,9 @@ impl Gate {
             r["type"].as_str(),
             Some("ime_begin" | "ime_adopt" | "editor_begin")
         ) {
-            self.invalidate(false, |p| p.service == "@history");
+            self.invalidate(false, |p| {
+                matches!(p.service.as_str(), "@history" | "@prompt")
+            });
         }
         if matches!(
             r["type"].as_str(),
@@ -201,7 +203,7 @@ impl Gate {
             self.invalidate(false, |p| {
                 matches!(
                     p.service.as_str(),
-                    "@realtime" | "@stream-preview" | "@editor" | "@history"
+                    "@realtime" | "@stream-preview" | "@editor" | "@history" | "@prompt"
                 )
             });
         }
@@ -215,6 +217,10 @@ impl Gate {
             Some("hotwords_drop") => {
                 self.invalidate(false, |p| p.service == "@hotwords" && r["token"] == p.job)
             }
+            Some("prompt_drop") => {
+                self.invalidate(false, |p| p.service == "@prompt" && r["token"] == p.job)
+            }
+            Some("prompt_preview") => self.invalidate(false, |p| p.service == "@prompt"),
             Some("history_drop") => {
                 self.invalidate(false, |p| p.service == "@history" && r["token"] == p.job)
             }

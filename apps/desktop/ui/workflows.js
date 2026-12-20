@@ -63,7 +63,8 @@ function flowDetails(sample){
         '<details><summary>查看例句的请求正文</summary><code class="sample-note" dir="ltr">'+markedText(sample.request)+'</code></details>':
         '<div class="tip">'+h(notice[sample.status]||'请核对服务配置。')+' '+btn('flowSettings','查看设置','right','chip')+'</div>';
     return heading+original+(sample.instruction?'<details><summary>完整整理要求</summary><p class="limit">'+markedText(sample.instruction)+'</p></details>':'')+
-        request+'<small>仅预览，不连接服务。实际使用时只发送另行确认的文字和整理要求，可能计费。结果需对照原文。</small>';
+        request+(sample.requirement?btn('promptFromFlow','另存整理要求为提示词','copy','quiet chip','data-source="'+id+'"'):'')+
+        '<small>仅预览，不连接服务。实际使用时只发送另行确认的文字和整理要求，可能计费。结果需对照原文。</small>';
 }
 async function inspectFlow(c,id){
     if(!workflowValid(c)||!Object.hasOwn(workflowOptions,id))return;

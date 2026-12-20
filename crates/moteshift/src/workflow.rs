@@ -109,6 +109,9 @@ pub fn preview(id: &str, p: &Preferences) -> Result<Value> {
             return Ok(item);
         };
         item["instruction"] = json!(instruction);
+        if id != "W12" {
+            item["requirement"] = json!(text::requirement(id, ""));
+        }
         let selected = p
             .selected
             .get("llm")
