@@ -44,6 +44,31 @@ class ReopenReport(unittest.TestCase):
                              (median, p95, p99))
             self.assertEqual((result["actual_idle_ms"], result["post_idle_cycle_ms"]), (idle, final))
 
+    def test_published_eight_hour_trials_cover_all_controls_and_one_more_cycle(self):
+        root = Path(__file__).resolve().parents[1] / "docs/verification"
+        data = report.compare_reopens(report.load(root / "reopen-long-regular.jsonl"),
+                                      report.load(root / "reopen-long-light.jsonl"), 28800)
+        for name, control, p95, p99, idle, after, delta in [
+            ("regular", 387.394, 399.02, 399.357, 28800201.161, 557.733, 15.063),
+            ("light", 602.429, 618.073, 631.528, 28800001.452, 595.092, 1.2501),
+        ]:
+            observed = data[name]
+            self.assertEqual(list(observed["idle"]), ["5", "30", "60", "600", "3600", "28800"])
+            self.assertEqual(observed["idle"]["28800"]["delta_mib"], delta)
+            cycle = observed["reopen"]
+            self.assertEqual((cycle["total_closes"], cycle["controls"]), (31, 29))
+            self.assertEqual((cycle["control_median_ms"], cycle["control_p95_ms"], cycle["control_p99_ms"]),
+                             (control, p95, p99))
+            self.assertEqual(cycle["control_p99_ms"], cycle["control_max_ms"])
+            self.assertEqual((cycle["actual_idle_ms"], cycle["post_idle_cycle_ms"]), (idle, after))
+        for name, tick, change, end, cpu in [
+            ("regular", 30196, 18.6724, 28800198, 0.00723),
+            ("light", 30002, 0.2031, 28800001, 0.00058),
+        ]:
+            samples = data[name]["idle"]
+            self.assertEqual((samples["30"]["observed_ms"], samples["30"]["delta_mib"]), (tick, change))
+            self.assertEqual((samples["28800"]["observed_ms"], samples["28800"]["single_core_pct"]), (end, cpu))
+
     def test_published_short_trials_have_exactly_one_reopen_each(self):
         root = Path(__file__).resolve().parents[1] / "docs/verification"
         data = report.compare_reopens(report.load(root / "reopen-regular.jsonl"),

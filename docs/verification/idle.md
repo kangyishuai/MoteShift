@@ -2,9 +2,9 @@
 
 只测轻遥常驻宿主。使用生成的草稿、临时数据库和隐藏窗口，不用麦克风、远程服务或真实输入，不注册全局热键、托盘和会话通知。此项属于 G01、I09 的辅助检查。**T37 尚未验收**。
 
-## 当前工作区的同版对照
+## 关窗后静置八小时
 
-2026-12-20 UTC，[9548466](https://github.com/kangyishuai/MoteShift/commit/9548466ff520253404cc7d8dc289103deebbe256)，Apple Silicon，macOS 27.0.1，部署目标 14.0。原生 ARM64，Rust 1.100.1。使用同一份 Cargo 优化构建的独立副本，SHA-256 为 `6300ce7db19d55eeec4b7621bdce5a4fbee176cd17b872e847c1b8a2449aed61`。这里记录本机文件以供核对，在别的路径重编后文件摘要可能不同。两组均使用 `nice -n 18`，普通先运行，完成 60 秒采样后再启动轻量。后面的空闲时段有重叠。两个进程各自完成 30 次隐藏工作区的开关。每次执行相同的合成交互流程。未进入日常工作区。
+2026-12-20 UTC，[9548466](https://github.com/kangyishuai/MoteShift/commit/9548466ff520253404cc7d8dc289103deebbe256)，Apple Silicon，macOS 27.0.1，部署目标 14.0。原生 ARM64，Rust 1.100.1。使用同一份 Cargo 优化构建的独立副本，SHA-256 为 `6300ce7db19d55eeec4b7621bdce5a4fbee176cd17b872e847c1b8a2449aed61`。这里记录本机文件以供核对，在别的路径重编后文件摘要可能不同。两组均使用 `nice -n 18`，普通先运行，完成 60 秒采样后再启动轻量。后面的空闲时段有重叠。两个进程各自完成 30 次隐藏工作区的开关。每轮都完成 308 个连续的离线页面通信步骤。两组正常退出。未进入日常工作区。
 
 首次开窗前，普通模式为 10.3914 MiB，轻量模式为 7.3289 MiB。以下按各自基线计算增量。内存取本进程的物理占用，单位为 MiB。CPU 是从最后一次关闭取样算到该行取样的单核平均值，计时取实际毫秒。只比较相同口径的读数。
 
@@ -18,39 +18,87 @@
 | 60 秒 | 轻量 | 60,001 | 7.6883 | +0.3594 | 0.00234% |
 | 600 秒 | 普通 | 600,000 | 25.5013 | +15.1099 | 0.04160% |
 | 600 秒 | 轻量 | 600,000 | 7.8914 | +0.5626 | 0.00147% |
+| 1 小时 | 普通 | 3,600,099 | 25.5169 | +15.1255 | 0.00808% |
+| 1 小时 | 轻量 | 3,600,000 | 8.1414 | +0.8126 | 0.00090% |
+| 8 小时 | 普通 | 28,800,001 | 25.8763 | +15.4849 | 0.01302% |
+| 8 小时 | 轻量 | 28,800,001 | 8.7352 | +1.4063 | 0.00117% |
 
 普通模式在 30.099 秒时仍比基线多 18.70 MiB，未达到基线加 10 MiB 的短时目标。轻量模式在 30.001 秒时多 0.33 MiB。这里只能说明取样时的占用，不能精确给出何时首次回落。到第 30 次关闭分别用了 20.345 秒和 26.620 秒，包含测试、进程创建和人为间隔，不能换算成用户打开界面的延迟。
 
-这是两次长期观察各自开始后的前 10 分钟。只有一台机器、每种模式各一次，未包含网页辅助进程、托盘、外设、其他主机或保留有内容的工作区。不能据此判定整机预算、长期无泄漏、隔夜首键或首句。早先还有一次把应用包内的程序单独取出来测量的尝试，因分离后无法核对包签名，已在完成 30 次前中止，未混入下面两份同一可执行文件的数据。
+静置 8 小时后，普通宿主比自身基线多 15.48 MiB，轻量宿主多 1.41 MiB。从第 1 小时到第 8 小时，读数分别增加约 0.36 和 0.59 MiB。只有两个端点，不能推断中间的走势。空闲时有其他日常工作和独立的构建计时。只有一台机器、每种模式各一次，未包含网页辅助进程、托盘、外设、其他主机或保留有内容的工作区。不能据此判定整机预算、长期无泄漏、隔夜首键或首句。早先还有一次把应用包内的程序单独取出来测量的尝试，因分离后无法核对包签名，已在完成 30 次前中止，未混入下面两份同一可执行文件的数据。
 
 ### 复算与复跑
 
-[普通模式](idle-regular.jsonl)和[轻量模式](idle-light.jsonl)只保留计数。用[复算工具](../../tools/idle_report.py)检查行顺序、完整关闭次数、间隔、单调时钟、内存口径及检查点。采样按实际整秒归类。推迟到下一秒或跳过一个检查点时，本组不能作为该时间点的完整对照。Windows 的私有提交量和 Mac 的物理占用分开统计。工具不从数值推断机器、版本或权限，这些条件须在采集时另行确认。
+[普通模式](idle-regular.jsonl)和[轻量模式](idle-light.jsonl)只保留计数。用[复算工具](../../tools/idle_report.py)检查行顺序、完整关闭次数、间隔、单调时钟、内存口径及检查点。采样按实际整秒归类。推迟到下一秒或跳过一个检查点时，本组不能作为该时间点的完整对照。Windows 的私有提交量和 Mac 的物理占用分开统计。工具不从数值推断机器、版本或权限，这些条件须在采集时另行确认。程序摘要、进程正常退出、每轮的页面通信步数和两组时段是否重叠均由采集时单独核对。只凭这些 JSONL 文件无法验证这些条件。
 
 ```sh
-python3 -B tools/idle_report.py docs/verification/idle-regular.jsonl docs/verification/idle-light.jsonl --seconds 600
+python3 -B tools/idle_report.py docs/verification/idle-regular.jsonl docs/verification/idle-light.jsonl --seconds 28800
 ```
 
-要从同一受信任提交复测最初十分钟，可在独立检出和准备好的离线依赖下运行以下命令。这组命令按顺序运行，不重叠。采集完整长期数据时将两个程序参数及复算参数一同改为 `28800`。保留每次独立结果，遇到系统睡眠或跳点时另记实际时长。
+请从包含复算工具和对应提交的受信任克隆根目录运行。工具取自当前版本，客户端从指定版本导出到独立目录。预先准备工具链与离线依赖。保留每组数据，遇到系统睡眠或跳点时另记实际时长。
+
+下方函数只构建并检查指定版本。两个测量命令按顺序执行，总计约 16 小时。若要和本次相同，先启动普通组，确认 60 秒检查点已经写入，再在同一仓库另开终端，把函数打印的目录设为 `root`，单独运行轻量组。核对两边都正常退出后复算。不要把不同提交的程序配成一对。
 
 ```sh
 set -e
-export MACOSX_DEPLOYMENT_TARGET=14.0
-cargo build --release --locked --offline -p moteshift-desktop
-root=$(mktemp -d)
-cp target/release/moteshift-desktop "$root/host"
-codesign --verify --strict "$root/host"
-shasum -a 256 "$root/host"
-nice -n 18 "$root/host" --cycle-test 600 > "$root/regular.jsonl"
-nice -n 18 "$root/host" --split-cycle-test 600 > "$root/light.jsonl"
-python3 -B tools/idle_report.py "$root/regular.jsonl" "$root/light.jsonl" --seconds 600
+prepare_moteshift_idle_host() {
+    mkdir -p outputs/bench
+    root=$(mktemp -d "$PWD/outputs/bench/idle.XXXXXX")
+    printf '%s\n' "$root"
+    git archive --format=tar -o "$root/source.tar" "$1" -- Cargo.toml Cargo.lock rust-toolchain.toml crates platform apps
+    mkdir "$root/source"
+    tar -xf "$root/source.tar" -C "$root/source"
+    (cd "$root/source" && env -u MOTESHIFT_BUILD_SOURCE MACOSX_DEPLOYMENT_TARGET=14.0 \
+        CARGO_TARGET_DIR="$root/target" nice -n 18 cargo build --release --jobs 2 --locked --offline -p moteshift-desktop)
+    cp "$root/target/release/moteshift-desktop" "$root/host"
+    codesign --verify --strict "$root/host"
+    shasum -a 256 "$root/host"
+}
+prepare_moteshift_idle_host 9548466ff520253404cc7d8dc289103deebbe256
+nice -n 18 "$root/host" --cycle-test 28800 > "$root/regular.jsonl"
+nice -n 18 "$root/host" --split-cycle-test 28800 > "$root/light.jsonl"
+python3 -B tools/idle_report.py "$root/regular.jsonl" "$root/light.jsonl" --seconds 28800
 ```
+
+另用两个独立的临时检出验证上述构建函数。分别只取回 `9548466` 和 `2687300` 的提交对象，离线重建，再将等待时间设为 5 秒演练。前一版普通和轻量各完成 30 次关闭，分别核对 9,240 步页面通信。后一版加 `--reopen`，各完成 31 次关闭，分别核对 9,672 步。临时数据和程序已清除。这四次短测只用来确认复跑流程，没有加入任一张性能表。
 
 ## 静置后能否完成另一次工作区操作
 
 在两个离线命令的秒数后加 `--reopen`。静置结束后只再开一次，要求隐藏工作区完成自检并关闭。未指定时仍只有 30 次。秒数可取 5 到 86,400 的整数。验收正式的长期记录时仍要使用约定的检查点。
 
 周期表的单位是毫秒。对照取第 2 至 30 次共 29 次完整开关，不含初次启动。排序后按秩向上取整，P50、P95、P99 分别取第 15、28、29 个数。因此 P99 是这 29 次中最慢的一次。第 31 次每组只有一个值，不计算分位数。各组客户端版本和测试条件不同，请在同组中读数。
+
+### 八小时后重开一次
+
+2026-12-20 UTC，在同一台 Apple Silicon Mac 上运行[普通](reopen-long-regular.jsonl)和[轻量](reopen-long-light.jsonl)两种模式。两者均用 [2687300](https://github.com/kangyishuai/MoteShift/commit/2687300c7cde2d3624a4658a67bbcd8178a1ac89) 的独立优化构建，macOS 27.0.1，部署目标 14.0，Rust 1.100.1，`nice -n 18`，程序 SHA-256 为 `972ed2e8fcecca76c0e3ff26666748ce60202890d1ebd8b109e5d4d0699bc3c4`。普通组记录到 60 秒后启动轻量组，两者静置时段有重叠。期间有日常工作、另一组宿主静置和独立构建实验。
+
+两种模式各完成 31 次开关，没有缺失或失败周期。每次均完成 312 步有序的合成页面交互，两边均正常退出。第 31 次都在第 30 次关闭满 8 小时、取样结束后启动。此版本的页面与上一节不同，请只在同一表内比较。
+
+| 模式 | 对照最短 | 对照 P50 | 对照 P95 | 对照 P99 与最慢 | 实际静置 | 第 31 次完整周期 |
+|---|---:|---:|---:|---:|---:|---:|
+| 普通 | 373.407 | 387.394 | 399.020 | 399.357 | 28,800,201.161 | 557.733 |
+| 轻量 | 581.827 | 602.429 | 618.073 | 631.528 | 28,800,001.452 | 595.092 |
+
+工作区关闭后的宿主占用单独计算。内存单位为 MiB。单核 CPU 从第 30 次关闭后的取样累计到静置检查点，不含第 31 次开窗。
+
+| 模式 | 基线 | 30 秒增量 | 1 小时增量 | 8 小时占用 | 8 小时增量 | 8 小时平均单核 CPU |
+|---|---:|---:|---:|---:|---:|---:|
+| 普通 | 10.4539 | +18.6724 | +15.4692 | 25.5169 | +15.0630 | 0.00723% |
+| 轻量 | 7.4539 | +0.2031 | +0.5001 | 8.7039 | +1.2501 | 0.00058% |
+
+第 31 个普通周期比该组对照的最慢值还多 158.376 毫秒。轻量周期落在自己的对照范围内。两次实际静置后的完整周期相差约 37 毫秒，普通模式用时较短。只有一次静置后重开，不能推断日常点击到首屏可见的时间，也不能判断哪种模式长期更稳定。轻量宿主的物理占用在第 1 小时至第 8 小时两个取样点之间增加约 0.75 MiB，没有把这段变化认定为内存泄漏。
+
+两次八小时实验使用不同提交，独立核对。本组取样时刻分别是关窗后 30.196 秒和 30.002 秒。两次实验在各自约 30 秒的取样点均观察到普通宿主超过基线加 10 MiB、轻量宿主在目标内。这些点不能说明此前是否曾短暂回落。普通和轻量的关闭策略保持不变。测试未包含真实托盘、保留有内容的工作区、实际硬件输入和其他专属进程。下一步须按 T37 分别核对真实首键和首句。
+
+用当前工具复算这两份记录。独立复跑前，先定义上节的 `prepare_moteshift_idle_host` 函数，在仓库根目录使用本节提交创建一份新副本。测量完两组再执行最后一行。
+
+```sh
+python3 -B tools/idle_report.py docs/verification/reopen-long-regular.jsonl docs/verification/reopen-long-light.jsonl --seconds 28800 --reopen
+prepare_moteshift_idle_host 2687300c7cde2d3624a4658a67bbcd8178a1ac89
+nice -n 18 "$root/host" --cycle-test 28800 --reopen > "$root/again-regular.jsonl"
+nice -n 18 "$root/host" --split-cycle-test 28800 --reopen > "$root/again-light.jsonl"
+python3 -B tools/idle_report.py "$root/again-regular.jsonl" "$root/again-light.jsonl" --seconds 28800 --reopen
+```
 
 ### Mac 开发包解压后静置十分钟
 
@@ -72,7 +120,7 @@ python3 -B tools/idle_report.py "$root/regular.jsonl" "$root/light.jsonl" --seco
 | 普通 | 12.9696 | +15.5159 | 25.5481 | +12.5784 | 0.02251% |
 | 轻量 | 10.2821 | +0.2031 | 10.4541 | +0.1720 | 0.00252% |
 
-普通宿主在 30 秒时仍比基线高 15.52 MiB，超过 +10 MiB 的目标。轻量宿主增量为 0.20 MiB，低于该值。静置后的普通周期比自身前 29 次对照的最慢值还多 161.47 毫秒，轻量周期在自身对照范围内。两边均包含开窗、执行自检和关窗。只有各一次重开样本，不能据此判断平时打开界面需要多久。
+普通宿主在 30.097 秒取样时比基线高 15.52 MiB，超过 +10 MiB 的目标。轻量宿主在 30.001 秒取样时增量为 0.20 MiB，低于该值。静置后的普通周期比自身前 29 次对照的最慢值还多 161.47 毫秒，轻量周期在自身对照范围内。两边均包含开窗、执行自检和关窗。只有各一次重开样本，不能据此判断平时打开界面需要多久。
 
 复算这份记录只需运行以下命令。
 
@@ -105,15 +153,16 @@ nice -n 18 python3 -B tools/build_desktop.py --reopen-after 600
 python3 -B tools/idle_report.py docs/verification/reopen-regular.jsonl docs/verification/reopen-light.jsonl --seconds 10 --reopen
 ```
 
-复测时按上节构建独立程序。使用下面的命令替换原来两条测量命令。复算时要求程序退出成功、保留全部检查点、30 对完整周期时刻（第 2 到 31 次）和第 31 次实际关闭。若改动秒数，三条命令同步修改。标准错误中的合成自检步骤不写入公开文件。
+复测时使用支持 `--reopen` 的客户端。先定义上节的构建函数，再运行下面的命令。复算时要求程序退出成功、保留全部检查点、30 对完整周期时刻（第 2 到 31 次）和第 31 次实际关闭。若改动秒数，三条命令同步修改。标准错误中的合成自检步骤不写入公开文件。
 
 ```sh
+prepare_moteshift_idle_host 2687300c7cde2d3624a4658a67bbcd8178a1ac89
 nice -n 18 "$root/host" --cycle-test 10 --reopen > "$root/again-regular.jsonl"
 nice -n 18 "$root/host" --split-cycle-test 10 --reopen > "$root/again-light.jsonl"
 python3 -B tools/idle_report.py "$root/again-regular.jsonl" "$root/again-light.jsonl" --seconds 10 --reopen
 ```
 
-上述例子沿用上节的优化构建。复测表中调试配置时去掉 `--release`，复制 `target/debug/moteshift-desktop`。[复算测试](../../tests/test_reopen_report.py)检查漏轮、重复记录、时间逆序、上轮采样未结束便开下一轮和延误整秒等反例。另在临时副本里让工作区在页面完成前主动关闭，轻量模式返回失败且只有基线，未计入一次成功关闭。未使用真实外设、桌面输入或识别服务。
+上述例子沿用上节的优化构建。复测表中调试配置时去掉 `--release`，复制 `"$root/target/debug/moteshift-desktop"`。[复算测试](../../tests/test_reopen_report.py)检查漏轮、重复记录、时间逆序、上轮采样未结束便开下一轮和延误整秒等反例。另在临时副本里让工作区在页面完成前主动关闭，轻量模式返回失败且只有基线，未计入一次成功关闭。未使用真实外设、桌面输入或识别服务。
 
 ## 早期调试构建
 

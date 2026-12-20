@@ -18,10 +18,27 @@ class IdleReport(unittest.TestCase):
         self.regular = self.all_regular[:64]
         self.light = self.all_light[:34]
 
-    def test_both_published_traces_cover_the_ten_minute_window(self):
-        pair = report.compare(self.all_regular, self.all_light, 600)
+    def test_both_published_traces_cover_eight_hours(self):
+        pair = report.compare(self.all_regular, self.all_light, 28800)
         self.assertEqual(pair["regular"]["idle"]["600"]["delta_mib"], 15.1099)
         self.assertEqual(pair["light"]["idle"]["600"]["delta_mib"], 0.5626)
+        self.assertEqual(pair["regular"]["idle"]["3600"]["delta_mib"], 15.1255)
+        self.assertEqual(pair["regular"]["idle"]["28800"]["delta_mib"], 15.4849)
+        self.assertEqual(pair["regular"]["idle"]["28800"]["observed_ms"], 28800001)
+        self.assertEqual(pair["light"]["idle"]["3600"]["delta_mib"], 0.8126)
+        self.assertEqual(pair["light"]["idle"]["28800"]["delta_mib"], 1.4063)
+        self.assertEqual(pair["light"]["idle"]["28800"]["observed_ms"], 28800001)
+        for mode, tick, cpu in [("regular", 30099, 0.01302), ("light", 30001, 0.00117)]:
+            self.assertEqual(pair[mode]["idle"]["30"]["observed_ms"], tick)
+            self.assertEqual(pair[mode]["idle"]["28800"]["single_core_pct"], cpu)
+
+    def test_late_final_sample_cannot_be_used_as_eight_hours(self):
+        for trace in (self.all_regular, self.all_light):
+            wrong = copy.deepcopy(trace)
+            wrong[-1]["idle_ms"] += 1000
+            wrong[-1]["elapsed_ms"] += 1000
+            with self.assertRaisesRegex(ValueError, "checkpoint"):
+                report.trial(wrong, light=trace is self.all_light, seconds=28800)
 
     def test_published_counters_include_the_same_thirty_closes(self):
         compared = report.compare(self.regular, self.light, 60)
