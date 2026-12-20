@@ -26,7 +26,11 @@ MODES = ("stock", "deps", "line", "none", "nonincremental", "lld")
 CORE = Path("crates/moteshift-core/src/draft.rs")
 HOST = Path("apps/desktop/src/desktop.rs")
 INPUTS = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates", "apps", "platform"]
-TEST_RESULT = re.compile(r"^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored;", re.M)
+EDITOR = "crates/moteshift/tests/editor.rs"
+BRIDGE = "tests/vscode"
+TEST_NAME = re.compile(r"^test (.+?) \.\.\. (ok|ignored)(?:, [^\n]*)?$", re.M)
+TEST_RESULT = re.compile(
+    r"^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; (\d+) measured; (\d+) filtered out", re.M)
 
 
 def fetch(command: list[str], cwd: Path, env: dict | None = None) -> str:
@@ -43,7 +47,10 @@ def revision(repo: Path, value: str) -> str:
 def checkout(repo: Path, commit: str, scratch: Path) -> Path:
     """Materialize tracked, regular build inputs only. Reject links and traversal."""
     packet = scratch / "tree.tar"
-    subprocess.run(["git", "archive", "--format=tar", "-o", str(packet), commit, "--", *INPUTS],
+    # The editor integration test starts the checked-in synthetic Node
+    # receiver. Older benchmark revisions predate that directory.
+    extras = [BRIDGE] if fetch(["git", "ls-tree", "--name-only", commit, "--", EDITOR], repo) else []
+    subprocess.run(["git", "archive", "--format=tar", "-o", str(packet), commit, "--", *INPUTS, *extras],
                    cwd=repo, check=True, timeout=180)
     base = scratch / "source"
     base.mkdir()
@@ -58,6 +65,10 @@ def checkout(repo: Path, commit: str, scratch: Path) -> Path:
                 out.parent.mkdir(parents=True, exist_ok=True)
                 with tar.extractfile(member) as src, out.open("xb") as dest:
                     shutil.copyfileobj(src, dest)
+    if extras:
+        needed = (EDITOR, f"{BRIDGE}/bridge.js", f"{BRIDGE}/host.js", "apps/vscode/controller.js")
+        if not all((base / item).is_file() for item in needed):
+            raise ValueError("Editor benchmark inputs are incomplete.")
     return base
 
 
@@ -97,11 +108,25 @@ def environment(cargo: Path, target: Path, jobs: int) -> dict:
         raise ValueError("Use 1 to 8 workers")
     env = {k: v for k, v in os.environ.items() if not k.startswith(
         ("CARGO_", "RUSTC_", "RUSTFLAGS", "RUSTDOCFLAGS", "RUSTUP_TOOLCHAIN", "RUST_TEST_", "RAYON_")
-    ) and k not in ("RUSTC", "RUSTDOC", "CFLAGS", "CXXFLAGS", "LDFLAGS")}
+    ) and k not in ("RUSTC", "RUSTDOC", "CFLAGS", "CXXFLAGS", "LDFLAGS", "NODE_OPTIONS", "NODE_PATH")}
     env.update(CARGO_BUILD_JOBS=str(jobs), CARGO_HOME=str(cargo), CARGO_TARGET_DIR=str(target),
                CARGO_NET_OFFLINE="true", CARGO_TERM_COLOR="never", RUST_TEST_THREADS=str(jobs),
                RAYON_NUM_THREADS=str(jobs))
     return env
+
+
+def test_summary(output: str) -> dict:
+    groups = TEST_RESULT.findall(output)
+    if any(int(m) or int(f) for _, _, m, f in groups) or len(groups) != output.count("test result:"):
+        raise ValueError("Filtered, measured or unrecognized Rust test suite.")
+    passed = sum(int(n) for n, *_ in groups)
+    ignored = sum(int(n) for _, n, *_ in groups)
+    rows = TEST_NAME.findall(output)
+    if not passed or sum(state == "ok" for _, state in rows) != passed or len(rows) != passed + ignored:
+        raise ValueError("Missing or inconsistent Rust test names.")
+    # Preserve multiplicities and ignored status, independent of test order.
+    names = json.dumps(sorted(rows), ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    return {"passed": passed, "ignored": ignored, "test_set": hashlib.sha256(names).hexdigest()}
 
 
 def timed(source: Path, env: dict, flags: list[str], action: str, scope: list[str], stage: str) -> dict:
@@ -119,11 +144,7 @@ def timed(source: Path, env: dict, flags: list[str], action: str, scope: list[st
     data = {"seconds": seconds, "compiled": len(compiled),
             "workspace": sorted({name for name in compiled if name.startswith("moteshift")})}
     if action == "test":
-        groups = TEST_RESULT.findall(result.stdout)
-        data["passed"] = sum(int(n) for n, _ in groups)
-        data["ignored"] = sum(int(n) for _, n in groups)
-        if not data["passed"]:
-            raise ValueError("Missing test results")
+        data.update(test_summary(result.stdout))
     print(f"{stage} {seconds:.3f}s", file=sys.stderr, flush=True)
     return data
 
@@ -161,10 +182,17 @@ def one(repo: Path, commit: str, variant: str, run: int, jobs: int, dependencies
         compiler = fetch(["rustc", "-vV"], source, env)
         rust = compiler.splitlines()[0]
         triple = compiler.split("host: ")[1].splitlines()[0]
-        rec = {"schema": 1, "revision": commit, "variant": variant, "round": run,
+        rec = {"schema": 3, "revision": commit, "variant": variant, "round": run,
                "rustc": rust, "cargo": fetch(["cargo", "-V"], source, env), "host": triple,
                "os": platform.system(), "jobs": jobs, "registry": "preloaded-offline",
                "lock": hashlib.sha256((source / "Cargo.lock").read_bytes()).hexdigest()}
+        if not dependencies:
+            node = fetch(["node", "--version"], source, env) if (source / EDITOR).is_file() else "not-required"
+            deployment = env.get("MACOSX_DEPLOYMENT_TARGET", "default")
+            if not re.fullmatch(r"v\d+\.\d+\.\d+|not-required", node) or not re.fullmatch(
+                    r"\d+(?:\.\d+){0,2}|default", deployment):
+                raise ValueError("Unexpected build environment")
+            rec.update(node=node, deployment=deployment)
         print(f"round {run} {variant} {commit[:12]} {triple} jobs={jobs}", file=sys.stderr, flush=True)
         times = {}
 
@@ -198,7 +226,7 @@ def one(repo: Path, commit: str, variant: str, run: int, jobs: int, dependencies
         if ("moteshift-core" not in times["edit_core"]["workspace"]
                 or "moteshift-desktop" not in times["edit_desktop"]["workspace"]):
             raise ValueError("Expected modified package was not rebuilt")
-        if any(times["tests"][key] != times["tests_warm"][key] for key in ("passed", "ignored")):
+        if any(times["tests"][key] != times["tests_warm"][key] for key in ("passed", "ignored", "test_set")):
             raise ValueError("Inconsistent test count")
         rec["steps"] = times
         return rec

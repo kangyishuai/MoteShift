@@ -6,6 +6,7 @@ import argparse
 from collections import Counter
 import json
 import math
+import re
 from pathlib import Path
 import statistics
 import sys
@@ -20,6 +21,10 @@ STEPS = ("clean", "noop", "edit_core", "edit_desktop", "tests", "tests_warm",
          "core_tests_warm", "check", "check_warm")
 TESTS = ("tests", "tests_warm", "core_tests_warm")
 PACKAGES = {"moteshift", "moteshift-core", "moteshift-platform", "moteshift-desktop"}
+# These two edits have deliberately different dependency graphs. Reusing any
+# local test binary for the first test build would change the workload.
+REBUILDS = {"edit_core": PACKAGES - {"moteshift-platform"},
+            "edit_desktop": {"moteshift-desktop"}, "tests": PACKAGES}
 
 
 def settings(record: dict, schema: int) -> tuple:
@@ -28,7 +33,14 @@ def settings(record: dict, schema: int) -> tuple:
             or type(record["round"]) is not int or type(record["binary_bytes"]) is not int
             or record["binary_bytes"] <= 0 or record["registry"] != "preloaded-offline"):
         raise ValueError("invalid schema, job settings, round, registry or binary size")
-    return tuple(record[k] for k in CONDITIONS)
+    fields = tuple(record[k] for k in CONDITIONS)
+    if schema == 3:
+        node, deployment = record["node"], record["deployment"]
+        if not re.fullmatch(r"v\d+\.\d+\.\d+|not-required", node) or not re.fullmatch(
+                r"\d+(?:\.\d+){0,2}|default", deployment):
+            raise ValueError("invalid runtime conditions")
+        return (*fields, node, deployment)
+    return fields
 
 
 def unique(pairs):
@@ -52,10 +64,15 @@ def exhaustive(records: list[dict], required: tuple[str, ...], rounds: int) -> N
         raise ValueError("unknown variant")
     expected = Counter((mode, index) for mode in required for index in range(1, rounds + 1))
     actual = Counter()
-    conditions = tuple(records[0][k] for k in CONDITIONS)
+    schema = records[0]["schema"]
+    if schema not in (1, 3):
+        raise ValueError("unexpected benchmark schema")
+    conditions = settings(records[0], schema)
     counts = {}
+    manifests = {}
+    full_builds = set()
     for record in records:
-        if settings(record, 1) != conditions:
+        if settings(record, schema) != conditions:
             raise ValueError("workspace, lockfile, host, toolchain or job settings differ")
         actual[(record["variant"], record["round"])] += 1
         steps = record["steps"]
@@ -73,11 +90,25 @@ def exhaustive(records: list[dict], required: tuple[str, ...], rounds: int) -> N
                     or not set(members) <= PACKAGES or (step == "clean" and set(members) != PACKAGES)
                     or (step in ("noop", "tests_warm", "core_tests_warm", "check_warm") and sample["compiled"])):
                 raise ValueError("compiled package count or warm-state mismatch")
+            if schema == 3:
+                if step == "clean":
+                    full_builds.add(sample["compiled"])
+                    if sample["compiled"] <= len(PACKAGES) or len(full_builds) != 1:
+                        raise ValueError("different or incomplete clean builds")
+                elif step in REBUILDS:
+                    expected_members = REBUILDS[step]
+                    if set(members) != expected_members or sample["compiled"] != len(expected_members):
+                        raise ValueError("different edit or test build workload")
             if step in TESTS:
                 keys = sample["passed"], sample["ignored"]
                 if (not all(type(n) is int and n >= 0 for n in keys)
                         or not keys[0] or keys != counts.setdefault(step, keys)):
                     raise ValueError("test workload differs")
+                if schema == 3:
+                    digest = sample["test_set"]
+                    group = "core" if step == "core_tests_warm" else "workspace"
+                    if not re.fullmatch("[0-9a-f]{64}", digest) or manifests.setdefault(group, digest) != digest:
+                        raise ValueError("test names or ignored status differ")
         if counts["tests"] != counts["tests_warm"]:
             raise ValueError("different workspace test counts")
         if (steps["noop"]["compiled"] or not steps["clean"]["compiled"]
