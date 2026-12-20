@@ -213,8 +213,19 @@ kbd{white-space:nowrap}
 
 .model-list{padding-left:1.25rem;max-height:11rem;overflow:auto;line-height:1.55;font-size:.9rem}
 [data-model]{overflow-wrap:anywhere}
+#taskHead,.task-filters{display:flex;gap:.65rem;align-items:center;flex-wrap:wrap}
+.task-filters{margin:.8rem 0}
+.task-filters input{flex:2 1 13rem}
+.task-filters select{flex:1 1 9rem;max-width:100%}
+.task-filters button{flex:0 1 auto}
+#taskCount{margin:.6rem 0}
+#taskArea .pillbar button{font-size:.88rem;padding:.42rem .65rem}
+.task-tag{display:grid;justify-items:end;gap:.26rem;max-width:100%}
+.task-tag small{font-size:.8rem}
 .task-list{margin-top:.65rem;max-height:min(24rem,44vh);overflow:auto;padding:.25rem .45rem}
-.task-list .badge{flex:none}
+.task-list .badge{flex:none;overflow-wrap:anywhere}
+.task-list [data-action=taskFold]{width:100%;justify-content:flex-start;color:var(--accent)}
+@media(forced-colors:active){#taskArea [aria-pressed=true]{border:2px solid Highlight}}
 .activity{display:block;color:var(--accent2);overflow-wrap:anywhere}
 .activity.attention{color:var(--warn)}
 .activity:empty{display:none}

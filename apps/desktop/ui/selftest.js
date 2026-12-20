@@ -360,6 +360,7 @@ async function checkLocalView(){
     dismiss();
     board=list;page='agents';render();
     check(!$('.task-list b b')&&$('.task-list b')?.textContent===item.title,'escape');
+    testTaskBoard(check,list);
     const key=taskKey(list.items[0]);
     const sampleDsh={id:'a',provider:'dsh',dsh:{until:performance.now()+3000,info:{updated:null}}};
     check(dshLine(sampleDsh).includes('运行状态未知')&&dshLine(sampleDsh,true).includes('更新时间 未知'),'dsh-saved');
@@ -448,4 +449,63 @@ async function checkLocalView(){
     state=await api('private',{enabled:false});
     clearTasks();page='home';render();
     return !!$('#rail nav')&&!!$('h1')&&!state.draft;
+}
+
+function testTaskBoard(check,list){
+    const base=list.items[0],before=seq;
+    const tasks=Array.from({length:200},(_,i)=>({...base,id:'slot-'+i,revision:i+2,reference:'s'+i+'-same-end',
+        provider:i%2?'opencode':'claude',project:'P'+Math.floor(i/2),state:i%2?'approval':'question',since:20+i}));
+    for(let n=0;n<100;n++){
+        const view=taskSubset(tasks,{...noTaskFilter(),project:'#P'+n,provider:'opencode'});
+        check(view.results.length===1&&view.first?.index===2*n+1&&view.first.task===tasks[2*n+1],'task-same-title');
+    }
+    const sample=tasks.slice(0,6);
+    sample[0].pending={id:'63',queued:false};
+    sample[1].project='__proto__';sample[1].title='<img>\u202Etitle';
+    sample[2].state='running';sample[2].project='';
+    sample[3].state='offline';sample[3].project='<img>';
+    sample[4].state='unknown';sample[4].pending={id:'65',queued:true};
+    sample[5].watching=true;sample[5].hint={age:0,kind:'working',remaining:40};
+    board={items:sample,queue:false,sending:false};
+    paintTasks(true);
+    const first=()=>$('#taskArea [data-action=taskFirst]');
+    const rowCount=()=>$$('#taskArea [data-action=taskShow]').length;
+    check($('[data-action=taskShow][data-index="1"]').textContent.includes(sample[1].reference),'task-suffix');
+    check(!$('#taskArea img')&&$('.task-list .invisible-char')?.textContent==='U+202E'&&first().dataset.id===sample[1].id,'task-pending-precedence');
+    check(rowCount()===5&&$('[data-action=taskFold]').getAttribute('aria-expanded')==='false','task-folded');
+    actions.taskFold($('[data-action=taskFold]'));check(rowCount()===6,'task-expanded');
+    const old=first();
+    $('#taskProvider').value='opencode';$('#taskSearch').value='S5-';filterTasks();
+    actions.taskFirst(old);
+    check(!dom.dialog.open&&first().dataset.index==='5'&&rowCount()===1&&$('#taskCount').textContent.includes('2 项待核对'),'task-search');
+    actions.taskFirst(first());
+    check(dom.dialog.open&&$('#dialog .inset [dir=ltr]').textContent===sample[5].reference,'task-first-reference');
+    dismiss();
+    actions.taskGroup($('[data-group=review]'));
+    check(!first()&&rowCount()===0,'task-empty');
+    actions.taskReset($('[data-action=taskReset]'));
+    actions.taskGroup($('[data-group=review]'));
+    check(!first()&&rowCount()===2&&$('.task-list').textContent.includes('回执未知')&&$('.task-list').textContent.includes('已入队'),'task-unknown-unsettled');
+    actions.taskShow($('[data-action=taskShow][data-index="0"]'));
+    const mark=$('#markState');
+    check(taskSnapshot(mark,board)===sample[0]&&dom.dialog.open,'task-receipt');
+    sample[0].pending.queued=true;
+    check(!taskSnapshot(mark,board),'task-queue-update');
+    sample[0].pending={id:'64',queued:false};
+    invalidateTaskDetail(board);
+    check(!dom.dialog.open&&!taskSnapshot(mark,board),'task-new-operation');
+    actions.taskReset($('[data-action=taskReset]'));
+    const picker=$('#taskProjectFilter');
+    editSelector(picker);picker.value='#__proto__';paintTasks(true);
+    check(picker.value==='#__proto__'&&taskFilter.project==='','task-picker-refresh');
+    endPicker(true);
+    check(taskFilter.project==='#__proto__','task-picker-commit');
+    check(first().dataset.index==='1'&&rowCount()===1,'task-project');
+    sample.splice(1,1);paintTasks(true);
+    check(!first()&&rowCount()===0&&$('#taskProjectFilter').value==='#__proto__','task-vanished');
+    check(waitTime(150,120)==='标记时间待核对'&&waitTime(0,100)==='标记时间待核对'&&
+        waitTime(60,120)==='已标记 1 分钟'&&waitTime(1,93601)==='已标记 1 天 2 小时','task-clock');
+    coverTaskView();
+    check(!$('#taskSearch')&&!$('.task-list')&&!taskFilter.project&&!taskFilter.search&&seq===before,'task-filter-local');
+    resetTaskView();board=list;render();
 }

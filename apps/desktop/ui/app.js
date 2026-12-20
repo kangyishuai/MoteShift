@@ -177,6 +177,7 @@ function render(){
     let inner=locking?empty('lock','正在请求停止','等待本机确认，请勿继续操作。'):state.locked?empty('lock','轻遥已锁定','自定义动作和录音已暂停。系统仍可能响应遥控器原键。',lockedHelp()):
         ({home,remote,windows,agents,voice,settings,peer,routines,players,pointer,cable})[page]();
     dom.page.innerHTML='<div class="wrap">'+peerBanner()+layerMark()+inner+'</div>';
+    if(!state.locked&&page==='agents')paintTasks();
     if(!state.locked&&page==='remote')paintInventory();
     if(!state.locked && page==='windows')renderWindows();
     if(!state.locked&&page==='voice')restoreEditor(previous);
@@ -306,15 +307,19 @@ async function apps(){
     const gen=activeView;
     const data=await api('apps');
     if(gen!==activeView)return;
-    installed=data.installed;render();
+    installed=data.installed;
+    if($('#agentLaunchers'))$('#agentLaunchers').innerHTML=agentLaunchers();
+}
+function agentLaunchers(){
+    return Object.entries(agentNames).map(([k,v])=>
+        row('launch','agents',v,installed[k]?'打开应用':'未找到应用','data-key="'+k+'" '+(installed[k]?'':'disabled'),'violet')).join('');
 }
 
 function agents(){
     const prompts=state.preferences.prompts;
     return title('助手','先找到正在等你的会话，再决定下一步。',btn('promptNew','新建提示词','plus'))+
-        '<section class="panel">'+taskRows()+'</section><div class="spacer"></div>'+
-        '<div class="cols"><section class="panel"><h2>本机应用</h2>'+Object.entries(agentNames).map(([k,v])=>
-        row('launch','agents',v,installed[k]?'打开应用':'未找到应用','data-key="'+k+'" '+(installed[k]?'':'disabled'),'violet')).join('')+'</section><div class="stack">'+
+        '<section id="taskArea" class="panel">'+taskRows()+'</section><div class="spacer"></div>'+
+        '<div class="cols"><section class="panel"><h2>本机应用</h2><div id="agentLaunchers">'+agentLaunchers()+'</div></section><div class="stack">'+
 
         '<section class="panel"><h2>常用提示词</h2>'+prompts.map((p,i)=>'<div class="row">'+
             '<button type="button" class="body flat" style="text-align:left;display:block;padding:0" data-action="promptUse" data-key="'+i+'"><b>'+h(p.name)+'</b><small>'+h(p.text.slice(0,76))+'</small></button>'+
@@ -705,7 +710,7 @@ window.addEventListener('blur',()=>{
     if(rewritePermit||linkConfirmation||patchConfirmation||routinePreview||peerReview||peerConfirm||peerActive()&&dom.dialog.open)dismiss();
     cancelGestures();
     if(dom.dialog.open&&($('#practice')||taskPreview||watchReview))dismiss();
-    if(page==='agents')abortTask();
+    if(page==='agents'){coverTaskView();abortTask();}
     if(state?.private){clearRoutines();contextVersion++;dismiss();dom.dialog.replaceChildren();state.draft='';if($('#editor'))$('#editor').value='';api('private_clear').then(v=>{if(state.private)state.edit=v.edit;}).catch(()=>{});}
 });
 (async()=>{

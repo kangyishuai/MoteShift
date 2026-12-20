@@ -47,7 +47,6 @@ async function updateHints(){
 document.addEventListener('visibilitychange',()=>scheduleHints(0));
 window.addEventListener('focus',()=>scheduleHints(0));
 const taskKey=t=>({id:t.id,revision:t.revision});
-const taskLabel=t=>[agentNames[t.provider],t.project||'本机',t.reference.slice(-8)].join(' · ');
 const runtimeStates={running:'正在运行',question:'等待答复',approval:'等待审批',both:'等待答复和审批',idle:'当前空闲',unloaded:'尚未加载',error:'宿主异常',unknown:'未知状态'};
 let runtimeTimer,prepareSeq=0;
 const turnStates={running:'进行中',completed:'已完成',failed:'已失败',interrupted:'已中断'};
@@ -106,6 +105,7 @@ function expireRuntimes(){
     if(Number.isFinite(delay))runtimeTimer=setTimeout(expireRuntimes,Math.ceil(delay));
 }
 function clearTasks(){
+    resetTaskView();
     forgetTaskWindow();
     clearQuestionList();
     prepareSeq++;clearTimeout(catalogExpiry);clearTimeout(runtimeTimer);
@@ -161,6 +161,7 @@ async function loadBoard(){
     }
     if(!list.sending&&commandDelivery?.acknowledged)clearDelivery(commandDelivery);
     if(taskWindow&&!currentTaskOnBoard(list,taskWindow.task))rejectWindowTask(taskWindow);
+    invalidateTaskDetail(list);
     board=list;
     catalogTimer(list,began);trackQuestions(list,began);
     for(const task of list.items)if(task.runtime)task.runtime.until=began+Math.max(0,59-task.runtime.age)*1000;
@@ -173,28 +174,7 @@ async function loadBoard(){
         else probeTimer=setTimeout(()=>loadBoard().catch(report),left+1);
     }
     state.blocked=board.items.flatMap(t=>t.pending?[t.pending]:[]);
-    render();
-}
-function taskRows(){
-    if(state.private)return '<p class="small">隐私模式下隐藏任务。</p>';
-    if(!board)return '<p class="small" role="status">正在读取本机登记…</p>';
-    const waiting=board.items.filter(t=>['approval','question'].includes(t.state));
-    const top=board.sending?'<div class="spread"><span class="small" role="status">正在核对助手。停止不会中断助手正在执行的任务。</span>'+btn('taskStop','停止等待','stop','danger')+'</div>':
-        '<div class="spread"><h2>我的任务 · '+board.items.length+'</h2>'+
-        '<div class="actions">'+(waiting.length?btn('taskFirst','最早待办','history'):'')+btn('taskNew','登记任务','plus','primary')+'</div></div>';
-    if(!board.items.length)return top+'<p class="small">把常用会话放在这里。只保存你填的名称、编号和标记，不扫描聊天记录。</p>';
-    const watching=board.items.some(t=>t.watching);
-    const queried=board.items.some(t=>t.runtime||t.turn||t.claude||t.dsh);
-    const stop=watching?btn('taskWatchEnd','停止全部接收','stop','chip','id="stopHints"'):'';
-    const rows=board.items.map((t,i)=>{
-        const hint=t.pending?(t.pending.queued?'已入队，未结束':'回执未知'):((watching||queried)&&t.state!=='unknown'?'手动 · ':'')+taskStates[t.state];
-        return '<button type="button" class="row" data-action="taskShow" data-id="'+h(t.id)+'" data-index="'+i+'" data-revision="'+t.revision+'" '+(board.sending?'disabled':'')+'>'+
-            tile(t.pending?'lock':t.state==='approval'?'warn':t.state==='question'?'agents':'note','violet')+
-            '<span class="body"><b>'+h(t.title)+'</b><small>'+h(taskLabel(t))+'</small>'+(t.catalog?'<small class="activity" data-model="'+h(t.id)+'">已选 · '+h(modelLabel(t.catalog.models.selected))+'</small>':'')+runtimeLine(t)+turnView(t)+claudeLine(t)+dshLine(t)+questionRow(t)+activityLine(t)+'</span>'+
-            badge(hint,t.pending||t.state==='approval'?'warn':'')+icon('right',16)+'</button>';
-    }).join('');
-    const help=watching||queried?'左侧为状态提示，右侧保留本机标记或回执。请回宿主核实。':'待答复和待审批按等待时间排列。点开任务可接收状态提示。';
-    return top+'<div class="spread"><p class="small">'+help+'</p>'+stop+'</div><div class="task-list">'+rows+'</div>';
+    renderRail();paintTasks(true);
 }
 function taskNew(){
     confirmDialog('登记本机会话',
@@ -210,20 +190,34 @@ function taskNew(){
             await loadBoard();notify('已登记，没有启动助手');
         });
 }
+function taskSnapshot(b,list){
+    const task=list?.items[Number(b.dataset.index)];
+    return task&&!list.sending&&task.id===b.dataset.id&&String(task.revision)===b.dataset.revision&&
+        receiptTag(task)===b.dataset.receipt?task:null;
+}
+function invalidateTaskDetail(list){
+    const mark=$('#dialog #markState');
+    if(dom.dialog.open&&mark&&!taskSnapshot(mark,list)){
+        dismiss();notify('任务或待核对操作有变化，请重新选择',true);
+    }
+}
 function taskAt(b){
-    const task=board?.items[Number(b.dataset.index)];
-    if(!task||state.locked||state.private||task.id!==b.dataset.id||String(task.revision)!==b.dataset.revision)throw Error('任务已变化，请重新选择');
+    const task=b&&taskSnapshot(b,board);
+    if(!task||!b.isConnected||state.locked||state.private||boardCovered||page!=='agents'||(b.closest('dialog')&&!dom.dialog.open))
+        throw Error('任务已变化，请重新选择');
     return task;
 }
 function identity(t){
-    return '<div class="panel inset"><b>'+h(t.title)+'</b><p class="small">'+h(agentNames[t.provider]+' · '+(t.project||'本机'))+'</p><p class="small" dir="ltr">'+h(t.reference)+'</p></div>';
+    return '<div class="panel inset"><b><bdi>'+markedText(t.title)+'</bdi></b><p class="small">'+
+        h(hostName()+' · '+agentNames[t.provider])+' · <bdi>'+markedText(t.project||'未填项目')+'</bdi></p>'+
+        '<p class="small" dir="ltr">'+h(t.reference)+'</p></div>';
 }
 function showTask(i){
     const t=board?.items[i];
     if(!t||state.locked||state.private||board.sending)return;
-    const attributes='data-index="'+i+'" data-id="'+h(t.id)+'" data-revision="'+t.revision+'"';
+    const attributes=taskAttributes({task:t,index:i});
     const canLink=t.provider==='codex'&&state.platform==='macos'&&!t.pinned;
-    let body=identity(t)+runtimeLine(t,true)+turnView(t,true)+field('本机标记',select('markState',taskStates,t.state));
+    let body=identity(t)+runtimeLine(t,true)+turnView(t,true)+field('本机标记',select('markState',taskStates,t.state,attributes));
     if(t.pinned)body+='<p class="small">已有实例绑定。系统打开应用时无法确认它正使用该实例，因此不传会话编号。</p>';
     if(t.pending&&t.provider==='opencode')body+='<p class="alert">模型更改 #'+h(t.pending.id)+' 未确认。本版轻遥不能解除这次冻结，请回 OpenCode 查看和操作。</p>';
     else if(t.pending)body+='<p class="alert">操作 #'+h(t.pending.id)+(t.pending.queued?' 已入队，尚未确认结束。':' 回执未知。')+' 核对原操作后才能再次投递。</p>';
@@ -245,7 +239,10 @@ function showTask(i){
         (t.watching?btn('taskWatchStop','停止接收','stop','chip',attributes):'')+'</div></div>'+
         (t.watching?'<p class="small">只作提醒，不算执行回执。更新标记或关闭工作区会停止接收。</p>':'');
     confirmDialog('任务详情',body,'更新标记',async()=>{
-        await api('task_mark',{...taskKey(t),state:$('#markState').value});
+        const field=$('#markState');
+        const active=taskAt(field);
+        if(active.id!==t.id||active.revision!==t.revision||receiptTag(t)!==receiptTag(active))throw Error('请重新确认标记');
+        await api('task_mark',{...taskKey(t),state:field.value});
         await loadBoard();notify('仅更新本机标记');
     });
 }
@@ -308,6 +305,8 @@ async function prepareTask(b,action,extra={},target=null){
     confirmDialog(dsh?'只核对保存记录':claude?'查询 Claude Code 状态':forms?'只读核对待答问题':turn?'读取最近一轮':switching?'确认更改此会话':models?'只读核对模型':send?'确认加入队列':inspect?'查当前状态':probe?'入队前核对':'核对原操作',identity(preview.target)+warning+
         '<p class="small">本次确认最多 '+Math.ceil(left/1000)+' 秒，离开窗口须重新核对。</p>',dsh?'启动并核对':claude?'只查一次':forms?'读取选项':turn?'只查轮次':switching?'确认切换':models?'确认读取':send?'确认入队':inspect?'只查状态':probe?'检查会话':'只读核对',async()=>{
             if(taskPreview!==preview.token||ctx!==contextVersion||state.private||state.locked||!document.hasFocus())throw Error('已过期，请重新核对');
+            if(action==='check'&&!board?.items.some(item=>item.id===t.id&&item.revision===t.revision&&receiptTag(item)===receiptTag(t)))
+                throw Error('操作或回执已变更，请回到任务列表重新核对');
             if(send&&(edit!==state.edit||state.draft!==preview.body||!validQueueTarget(preview,t)))throw Error('草稿已更新，请重新预览');
             if(dsh&&(!dshMatch(preview.dsh)||!currentTaskOnBoard(board,preview.target)))throw Error('请重新确认启动范围');
             if(claude&&(!$('#claudeScope')?.checked||!currentTaskOnBoard(board,preview.target)||
@@ -370,7 +369,7 @@ function taskActions(){
         taskWindow:offerTaskWindow,chooseTaskWindow,taskWatch:reviewWatch,
         taskWatchStop:async b=>{const t=taskAt(b);await api('task_watch_stop',taskKey(t));dismiss();await loadBoard();notify('已停止接收这个任务的提示');},
         taskWatchEnd:async()=>{await api('task_watch_end');await loadBoard();notify('已停止全部状态接收');},
-        taskNew,taskShow:b=>{taskAt(b);showTask(Number(b.dataset.index));},taskFirst:()=>showTask(0),
+        taskNew,...boardActions(),
         taskOpen:async b=>{
             const t=taskAt(b);
             const result=await api('task_open',taskKey(t));dismiss();
