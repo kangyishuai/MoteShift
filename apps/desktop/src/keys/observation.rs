@@ -15,10 +15,10 @@ pub(super) fn stop_matches(request: &Value, run: u64, epoch: &str) -> bool {
 #[derive(Default)]
 struct Stops {
     requested: u64,
+    withdrawn: bool,
     started: u64,
-    active: Option<(u64, String)>,
-    closed: u64,
-    discard: bool,
+    epoch: Option<String>,
+    stop: Option<bool>,
 }
 
 /// Per-window ingress. A matching cancellation is effective even when the
@@ -35,48 +35,71 @@ impl ObservationGate {
             return false;
         };
         let mut s = self.state();
-        if run <= s.closed {
-            return false;
-        }
         if request["type"] == "practice_start" && request["confirmed"] == true {
-            s.requested = s.requested.max(run);
+            if run > s.requested {
+                s.requested = run;
+                s.withdrawn = false;
+            }
             return false;
         }
         if request["type"] != "practice_stop" {
             return false;
         }
-        let pending =
-            request.get("epoch").is_none() && request["discard"] == true && run == s.requested;
-        if pending
-            || s.active
-                .as_ref()
-                .is_some_and(|(r, epoch)| stop_matches(request, *r, epoch))
-        {
-            s.closed = run;
-            s.discard = request["discard"] == true;
-            return true;
+        let discard = request["discard"] == true;
+        let early = discard && request.get("epoch").is_none();
+        // The next queued start may be withdrawn while the previous
+        // observer is still stopping. The two decisions must not compete.
+        if run != s.started {
+            if run == s.requested && early && !s.withdrawn {
+                s.withdrawn = true;
+                return true;
+            }
+            return false;
         }
-        false
+        if !early
+            && !s
+                .epoch
+                .as_ref()
+                .is_some_and(|epoch| stop_matches(request, run, epoch))
+        {
+            return false;
+        }
+        if s.stop
+            .is_some_and(|already_discard| already_discard || !discard)
+        {
+            return false;
+        }
+        s.stop = Some(discard);
+        true
     }
+    // The event loop calls this only once the previous observer has left.
     pub(crate) fn begin(&self, run: u64) -> bool {
         let mut s = self.state();
-        if run <= s.closed || run <= s.started || run != s.requested {
+        if run <= s.started || run != s.requested || s.withdrawn {
             return false;
         }
         s.started = run;
+        s.epoch = None;
+        s.stop = None;
         true
     }
     pub(crate) fn publish(&self, start: &Value) {
-        if let (Some(run), Some(epoch)) = (start["run"].as_u64(), start["epoch"].as_str()) {
-            self.state().active = Some((run, epoch.to_owned()));
+        let mut s = self.state();
+        if start["run"] == s.started
+            && s.started != 0
+            && s.epoch.is_none()
+            && let Some(epoch) = start["epoch"].as_str()
+        {
+            s.epoch = Some(epoch.to_owned());
         }
     }
-    pub(crate) fn closed(&self) -> u64 {
-        self.state().closed
-    }
-    pub(super) fn pending(&self) -> (u64, bool) {
+    pub(crate) fn live(&self, run: u64) -> bool {
         let s = self.state();
-        (s.closed, s.discard)
+        run != 0 && run == s.started && s.stop.is_none()
+    }
+    pub(super) fn pending(&self) -> Option<(u64, bool)> {
+        let s = self.state();
+        s.stop.map(|discard| (s.started, discard))
     }
 }
 
@@ -132,7 +155,7 @@ mod tests {
         assert!(gate.request(&pending));
         assert!(!gate.begin(7));
         gate.publish(&json!({"run":7,"epoch":"current"}));
-        assert_eq!(gate.pending(), (7, true));
+        assert_eq!(gate.pending(), None);
         assert!(!gate.request(&pending));
         let gate = ObservationGate::default();
         assert!(!gate.request(&start));
@@ -147,11 +170,31 @@ mod tests {
         }
         assert!(!gate.request(&json!({"type":"practice_stop","run":7})));
         assert!(!gate.request(&json!({"type":"practice_stop","run":9,"epoch":"current"})));
-        assert_eq!(gate.closed(), 0);
+        assert!(gate.live(7));
         let stop = json!({"type":"practice_stop","run":7,"epoch":"current"});
         assert!(gate.request(&stop));
-        assert_eq!(gate.pending(), (7, false));
+        assert_eq!(gate.pending(), Some((7, false)));
         assert!(!gate.request(&stop));
+    }
+    #[test]
+    fn a_withdrawn_next_start_cannot_replace_the_active_stop() {
+        for early in [true, false] {
+            let gate = ObservationGate::default();
+            gate.request(&json!({"type":"practice_start","confirmed":true,"run":7}));
+            assert!(gate.begin(7));
+            gate.publish(&json!({"run":7,"epoch":"current"}));
+            let stop = json!({"type":"practice_stop","run":7,"epoch":"current"});
+            if early {
+                assert!(gate.request(&stop));
+            }
+            gate.request(&json!({"type":"practice_start","confirmed":true,"run":8}));
+            assert!(gate.request(&json!({"type":"practice_stop","run":8,"discard":true})));
+            if !early {
+                assert!(gate.request(&stop));
+            }
+            assert_eq!(gate.pending(), Some((7, false)));
+            assert!(!gate.begin(8));
+        }
     }
     #[test]
     fn a_naturally_retired_run_cannot_start_twice() {
@@ -160,17 +203,40 @@ mod tests {
         gate.request(&start);
         assert!(gate.begin(7));
         gate.publish(&json!({"run":7,"epoch":"first"}));
-        // A natural expiry does not advance the cancellation watermark.
+        // A natural expiry needs no cancellation to prevent a second start.
         gate.request(&start);
-        assert_eq!(gate.closed(), 0);
+        assert!(gate.live(7));
         assert!(!gate.begin(7));
         gate.request(&json!({"type":"practice_start","confirmed":true,"run":8}));
         assert!(gate.begin(8));
         gate.request(&json!({"type":"practice_stop","run":7,"epoch":"first"}));
         gate.publish(&json!({"run":8,"epoch":"second"}));
-        assert!(gate.closed() < 8);
+        assert!(gate.live(8));
         assert!(gate.request(&json!({"type":"practice_stop","run":8,"epoch":"second"})));
-        assert_eq!(gate.pending(), (8, false));
+        assert_eq!(gate.pending(), Some((8, false)));
+    }
+
+    #[test]
+    fn closing_during_start_or_after_review_always_discards() {
+        for early in [false, true] {
+            let gate = ObservationGate::default();
+            gate.request(&json!({"type":"practice_start","run":5,"confirmed":true}));
+            assert!(gate.begin(5));
+            let discard = json!({"type":"practice_stop","run":5,"discard":true});
+            if early {
+                assert!(gate.request(&discard));
+            }
+            gate.publish(&json!({"run":5,"epoch":"current"}));
+            gate.publish(&json!({"run":5,"epoch":"different"}));
+            let review = json!({"type":"practice_stop","run":5,"epoch":"current"});
+            if !early {
+                assert!(gate.request(&review));
+                assert!(gate.request(&discard));
+            }
+            assert!(!gate.request(&review));
+            assert_eq!(gate.pending(), Some((5, true)));
+            assert!(!gate.live(5));
+        }
     }
 
     #[test]

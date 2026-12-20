@@ -465,7 +465,7 @@ impl Keys {
 
     pub fn stop_requested(&mut self, s: &Session, gate: &ObservationGate) -> Option<Value> {
         self.observer.as_ref()?;
-        let (run, discard) = gate.pending();
+        let (run, discard) = gate.pending()?;
         if !self.matches(run) {
             return None;
         }

@@ -2077,15 +2077,15 @@ pub fn launch() -> Result<()> {
                         if cmd=="routine_start"{media.close_group();}
                         return Ok(value);
                     }
-                    if request["type"]=="practice_start"&&!view.as_ref().is_some_and(|v|
-                        v.observations.begin(request["run"].as_u64().unwrap_or(0))){
+                    if request["type"]=="practice_start"&&(keys.deadline().is_some()||!view.as_ref().is_some_and(|v|
+                        v.observations.begin(request["run"].as_u64().unwrap_or(0)))){
                         return Err("练习已关闭");
                     }
                     if request["type"]=="practice_start" && before{return Err("请先停止双机连接，再核对按键");}
                     let had_source=keys.has_context();
                     let can_start=||!cancelled&&entered==barrier.current()&&service_epoch==service_gate.epoch()&&
                         closing!=Some(epoch)&&view.as_ref().is_some_and(|v|v.generation==epoch&&
-                          request["run"].as_u64().is_some_and(|run|run>v.observations.closed()));
+                          request["run"].as_u64().is_some_and(|run|v.observations.live(run)));
                     let key_reply=keys.handle(session,&request,media.capturing(),can_start);
                     if cmd=="practice_start" && let Ok(Some(start))=&key_reply && let Some(v)=view.as_ref() {
                         v.observations.publish(start);
