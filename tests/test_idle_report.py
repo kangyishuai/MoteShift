@@ -28,6 +28,9 @@ class IdleReport(unittest.TestCase):
         self.assertEqual(pair["light"]["idle"]["3600"]["delta_mib"], 0.8126)
         self.assertEqual(pair["light"]["idle"]["28800"]["delta_mib"], 1.4063)
         self.assertEqual(pair["light"]["idle"]["28800"]["observed_ms"], 28800001)
+        for mode, tick, cpu in [("regular", 30099, 0.01302), ("light", 30001, 0.00117)]:
+            self.assertEqual(pair[mode]["idle"]["30"]["observed_ms"], tick)
+            self.assertEqual(pair[mode]["idle"]["28800"]["single_core_pct"], cpu)
 
     def test_late_final_sample_cannot_be_used_as_eight_hours(self):
         for trace in (self.all_regular, self.all_light):

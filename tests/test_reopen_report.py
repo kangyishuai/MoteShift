@@ -61,6 +61,13 @@ class ReopenReport(unittest.TestCase):
                              (control, p95, p99))
             self.assertEqual(cycle["control_p99_ms"], cycle["control_max_ms"])
             self.assertEqual((cycle["actual_idle_ms"], cycle["post_idle_cycle_ms"]), (idle, after))
+        for name, tick, change, end, cpu in [
+            ("regular", 30196, 18.6724, 28800198, 0.00723),
+            ("light", 30002, 0.2031, 28800001, 0.00058),
+        ]:
+            samples = data[name]["idle"]
+            self.assertEqual((samples["30"]["observed_ms"], samples["30"]["delta_mib"]), (tick, change))
+            self.assertEqual((samples["28800"]["observed_ms"], samples["28800"]["single_core_pct"]), (end, cpu))
 
     def test_published_short_trials_have_exactly_one_reopen_each(self):
         root = Path(__file__).resolve().parents[1] / "docs/verification"
