@@ -1398,6 +1398,108 @@
         "receipts": 0,
         "unconfirmed": 1
       }
+    },
+    {
+      "id": "launch-cancel-early",
+      "rule": "audio",
+      "scenario": "T34",
+      "context": "用户在启动回执前取消，迟到消息不能开启本段",
+      "setup": "voice_offer",
+      "events": [
+        "cancel",
+        "bind",
+        "accept",
+        "cancel"
+      ],
+      "expect": {
+        "bound": 0,
+        "handed_over": 0,
+        "stopped": 0,
+        "wrong_attempt": 0
+      }
+    },
+    {
+      "id": "launch-cancel-active",
+      "rule": "audio",
+      "scenario": "T34",
+      "context": "任务已经就绪，交接完成前关闭确认页，只能终止当前尝试一次",
+      "setup": "voice_offer",
+      "events": [
+        "bind",
+        "cancel",
+        "old_attempt",
+        "accept",
+        "cancel",
+        "bind"
+      ],
+      "expect": {
+        "bound": 1,
+        "handed_over": 0,
+        "stopped": 1,
+        "wrong_attempt": 0
+      }
+    },
+    {
+      "id": "launch-current-only",
+      "rule": "audio",
+      "scenario": "T30",
+      "context": "重复准备、旧轮次和其他片段回执到达。只有本次能接手，旧启动取消不误停",
+      "setup": "voice_offer",
+      "events": [
+        "bind",
+        "bind",
+        "old_attempt",
+        "other_job",
+        "accept",
+        "accept",
+        "cancel"
+      ],
+      "expect": {
+        "bound": 1,
+        "handed_over": 1,
+        "stopped": 0,
+        "wrong_attempt": 0
+      }
+    },
+    {
+      "id": "launch-lost",
+      "rule": "audio",
+      "scenario": "T30",
+      "context": "交接消息丢失，超过最初的窗口再收到回执，释放原任务一次",
+      "setup": "voice_offer",
+      "events": [
+        "bind",
+        "timeout",
+        "accept",
+        "cancel",
+        "cancel"
+      ],
+      "expect": {
+        "bound": 1,
+        "handed_over": 0,
+        "stopped": 1,
+        "wrong_attempt": 0
+      }
+    },
+    {
+      "id": "launch-last-second",
+      "rule": "audio",
+      "scenario": "T16",
+      "context": "重试时原录音仅剩一秒，等凭据两秒，不能重新分配交接期限",
+      "setup": "voice_offer",
+      "events": [
+        "last_second",
+        "credential_delay",
+        "bind",
+        "accept",
+        "cancel"
+      ],
+      "expect": {
+        "bound": 0,
+        "handed_over": 0,
+        "stopped": 0,
+        "wrong_attempt": 0
+      }
     }
   ]
 }

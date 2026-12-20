@@ -287,11 +287,11 @@ kbd{white-space:nowrap}
 .routine-path span{border-radius:8px;background:var(--wash);padding:.35rem .6rem;font-size:.9rem;color:var(--accent2)}
 @media(max-width:46rem){.stepEditor .line{flex-wrap:wrap}.stepEditor .line>select{flex:1 1 8rem}}
 
-dialog:has(#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
-dialog:has(#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
-dialog:has(#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
-dialog:has(#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
-@media(max-height:30rem){dialog:has(#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:block;max-height:none}}
+dialog:has(#hintChoices,#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
+dialog:has(#hintChoices,#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
+dialog:has(#hintChoices,#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
+dialog:has(#hintChoices,#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
+@media(max-height:30rem){dialog:has(#hintChoices,#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:block;max-height:none}}
 
 #deckKeys{cursor:pointer}
 #deckKeys:focus{outline:3px solid var(--ring);background:var(--wash)}
@@ -549,3 +549,16 @@ dialog:has(#workflowSheet){max-width:min(94vw,55rem);width:55rem}
 #wordProof{overflow-wrap:anywhere}
 #wordSheet .tip.limit{white-space:pre-wrap}
 dialog:has(#wordSheet){max-width:min(95vw,41rem)}
+
+dialog:has(#hintChoices){max-width:min(94vw,39rem)}
+.hotword-section,.hint-step{display:grid;gap:.7rem;overflow-wrap:anywhere;grid-template-columns:minmax(0,1fr)}
+.hotword-section .toggle,.hint-step .spread{flex-wrap:wrap}
+#hintRows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(12rem,100%),1fr));gap:.38rem}
+#hintRows label{border:1px solid var(--line);border-radius:8px;padding:.48rem .55rem;min-height:2.4rem}
+#hintRows label:has(:checked){border-color:var(--accent);background:var(--wash)}
+#hintRows label>span{margin:0;min-width:0}
+#hintRows label small{margin-right:.42rem}
+#hintRows bdi,.hint-values bdi{white-space:pre-wrap;overflow-wrap:anywhere}
+#hintPaging{gap:.18rem}
+.hint-values{display:flex;gap:.35rem;flex-wrap:wrap;margin-top:.6rem}
+.hint-values bdi{padding:.2rem .52rem;border-radius:7px;color:var(--accent2);background:var(--wash);max-width:100%;font-size:.91rem}

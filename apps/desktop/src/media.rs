@@ -9,7 +9,9 @@ pub use editor::EditorEvent;
 mod equipment;
 pub use equipment::AudioReport;
 mod gate;
+mod hotwords;
 mod ime;
+mod launch;
 mod narration;
 mod providers;
 mod realtime;
@@ -81,7 +83,6 @@ struct PriorSample {
     wait: Option<standby::Wait>,
     sample: Arc<Vec<u8>>,
     started: Instant,
-    hints: Vec<String>,
     reason: Option<&'static str>,
 }
 struct Review {
@@ -151,6 +152,8 @@ pub struct Media {
     versions: updates::Versions,
     inspection: equipment::Inspection,
     dictionary: Option<dictionary::Pending>,
+    word_review: Option<hotwords::Review>,
+    launch: Option<launch::Pending>,
     destination: destination::Destination,
     book: Book,
     preview: Option<Review>,
@@ -248,6 +251,8 @@ impl Media {
             .chain(self.versions.deadline())
             .chain(self.inspection.deadline())
             .chain(self.dictionary_deadline())
+            .chain(self.words_deadline())
+            .chain(self.launch_deadline())
             .chain(self.narration.deadline())
             .chain(self.live.deadline())
             .chain(self.editor.deadline())
@@ -284,6 +289,8 @@ impl Media {
         self.versions.expire(session);
         self.inspection.expire(session);
         self.expire_dictionary(session);
+        self.expire_words(session);
+        self.expire_launch(session);
         self.narration.expire(session, self.destination_number());
         self.live.expire(session, self.destination_number());
         self.editor.expire(session, self.destination_number());
@@ -360,6 +367,7 @@ impl Media {
     }
     fn media_idle(&self) -> bool {
         !self.editor_busy()
+            && self.launch.is_none()
             && !self.capturing()
             && !self.has_input()
             && !self.speech_active()
@@ -380,6 +388,7 @@ impl Media {
         self.stop_probe(None);
         self.versions.stop();
         self.dictionary = None;
+        self.word_review = None;
         self.reports = diagnostics::Reports::default();
         s.invalidate_import();
     }
@@ -425,6 +434,7 @@ impl Media {
     }
     fn working_foreground(&self) -> bool {
         self.battery_busy()
+            || self.launch.is_some()
             || self.editor_busy()
             || self.capture.is_some()
             || self.has_input()
@@ -475,6 +485,8 @@ impl Media {
         self.reports = diagnostics::Reports::default();
         self.versions.stop();
         self.dictionary = None;
+        self.word_review = None;
+        self.launch = None;
         self.inspection.stop();
         let _ = self.narration.stop(session, true);
         self.leave_destination(session);
@@ -498,6 +510,7 @@ impl Media {
         }
         for slot in &mut self.slots {
             slot.token.stop();
+            slot.hints.clear();
             slot.origin.redact();
             slot.wait = None;
             slot.sample = None;
@@ -593,6 +606,7 @@ impl Media {
         if self.workers.len() + usize::from(self.capture.is_some()) >= 4 {
             return Err("有四段正在处理，请稍后重试");
         }
+        let launch_limit = self.launch.as_ref().and_then(|v| v.deadline_for(job));
         let slot = self
             .slots
             .iter_mut()
@@ -610,6 +624,9 @@ impl Media {
         Self::require_front(session)?;
         let auth = key(session, &slot.service)?;
         Self::require_front(session)?;
+        if launch_limit.is_some_and(|v| Instant::now() >= v) {
+            token.stop();
+        }
         if token.stopped() || session.store.settings()?.0 != slot.revision {
             return Err("处理已取消或授权已变化");
         }
@@ -632,7 +649,7 @@ impl Media {
                 };
                 let answer = match payload {
                     Source::Audio { bytes, hotwords } => {
-                        transfer.transcribe_timed(&bytes, &hotwords)
+                        transfer.transcribe_before(&bytes, &hotwords, launch_limit)
                     }
                     Source::Rewrite { original, prompt } => {
                         transfer.rewrite_timed(&original, &prompt)
@@ -650,6 +667,7 @@ impl Media {
     }
 
     pub fn complete(&mut self, session: &Session, reply: Reply) {
+        self.expire_launch(session);
         let worker = self.workers.remove(&(reply.job.clone(), reply.attempt));
         if reply.attempt == 0 {
             self.finish_probe(session, reply, worker);
@@ -815,7 +833,7 @@ impl Media {
                 let bytes = Arc::new(bytes);
                 s.sample = Some(bytes.clone());
                 s.started = Instant::now();
-                let hotwords = s.hints.clone();
+                let hotwords = std::mem::take(&mut s.hints);
                 if let Err(e) =
                     self.spawn(session, job, Source::Audio { bytes, hotwords }, callback)
                 {
@@ -1140,39 +1158,23 @@ impl Media {
                 }
             }
             "voice_start" | "voice_retake" => {
-                if self.capture.is_some() {
-                    return Err("当前仍在收音");
+                if let Some(id) = self.stage_take(session, r)? {
+                    if !session.inventory.current(r) || !self.launch_valid(session) {
+                        self.launch = None;
+                        self.capture = None;
+                        self.cancel_take(&id);
+                        return Err("设备或授权已改变，请重新确认");
+                    }
+                    if let Err(e) =
+                        session.call(json!({"type":"voice_start","source":"remote","job":id}))
+                    {
+                        self.launch = None;
+                        self.capture = None;
+                        self.cancel_take(&id);
+                        return Err(e);
+                    }
                 }
-                let (service, hints) = self.audio_target(session, r)?;
-                let endpoint = self.endpoint(session, r)?;
-                let p = &session.preferences;
-                let id = if cmd == "voice_retake" {
-                    self.retake(session, job, hints)?
-                } else {
-                    self.append(session, service, hints, String::new())?
-                };
-                if p.microphone == "remote" {
-                    self.meter.reset();
-                }
-                self.capture = Some(id.clone());
-                if let Some(endpoint) = endpoint {
-                    self.arm_panel(session, &id, endpoint)?;
-                    return Ok(Some(self.state()));
-                }
-                self.phase = "connecting".into();
-                self.label = "准备收音".into();
-                if !session.inventory.current(r) {
-                    self.capture = None;
-                    self.cancel_take(&id);
-                    return Err("设备已改变，请重新确认");
-                }
-                if let Err(e) =
-                    session.call(json!({"type":"voice_start","source":"remote","job":id}))
-                {
-                    self.capture = None;
-                    self.cancel_take(&id);
-                    return Err(e);
-                }
+                return self.launch_receipt(session).map(Some);
             }
             "voice_begin" | "voice_finish" => self.press_panel(session, r)?,
 
@@ -1242,35 +1244,10 @@ impl Media {
                 return Ok(Some(self.adoption(session, before)));
             }
             "voice_retry" => {
-                let (service, hotwords) = self.audio_target(session, r)?;
-                if self.workers.len() + usize::from(self.capture.is_some()) >= 4 {
-                    return Err("请稍后重试");
-                }
-                let s = self
-                    .slots
-                    .iter_mut()
-                    .find(|s| s.job == job)
-                    .ok_or("片段不存在")?;
-                if s.token.stopped() || s.revision != session.revision || s.failure.is_none() {
-                    return Err("请重说这一段");
-                }
-                let bytes = s.sample.clone().ok_or("音频未保留，请重说")?;
-                let token = self.gate.arm(self.entered, job, &service.id);
-                if token.stopped() {
-                    return Err("处理已取消");
-                }
-                s.ticket = self.book.retry(s.ticket).ok_or("重试已失效")?;
-                s.token.stop();
-                s.token = token;
-                s.service = service;
-                s.wait = None;
-                s.hints.clone_from(&hotwords);
-                s.timing.transfer = None;
-                s.failure = None;
-                s.attempt += 1;
-                if let Err(e) =
-                    self.spawn(session, job, Source::Audio { bytes, hotwords }, callback)
-                {
+                let source = self.stage_retry(session, r)?;
+                if let Err(e) = self.spawn(session, job, source, callback) {
+                    self.expire_launch(session);
+                    self.launch = None;
                     if let Some(s) = self.slots.iter_mut().find(|s| s.job == job) {
                         self.book.fail(s.ticket);
                         s.failure = Some(e);
@@ -1281,6 +1258,7 @@ impl Media {
                     }
                     return Err(e);
                 }
+                return self.launch_receipt(session).map(Some);
             }
             "rewrite_preview" => {
                 self.preview = None;
@@ -1491,13 +1469,23 @@ mod tests {
             r["terms"] = json!(true);
             assert!(m.audio_target(s, &r).is_err());
             r["service"] = json!(a.id);
+            assert!(m.audio_target(s, &r).is_err());
+            r["confirmed"] = json!(true);
+            r["revision"] = json!(s.revision);
+            r["destination"] = m.state()["destination"]["tag"].clone();
+            r["wordReview"] = m.prepare_words(
+                s,
+                &json!({"take":r,"project":s.preferences.dictionary,"indices":[0]}),
+            )?;
             assert_eq!(m.audio_target(s, &r)?.1, vec!["demo"]);
+            assert!(m.audio_target(s, &r).is_err());
             m.slots[0].service = alternate;
             m.slots[0].attempt = 2;
             assert!(m.audio_target(s, &r).is_err());
             r["type"] = json!("voice_retake");
             r["attempt"] = json!(2);
             r["terms"] = json!(false);
+            r.as_object_mut().ok_or("fixture")?.remove("wordReview");
             assert!(m.audio_target(s, &r).is_err());
             r["service"] = json!("alternate");
             assert_eq!(m.audio_target(s, &r)?.0.id, "alternate");
@@ -1807,7 +1795,7 @@ mod sequence_tests {
                 |_| {},
             )?;
             assert_eq!(m.slots[0].started, start);
-            assert_eq!(m.slots[0].hints, vec!["synthetic"]);
+            assert!(m.slots[0].hints.is_empty());
             assert!(m.slots[0].sample.is_some());
             let job = m.slots[0].job.clone();
             let id = m.retake(s, &job, vec![])?;
@@ -1845,7 +1833,7 @@ mod sequence_tests {
             assert_eq!(restored.sample, Some(sample));
             assert_eq!(restored.started, began);
             assert_eq!(restored.failure, Some("first retry"));
-            assert_eq!(restored.hints, ["term"]);
+            assert!(restored.hints.is_empty());
             assert!(
                 restored.undo
                     && m.book.preview(restored.ticket).is_none()

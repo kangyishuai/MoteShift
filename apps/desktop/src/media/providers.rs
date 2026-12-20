@@ -29,38 +29,10 @@ pub(super) fn sample(r: &Value) -> Result<Value> {
     Ok(json!({"text":text}))
 }
 
-fn hints(session: &Session, service: &Service, agree: bool) -> Result<Vec<String>> {
-    if !agree {
-        return Ok(Vec::new());
-    }
-    let p = &session.preferences;
-    let words: Vec<_> = p
-        .dictionaries
-        .get(&p.dictionary)
-        .into_iter()
-        .flatten()
-        .take(100)
-        .map(|t| t.source.clone())
-        .collect();
-    let fields = service
-        .mapping
-        .clone()
-        .unwrap_or_else(|| moteshift::config::Fields::standard("asr"));
-    if fields.hints == "off" {
-        return Err("该服务没有热词字段");
-    }
-    moteshift::services::check_terms(&fields, &words)?;
-    Ok(words)
-}
-
 impl Media {
     // A retake keeps the endpoint displayed for that segment. A retry can
     // explicitly narrow, but never widen, the previous processing boundary.
-    pub(super) fn audio_target(
-        &self,
-        session: &Session,
-        r: &Value,
-    ) -> Result<(Service, Vec<String>)> {
+    pub(super) fn audio_service(&self, session: &Session, r: &Value) -> Result<Service> {
         let target = r["service"].as_str().ok_or("请重新选择识别服务")?;
         let service = if r["type"] == "voice_start" {
             selected(session, "asr")?
@@ -99,8 +71,7 @@ impl Media {
         if service.is_realtime() {
             return Err("实时服务不接收文件或重试");
         }
-        let terms = hints(session, &service, r["terms"] == true)?;
-        Ok((service, terms))
+        Ok(service)
     }
 
     pub(super) fn start_probe(
@@ -174,6 +145,8 @@ impl Media {
         service: &str,
         remove: bool,
     ) -> Result<()> {
+        self.forget_service_words(service);
+        self.forget_service_launch(session, service);
         let relevant_test = self.probe.as_ref().is_some_and(|v| v.service == service);
         if !remove {
             let active = self.slots.iter().any(|s| {
@@ -200,6 +173,7 @@ impl Media {
                 self.label = "移除凭据，已停止本段".into();
             }
             s.token.stop();
+            s.hints.clear();
             s.sample = None;
             s.wait = None;
             s.prior = None;

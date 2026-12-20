@@ -83,7 +83,6 @@ impl Media {
                 wait,
                 sample,
                 started: s.started,
-                hints: std::mem::take(&mut s.hints),
                 reason: s.failure,
             });
         s.hints = hints;
@@ -107,6 +106,7 @@ impl Media {
         let s = &mut self.slots[i];
         s.token.stop();
         s.retaking = false;
+        s.hints.clear();
         s.sample = None;
         s.unsealed_remote = None;
         s.job = format!("{}-restored", job);
@@ -130,7 +130,6 @@ impl Media {
                 s.sample = Some(old.sample);
                 s.wait = old.wait;
                 s.started = old.started;
-                s.hints = old.hints;
                 s.failure = old.reason;
                 s.token = self.gate.arm(self.entered, &s.job, &s.service.id);
             }
@@ -169,6 +168,7 @@ impl Media {
             s.changes = text::changes(&s.original, current);
         }
         s.token.stop();
+        s.hints.clear();
         s.job = next;
         s.wait = None;
         s.failure = None;

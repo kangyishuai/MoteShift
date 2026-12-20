@@ -181,7 +181,64 @@ fn live(events: &[&str]) -> Result<Counts> {
     Ok(counts)
 }
 
+fn launch(events: &[&str]) -> Result<Counts> {
+    use moteshift_core::handoff::Handoff;
+    use std::time::{Duration, Instant};
+    let mut now = Instant::now();
+    let mut pending = Handoff::offer(now);
+    let mut counts = Counts::from([
+        ("bound", 0),
+        ("handed_over", 0),
+        ("stopped", 0),
+        ("wrong_attempt", 0),
+    ]);
+    for e in events {
+        match *e {
+            "bind" => {
+                if pending.bind("take", 2, now) {
+                    increment(&mut counts, "bound");
+                }
+            }
+            "accept" => {
+                if pending.accept("take", 2, now) {
+                    increment(&mut counts, "handed_over");
+                }
+            }
+            "old_attempt" => {
+                if pending.accept("take", 1, now) {
+                    increment(&mut counts, "wrong_attempt");
+                }
+            }
+            "other_job" => {
+                if pending.accept("other", 2, now) {
+                    increment(&mut counts, "wrong_attempt");
+                }
+            }
+            "timeout" => now += Duration::from_secs(12),
+            "last_second" => pending.restrict(now + Duration::from_secs(1)),
+            "credential_delay" => now += Duration::from_secs(2),
+            "cancel" => {
+                if let Some((job, n)) = pending.cancel() {
+                    increment(
+                        &mut counts,
+                        if job == "take" && n == 2 {
+                            "stopped"
+                        } else {
+                            "wrong_attempt"
+                        },
+                    );
+                }
+            }
+            _ => return Err("unknown voice offer event"),
+        }
+    }
+    Ok(counts)
+}
+
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
+    if setup == "voice_offer" {
+        return launch(events);
+    }
     if setup == "remote_handoff" {
         let mut current = 1;
         let mut take = moteshift_core::audio::RemoteTake::new(current);
