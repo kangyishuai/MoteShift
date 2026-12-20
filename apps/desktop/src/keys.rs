@@ -22,6 +22,34 @@ struct Counter {
     id: u64,
     since: Instant,
     practice: Practice,
+    device: u64,
+}
+
+struct Finished {
+    counts: Counter,
+    expires: Instant,
+    config: u64,
+    view: u64,
+}
+impl Finished {
+    fn current(&self, s: &Session) -> bool {
+        self.expires > Instant::now()
+            && !s.private_context()
+            && self.view == s.view
+            && self.config == s.revision
+            && s.inventory.unchanged(self.counts.device)
+    }
+}
+/// A browser request cannot supply the contents, release result or source.
+pub(crate) struct KeyReport {
+    data: Value,
+    until: Instant,
+    device: u64,
+}
+impl KeyReport {
+    pub(crate) fn into_parts(self) -> (Value, Instant, u64) {
+        (self.data, self.until, self.device)
+    }
 }
 
 struct Chord {
@@ -140,7 +168,7 @@ struct Press {
 #[derive(Default)]
 pub struct Keys {
     observer: Option<Counter>,
-    last: Option<Value>,
+    last: Option<Finished>,
     enabled: Option<Chord>,
     system: Option<GlobalHotKeyManager>,
     revision: Arc<AtomicU64>,
@@ -363,11 +391,66 @@ impl Keys {
         Ok(())
     }
 
+    pub fn purge_counts(&mut self) {
+        self.last = None;
+    }
+    pub fn counts_deadline(&self) -> Option<Instant> {
+        self.last.as_ref().map(|v| v.expires)
+    }
+    pub fn expire_counts(&mut self, s: &Session) {
+        if self.last.as_ref().is_some_and(|v| !v.current(s)) {
+            self.purge_counts();
+        }
+    }
+    pub fn report(&self, s: &Session, r: &Value) -> Result<KeyReport> {
+        let stale = "验键结果已经失效，请重新观察";
+        let sample = self.last.as_ref().ok_or(stale)?;
+        let counter = &sample.counts;
+        if !sample.current(s)
+            || self.observer.is_some()
+            || self.release_uncertain
+            || counter.practice.active()
+            || r["run"] != counter.run
+            || r["epoch"].as_str() != Some(format!("{:016x}", counter.id).as_str())
+            || r["revision"] != sample.config
+            || s.store.settings()?.0 != s.revision
+        {
+            return Err(stale);
+        }
+        let rows = counter
+            .practice
+            .rows()
+            .map(|(key, n)| {
+                json!({
+                    "position":key,"pressed":n.presses,"paired":n.pairs,"repeat":n.repeated,
+                    "held_long":n.long,"missing_down":n.orphan,"missing_up":n.unmatched()
+                })
+            })
+            .collect::<Vec<_>>();
+        let data = json!({"schema":1,"kind":"practice","source":"selected_hid","rows":rows});
+        Ok(KeyReport {
+            data,
+            until: sample.expires,
+            device: counter.device,
+        })
+    }
     pub fn stop(&mut self, s: &Session, reason: &str) -> Option<Value> {
+        let mut data = self.end_observation(s, reason)?;
+        self.purge_counts();
+        data["reviewable"] = json!(false);
+        Some(data)
+    }
+    pub fn end_observation(&mut self, s: &Session, reason: &str) -> Option<Value> {
         self.press = None;
-        let mut current = self.observer.take()?;
+        let current = self.observer.take()?;
+        let ok = s
+            .call(json!({"type":"practiceStop"}))
+            .is_ok_and(|v| v["ok"] == true);
+        Some(self.finish(s, current, reason, ok))
+    }
+    fn finish(&mut self, s: &Session, mut current: Counter, reason: &str, ok: bool) -> Value {
+        let ordered = current.practice.active();
         current.practice.stop();
-        let ok = s.call(json!({"type":"practiceStop"})).is_ok();
         self.release_uncertain |= !ok;
         let mut result = Self::snapshot(
             &current,
@@ -380,8 +463,18 @@ impl Keys {
             None,
         );
         result["uncertain"] = json!(self.release_uncertain);
-        self.last = Some(result.clone());
-        Some(result)
+        let eligible = ordered
+            && !self.release_uncertain
+            && !s.private_context()
+            && s.inventory.unchanged(current.device);
+        result["reviewable"] = json!(eligible);
+        self.last = eligible.then(|| Finished {
+            counts: current,
+            view: s.view,
+            config: s.revision,
+            expires: Instant::now() + Duration::from_secs(90),
+        });
+        result
     }
 
     pub fn native(&mut self, s: &Session, r: &Value) -> Option<Value> {
@@ -393,10 +486,10 @@ impl Keys {
         {
             return None;
         }
-        if r["type"] == "practiceEnd"
-            || current.since.elapsed() >= Duration::from_secs(60)
-            || foreground(s).is_err()
-        {
+        if current.since.elapsed() >= Duration::from_secs(60) && foreground(s).is_ok() {
+            return self.end_observation(s, "一分钟已到，观察已停止");
+        }
+        if r["type"] == "practiceEnd" || foreground(s).is_err() {
             return self.stop(
                 s,
                 r["reason"].as_str().unwrap_or("观察结束，请检查前台和设备"),
@@ -407,19 +500,38 @@ impl Keys {
         }
         let current = self.observer.as_mut()?;
         let key = r["key"].as_str()?;
-        current
+        if current
             .practice
-            .observe(current.id, r["ms"].as_u64()?, key, r["down"].as_bool()?)?;
+            .observe(current.id, r["ms"].as_u64()?, key, r["down"].as_bool()?)
+            .is_none()
+        {
+            return if current.practice.active() {
+                None
+            } else {
+                self.stop(s, "设备事件顺序或时限异常，本次已停止")
+            };
+        }
         Some(Self::snapshot(current, "只读核对中", true, Some(key)))
     }
 
     fn snapshot(counter: &Counter, label: &str, on: bool, last: Option<&str>) -> Value {
         let rows:Vec<_>=counter.practice.rows().map(|(key,n)|json!({"key":key,"press":n.presses,"pairs":n.pairs,
             "repeats":n.repeated,"orphan":n.orphan,"hold":n.long,"duration":n.duration,"held":n.held()})).collect();
-        json!({"type":"practice","active":on,"label":label,"rows":rows,"key":last,"epoch":format!("{:016x}",counter.id)})
+        let totals = counter.practice.summary();
+        let events = totals.presses + totals.repeats + totals.pairs + totals.missing_down;
+        json!({"type":"practice","active":on,"label":label,"rows":rows,"key":last,"epoch":format!("{:016x}",counter.id),
+           "run":counter.run,"sequence":events*2+u64::from(!on),
+           "summary":{"positions":totals.positions,"pressed":totals.presses,"paired":totals.pairs,"repeats":totals.repeats,
+           "long":totals.long,"missingUp":totals.missing_up,"missingDown":totals.missing_down}})
     }
 
-    pub fn handle(&mut self, s: &Session, r: &Value, capturing: bool) -> Result<Option<Value>> {
+    pub fn handle(
+        &mut self,
+        s: &Session,
+        r: &Value,
+        capturing: bool,
+        live: impl Fn() -> bool,
+    ) -> Result<Option<Value>> {
         let kind = r["type"].as_str().unwrap_or("");
         if kind == "save" {
             self.validate_bindings(s, r)?;
@@ -436,12 +548,12 @@ impl Keys {
                 | "voice_retake"
         ) {
             self.stop(s, "上下文已变化，停止观察");
+            self.purge_counts();
             if matches!(kind, "lock" | "private" | "rollback" | "import_apply")
                 || kind == "save"
                     && r["preferences"]["private_apps"] != json!(s.preferences.private_apps)
             {
                 self.forget_context();
-                self.last = None;
             }
         }
         let value = match kind {
@@ -457,6 +569,9 @@ impl Keys {
                 json!({"value":self.enabled.as_ref().map(|v|v.letter.as_str()).unwrap_or("off")})
             }
             "practice_start" => {
+                if !live() {
+                    return Err("验键已取消");
+                }
                 if self.release_uncertain {
                     return Err("上次未确认释放，请退出轻遥");
                 }
@@ -478,31 +593,114 @@ impl Keys {
                 if device["read"] == false {
                     return Err("读键权限未开启，请在设置中检查输入监控");
                 }
-                s.call(json!({"type":"practiceStart","epoch":format!("{id:016x}")}))?;
+                let permitted = || foreground(s).is_ok() && s.inventory.current(r) && live();
+                if !permitted() {
+                    return Err("设备或前台已变化，未开始验键");
+                }
+                let started = Instant::now();
+                let accepted = s
+                    .call(json!({"type":"practiceStart","epoch":format!("{id:016x}")}))
+                    .is_ok_and(|v| v["ok"] == true);
                 let observer = Counter {
                     run,
                     id,
-                    since: Instant::now(),
+                    since: started,
+                    device: s.inventory.stamp(),
                     practice,
                 };
                 let data = Self::snapshot(&observer, "60 秒只读核对中", true, None);
                 self.last = None;
                 self.observer = Some(observer);
+                if !accepted || !permitted() {
+                    self.stop(s, "设备或授权已变化");
+                    if self.release_uncertain {
+                        return Err("未确认停止，请退出轻遥");
+                    }
+                    return Err("未确认本次验键，已停止观察");
+                }
                 data
             }
-            "practice_stop" => {
-                if !r["run"].as_u64().is_some_and(|id| self.matches(id)) {
-                    return Ok(Some(json!({"uncertain":self.release_uncertain})));
+            "practice_forget" => {
+                if self.last.as_ref().is_some_and(|l| {
+                    r["run"] == l.counts.run
+                        && r["epoch"].as_str() == Some(format!("{:016x}", l.counts.id).as_str())
+                }) {
+                    self.last = None;
                 }
-                self.stop(s, "已停止观察").unwrap_or(Value::Null)
+                Value::Null
             }
-            "practice_summary" if !s.private_context() => self.last.clone().unwrap_or(Value::Null),
+            "practice_stop" => {
+                let same = r["run"].as_u64().is_some_and(|id| self.matches(id));
+                if r["discard"] == true {
+                    if same {
+                        self.stop(s, "已停止观察");
+                    }
+                    if self.last.as_ref().is_some_and(|p| r["run"] == p.counts.run) {
+                        self.purge_counts();
+                    }
+                    json!({"uncertain":self.release_uncertain})
+                } else if same {
+                    self.end_observation(s, "已停止观察").unwrap_or(Value::Null)
+                } else if let Some(last) = self.last.as_ref().filter(|l| {
+                    l.current(s)
+                        && r["run"] == l.counts.run
+                        && r["epoch"].as_str() == Some(format!("{:016x}", l.counts.id).as_str())
+                }) {
+                    let mut reply = Self::snapshot(&last.counts, "已停止观察", false, None);
+                    reply["reviewable"] = json!(true);
+                    reply
+                } else {
+                    json!({"uncertain":self.release_uncertain})
+                }
+            }
+            "practice_summary" if !s.private_context() => {
+                if let Some(last) = self.last.as_ref().filter(|f| {
+                    f.current(s)
+                        && r["run"] == f.counts.run
+                        && r["epoch"].as_str() == Some(format!("{:016x}", f.counts.id).as_str())
+                }) {
+                    let mut result = Self::snapshot(&last.counts, "已停止观察", false, None);
+                    result["reviewable"] = json!(true);
+                    result
+                } else {
+                    Value::Null
+                }
+            }
             _ => return Ok(None),
         };
         Ok(Some(value))
     }
 }
 
+#[cfg(test)]
+fn sample_counter(s: &Session) -> Result<Counter> {
+    let mut practice = Practice::new(81, 500).ok_or("sample")?;
+    for (t, key, down) in [
+        (10, "ok", true),
+        (20, "ok", true),
+        (620, "ok", false),
+        (650, "up", false),
+        (810, "left", true),
+    ] {
+        practice.observe(81, t, key, down).ok_or("counter")?;
+    }
+    Ok(Counter {
+        run: 42,
+        id: 81,
+        since: Instant::now(),
+        device: s.inventory.stamp(),
+        practice,
+    })
+}
+#[cfg(test)]
+pub(crate) fn sample_report(s: &Session) -> Result<KeyReport> {
+    let mut keys = Keys::default();
+    keys.finish(s, sample_counter(s)?, "sensitive title", true);
+    keys.report(
+        s,
+        &json!({"revision":s.revision,"run":42,"epoch":"0000000000000051"}),
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,6 +742,80 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reviewed_counts_require_exact_context_and_release() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("mote-counts-{}", local_ref()?));
+        let mut s = Session::new(Store::open(&dir)?, true)?;
+        let mut keys = Keys::default();
+        s.replace_draft("synthetic private text".into(), false)?;
+        let req = json!({"revision":s.revision,"run":42,"epoch":"0000000000000051",
+          "rows":[{"key":"power","press":9000}],"window":"private keyboard","path":"hidden"});
+        assert_eq!(
+            keys.handle(
+                &s,
+                &json!({"type":"practice_start","run":1,"confirmed":true}),
+                false,
+                || false
+            )
+            .err(),
+            Some("验键已取消")
+        );
+        let current = sample_counter(&s)?;
+        let start = Keys::snapshot(&current, "input device", true, Some("left"));
+        assert!(keys.report(&s, &req).is_err());
+        let end = keys.finish(&s, current, "machine-private-name", true);
+        assert_eq!(end["summary"]["missingDown"], 1);
+        assert_eq!(end["summary"]["missingUp"], 1);
+        assert_eq!(end["summary"]["paired"], 1);
+        assert_eq!(end["summary"]["positions"], 1);
+        assert_eq!(end["summary"]["repeats"], 1);
+        assert_eq!(end["summary"]["long"], 1);
+        assert!(end["sequence"].as_u64() > start["sequence"].as_u64());
+        for k in ["revision", "epoch", "run"] {
+            let mut wrong = req.clone();
+            wrong[k] = Value::Null;
+            assert!(keys.report(&s, &wrong).is_err());
+        }
+        let (data, _, _) = keys.report(&s, &req)?.into_parts();
+        assert_eq!(data["rows"].as_array().map(Vec::len), Some(12));
+        for row in data["rows"].as_array().ok_or("rows")? {
+            assert_eq!(row.as_object().map(serde_json::Map::len), Some(7));
+        }
+        for name in [
+            "hidden",
+            "private",
+            "window",
+            "power",
+            "0000000000000051",
+            "9000",
+            "duration",
+            "keyboard",
+            "epoch",
+            "run",
+            "label",
+        ] {
+            assert!(!data.to_string().contains(name), "{name}");
+        }
+        keys.last.as_mut().ok_or("result")?.expires = Instant::now();
+        keys.expire_counts(&s);
+        assert!(keys.report(&s, &req).is_err());
+        keys.finish(&s, sample_counter(&s)?, "stopped", true);
+        s.inventory.changes.announce();
+        assert!(keys.report(&s, &req).is_err());
+        s.inventory.pending();
+        keys.expire_counts(&s);
+        keys.finish(&s, sample_counter(&s)?, "stopped", true);
+        s.end_view();
+        assert!(keys.report(&s, &req).is_err());
+        keys.finish(&s, sample_counter(&s)?, "stopped", true);
+        s.sensitive = true;
+        assert!(keys.report(&s, &req).is_err());
+        s.sensitive = false;
+        let bad = keys.finish(&s, sample_counter(&s)?, "unconfirmed", false);
+        assert!(bad["reviewable"] == false && keys.report(&s, &req).is_err());
+        drop(s);
+        std::fs::remove_dir_all(dir).map_err(|_| "cleanup")
+    }
     #[test]
     fn only_current_app_mappings_may_be_changed_or_removed() -> Result<()> {
         let tmp = std::env::temp_dir().join(format!("mote-keymap-{}", local_ref()?));
@@ -645,18 +917,30 @@ mod tests {
             run: 1,
             since: Instant::now(),
             practice: Practice::new(10, 500).ok_or("test")?,
+            device: session.inventory.stamp(),
         });
-        keys.handle(&session, &json!({"type":"practice_stop","run":2}), false)?;
+        keys.handle(
+            &session,
+            &json!({"type":"practice_stop","run":2}),
+            false,
+            || true,
+        )?;
         assert!(keys.matches(1));
         let ended = keys
-            .handle(&session, &json!({"type":"practice_stop","run":1}), false)?
+            .handle(
+                &session,
+                &json!({"type":"practice_stop","run":1}),
+                false,
+                || true,
+            )?
             .ok_or("no completion")?;
         assert_eq!(ended["uncertain"], true);
         assert!(
             keys.handle(
                 &session,
                 &json!({"type":"practice_start","run":3,"confirmed":true}),
-                false
+                false,
+                || true
             )
             .is_err()
         );

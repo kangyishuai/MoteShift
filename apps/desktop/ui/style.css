@@ -276,11 +276,11 @@ kbd{white-space:nowrap}
 .routine-path span{border-radius:8px;background:var(--wash);padding:.35rem .6rem;font-size:.9rem;color:var(--accent2)}
 @media(max-width:46rem){.stepEditor .line{flex-wrap:wrap}.stepEditor .line>select{flex:1 1 8rem}}
 
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
-@media(max-height:30rem){dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial) .dialog-body{display:block;max-height:none}}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
+@media(max-height:30rem){dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:block;max-height:none}}
 
 #deckKeys{cursor:pointer}
 #deckKeys:focus{outline:3px solid var(--ring);background:var(--wash)}
@@ -419,7 +419,7 @@ dialog:has(#chooseLayout){max-width:min(94vw,37rem)}
 .dsh-paths .limit{flex:1 1 13rem;min-width:0;margin:0;max-height:none;overflow:visible}
 
 dialog:has(#layoutTrial){max-width:min(94vw,46rem)}
-dialog:has(#layoutTrial) .dialog-body>.stack{padding-top:0;padding-bottom:.6rem}
+dialog:has(#layoutTrial,#practice,#keyReportPreview) .dialog-body>.stack{padding-top:0;padding-bottom:.6rem}
 .trial-layout{display:grid;grid-template-columns:minmax(145px,1fr) minmax(0,2.2fr);gap:1.25rem;margin-top:.32rem;align-items:center}
 .trial-content{gap:.46rem;min-width:0}
 .trial-content .actions{gap:.4rem}
@@ -446,8 +446,18 @@ dialog:has(#layoutTrial) .dialog-body>.stack{padding-top:0;padding-bottom:.6rem}
  .trial-pad{min-width:0}
 }
 @media(max-height:600px){
- dialog:has(#layoutTrial) .dialog-body{display:block;max-height:none}
- dialog:has(#layoutTrial) .dialog-body>.stack{overflow:visible}
- dialog:has(#layoutTrial) .dialog-body>.spread{padding:.75rem 1rem}
+ dialog:has(#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:block;max-height:none}
+ dialog:has(#layoutTrial,#practice,#keyReportPreview) .dialog-body>.stack{overflow:visible}
+ dialog:has(#layoutTrial,#practice,#keyReportPreview) .dialog-body>.spread{padding:.75rem 1rem}
  .trial-pad{position:static}
 }
+
+dialog:has(#practice,#keyReportPreview){max-width:min(94vw,42rem)}
+#keyOverview p{margin:.35rem 0 0}
+#keyReportPreview pre{padding:1rem;background:var(--input);border:1px solid var(--line);border-radius:12px;max-height:17rem;user-select:text}
+.keyCounts th,.keyCounts td{overflow-wrap:anywhere}
+.keyCounts td:last-child{text-align:left;width:36%;padding-left:.7rem}
+.keyCounts td small{display:block;font-size:.78rem}
+.key-trial{flex-wrap:wrap}
+.key-trial .actions{flex-wrap:wrap;max-width:100%}
+@media(max-width:40rem){.keyCounts{table-layout:fixed}.keyCounts th:last-child{width:36%}.keyCounts td,.keyCounts th{padding:.3rem .12rem}}
