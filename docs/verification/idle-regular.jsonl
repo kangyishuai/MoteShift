@@ -63,3 +63,5 @@
 {"cpu_us":3427195,"elapsed_ms":50445,"host_only":true,"idle_ms":30099,"metric":"physical-footprint","private_bytes":30508352,"resident_bytes":120438784,"stage":"idle","views_closed":30}
 {"cpu_us":3428921,"elapsed_ms":80445,"host_only":true,"idle_ms":60099,"metric":"physical-footprint","private_bytes":30295360,"resident_bytes":120389632,"stage":"idle","views_closed":30}
 {"cpu_us":3647289,"elapsed_ms":620346,"host_only":true,"idle_ms":600000,"metric":"physical-footprint","private_bytes":26740032,"resident_bytes":115097600,"stage":"idle","views_closed":30}
+{"cpu_us":3688615,"elapsed_ms":3620445,"host_only":true,"idle_ms":3600099,"metric":"physical-footprint","private_bytes":26756416,"resident_bytes":115097600,"stage":"idle","views_closed":30}
+{"cpu_us":7148263,"elapsed_ms":28820347,"host_only":true,"idle_ms":28800001,"metric":"physical-footprint","private_bytes":27133248,"resident_bytes":88801280,"stage":"idle","views_closed":30}
