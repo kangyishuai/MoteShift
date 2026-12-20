@@ -8,6 +8,8 @@ use moteshift::{
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
+pub(crate) mod task;
+
 const CHANGED: &str = "窗口、草稿或有效期已变化，请重新核对";
 
 fn token() -> Result<String> {
@@ -37,6 +39,10 @@ fn check(s: &Session, target: &Value, activation: Option<Permit>) -> bool {
     if !foreground(s) || !eligible(target, &s.preferences.private_apps) {
         return false;
     }
+    apply_native(s, target, activation)
+}
+
+fn apply_native(s: &Session, target: &Value, activation: Option<Permit>) -> bool {
     let blocked: Vec<&str> = s
         .preferences
         .private_apps
@@ -92,13 +98,16 @@ impl Inventory {
         Self::from_rows(&list, &s.preferences.private_apps, true)
     }
     fn from_rows(list: &Value, private: &[String], native: bool) -> Result<Self> {
+        Self::filtered(list, native, |row| eligible(row, private))
+    }
+    fn filtered(list: &Value, native: bool, allowed: impl Fn(&Value) -> bool) -> Result<Self> {
         let handles = HostHandles(native);
         let rows = list["items"]
             .as_array()
             .filter(|v| v.len() < 150)
             .ok_or("窗口过多或清单不完整")?;
         let mut unique = BTreeMap::new();
-        for row in rows.iter().filter(|r| eligible(r, private)) {
+        for row in rows.iter().filter(|r| allowed(r)) {
             let key = (normalized(&row["app"]), normalized(&row["title"]));
             unique
                 .entry(key)

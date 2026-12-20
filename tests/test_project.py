@@ -99,6 +99,8 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(items["no-interrupt-during-hold"]["expect"]["interrupt_requests"], 0)
         self.assertEqual(items["cancel-stale-turn"]["expect"]["cancel_b"], 0)
         self.assertEqual(items["open-pending"]["expect"]["correct_target"], 1)
+        for key, n in (("task-window-selected", 1), ("task-window-dropped", 0)):
+            self.assertEqual(items[key]["expect"], {"selected": 1, "wrong_window": 0, "requested": n})
 
     def test_reject_missing_duplicate_or_invalid_counter(self):
         cases = json.loads(self.files[checks.CASES])

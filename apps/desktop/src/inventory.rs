@@ -20,6 +20,9 @@ impl Changes {
             .try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1));
         !self.1.swap(true, Ordering::AcqRel)
     }
+    pub fn matches(&self, stamp: u64) -> bool {
+        stamp != u64::MAX && self.current() == stamp
+    }
     fn current(&self) -> u64 {
         self.0.load(Ordering::Acquire)
     }
@@ -148,7 +151,7 @@ impl Inventory {
         self.handled
     }
     pub fn unchanged(&self, stamp: u64) -> bool {
-        stamp != u64::MAX && self.handled == stamp && self.generation() == stamp
+        self.handled == stamp && self.changes.matches(stamp)
     }
     pub fn generation(&self) -> u64 {
         self.changes.current()

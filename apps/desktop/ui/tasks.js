@@ -94,12 +94,14 @@ function expireRuntimes(){
     if(Number.isFinite(delay))runtimeTimer=setTimeout(expireRuntimes,Math.ceil(delay));
 }
 function clearTasks(){
+    forgetTaskWindow();
     clearQuestionList();
     prepareSeq++;clearTimeout(catalogExpiry);clearTimeout(runtimeTimer);
     cancelWatch();clearTimeout(hintTimer);clearTimeout(probeTimer);hintRequest++;board=null;boardVersion++;
     taskPreview=null;
 }
 function abortTask(){
+    forgetTaskWindow();
     clearQuestionList();
     boardVersion++;prepareSeq++;hintRequest++;clearTimeout(catalogExpiry);clearTimeout(probeTimer);clearTimeout(runtimeTimer);
     taskPreview=null;
@@ -128,6 +130,7 @@ async function loadBoard(){
         if(!t?.turn||!turnView(t))node.textContent='轮次查询已过期';
     }
     if(!list.sending&&commandDelivery?.acknowledged)clearDelivery(commandDelivery);
+    if(taskWindow&&!currentTaskOnBoard(list,taskWindow.task))rejectWindowTask(taskWindow);
     board=list;
     catalogTimer(list,began);trackQuestions(list,began);
     for(const task of list.items)if(task.runtime)task.runtime.until=began+Math.max(0,59-task.runtime.age)*1000;
@@ -200,6 +203,7 @@ function showTask(i){
             state.draft.trim()?'当前草稿共 '+[...state.draft].length+' 字。加入队列前将单独核对。':'先到语音草稿页准备内容，再来这里核对。')+'</p>';
     }
     body+='<div class="actions">'+btn('taskOpen',canLink?'打开会话链接':'打开应用','arrow','',attributes+(installed[t.provider]?'':' disabled'))+
+        (state.monitored?btn('taskWindow','定位已开窗口','windows','',attributes):'')+
         (board.queue&&t.provider==='codex'?btn('taskLive','查当前状态','info','',attributes):'')+
         (board.queue&&t.provider==='codex'?btn('taskTurn','查看最近一轮','history','',attributes):'')+
         (board.queue&&t.provider==='codex'&&t.pending?btn('taskCheck','查原回执','refresh','',attributes):'')+
@@ -315,7 +319,7 @@ async function reviewWatch(b){
 }
 function taskActions(){
     return {
-        taskWatch:reviewWatch,
+        taskWindow:offerTaskWindow,chooseTaskWindow,taskWatch:reviewWatch,
         taskWatchStop:async b=>{const t=taskAt(b);await api('task_watch_stop',taskKey(t));dismiss();await loadBoard();notify('已停止接收这个任务的提示');},
         taskWatchEnd:async()=>{await api('task_watch_end');await loadBoard();notify('已停止全部状态接收');},
         taskNew,taskShow:b=>{taskAt(b);showTask(Number(b.dataset.index));},taskFirst:()=>showTask(0),

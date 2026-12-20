@@ -2,6 +2,8 @@
 mod command;
 mod forms;
 mod models;
+#[cfg(any(target_os = "macos", windows))]
+mod window;
 use crate::session::Session;
 use moteshift::{
     activity::{Shutoff, Watch},
@@ -47,12 +49,17 @@ impl Abort {
         }
     }
     pub fn incoming(&self, r: &Value) {
-        if r["type"] == "task_command_drop" {
+        if r["type"] == "task_command_drop" || r["type"] == "task_window_drop" {
+            let window = r["type"] == "task_window_drop";
             if let Some(active) = self
                 .0
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .take_if(|p| p.owner.as_ref().is_some_and(|owner| r["owner"] == *owner))
+                .take_if(|p| {
+                    p.owner.as_ref().is_some_and(|owner| {
+                        owner.starts_with("window-") == window && r["owner"] == *owner
+                    })
+                })
             {
                 active.gate.cancel();
             }
@@ -174,6 +181,8 @@ struct Enrollment {
 pub struct Inbox {
     pub shutoff: Shutoff,
     pub abort: Abort,
+    #[cfg(any(target_os = "macos", windows))]
+    window: Option<window::Picker>,
     recent: BTreeMap<String, Seen>,
     catalog: Option<models::Snapshot>,
     forms: Option<Box<forms::Sheet>>,
@@ -242,13 +251,18 @@ fn args(request: &Value) -> Result<(&str, u64)> {
 impl Inbox {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn busy(&self) -> bool {
-        self.running.is_some() || self.permit.is_some() || self.command.is_some()
+        self.choosing_window()
+            || self.running.is_some()
+            || self.permit.is_some()
+            || self.command.is_some()
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn can_retire(&self) -> bool {
         !self.busy() && self.watch.is_none()
     }
     pub fn invalidate(&mut self) {
+        #[cfg(any(target_os = "macos", windows))]
+        self.forget_windows();
         self.abort.stop();
         self.command = None;
         self.recent.clear();
@@ -289,6 +303,8 @@ impl Inbox {
     }
 
     pub fn expire(&mut self, session: &Session) {
+        #[cfg(any(target_os = "macos", windows))]
+        self.expire_window(session);
         self.expire_command(session);
         if self.forms.as_ref().is_some_and(|v| !v.valid(session)) {
             self.forms = None;
@@ -340,6 +356,7 @@ impl Inbox {
             .and_then(Watch::deadline)
             .into_iter()
             .chain(self.permit.as_ref().map(|p| p.expires))
+            .chain(self.window.as_ref().map(|p| p.deadline()))
             .chain(self.command.as_ref().map(|v| v.gate.deadline()))
             .chain(self.turn.as_ref().map(|w| w.until))
             .chain(self.forms.as_ref().map(|w| w.until))

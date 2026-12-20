@@ -116,6 +116,7 @@ function inventoryChanged(change,ready=false){
     inventoryVersion=generation;device={generation:change.generation,changed:true,watching:change.watching===true};
     if(!state)return;
     if(!device.watching)endInventory();
+    if(taskWindow)rejectWindowTask(taskWindow);
     cancelGestures();endPicker();pointPress=null;deckPress=null;
     if(computerPanel)computerPanel.key=null;
     holdStamp=null;clearTimeout(unlockTimer);

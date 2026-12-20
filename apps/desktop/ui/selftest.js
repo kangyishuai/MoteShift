@@ -295,6 +295,14 @@ async function checkLocalView(){
     check(!$('.task-list b b')&&$('.task-list b')?.textContent===item.title,'escape');
     const key=taskKey(list.items[0]);
     await denied('task_probe',{...key,confirmed:true});
+    for(const type of ['task_window_begin','task_window_list','task_window_review','task_window_focus'])await denied(type,{...key,config:state.revision,confirmed:true});
+    check(!taskChoice({kind:'terminal',app:'X',title:'<img src=x>'}).includes('<img'),'window-title-text-only');
+    let acceptedTwice=0;
+    confirmDialog('本机测试','测试','确认',async()=>{acceptedTwice++;});
+    const once=dom.dialog.querySelector('[data-action="accept"]');
+    once.click();once.click();
+    await new Promise(resolve=>setTimeout(resolve,20));
+    check(acceptedTwice===1&&!dom.dialog.open,'dialog-only-once');
     for(const keyName of ['task_view_forms','task_answer','task_approve'])await denied(keyName,{...key,identity:'old',confirmed:true});
     await denied('task_interrupt',{...key,confirmed:true,token:'old'});
     for(const action of ['status','probe','queue','check','turn','forms'])await denied('task_prepare',{...key,action});
