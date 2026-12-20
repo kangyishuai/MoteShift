@@ -394,7 +394,6 @@ impl Session {
             return match op["type"].as_str() {
                 Some("device") => inventory_probe(true),
                 Some("windows") => Ok(json!({"items":[]})),
-                Some("apps") => Ok(json!({"installed":{}})),
                 _ => Err("自测模式不触发系统操作"),
             };
         }
@@ -441,14 +440,7 @@ impl Session {
                 self.inventory
                     .observe(|| device_status(inventory_probe(testing)?))
             }
-            "apps" => self.call(json!({"type":cmd})),
-            "launch" => {
-                let app = value(r, "app", 30)?;
-                if !matches!(app, "codex" | "claude" | "opencode" | "dsh" | "antigravity") {
-                    return Err("应用不在允许列表中");
-                }
-                self.call(json!({"type":"launch","app":app}))
-            }
+            "launch" => Err("请在助手页重新核对应用"),
             "help" => {
                 let key = value(r, "key", 30)?;
                 if !matches!(

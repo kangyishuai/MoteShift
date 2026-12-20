@@ -110,7 +110,9 @@ function expireRuntimes(){
     }
     if(Number.isFinite(delay))runtimeTimer=setTimeout(expireRuntimes,Math.ceil(delay));
 }
-function clearTasks(){
+function clearTasks(leaving=false){
+    cancelOpening();if(!leaving||!appUncertain)showOpenOutcome('');
+    installed={};appRead++;
     resetTaskView();
     forgetTaskWindow();
     clearQuestionList();
@@ -168,6 +170,7 @@ async function loadBoard(){
         if(!t?.turn||!turnView(t))node.textContent='轮次查询已过期';
     }
     if(!list.sending&&commandDelivery?.acknowledged)clearDelivery(commandDelivery);
+    if(appOpening&&!openingMatches(appOpening,list))invalidateOpening(appOpening);
     if(taskWindow&&!currentTaskOnBoard(list,taskWindow.task))rejectWindowTask(taskWindow);
     invalidateTaskDetail(list);
     board=list;
@@ -213,6 +216,9 @@ function taskAt(b){
     const task=b&&taskSnapshot(b,board);
     if(!task||!b.isConnected||state.locked||state.private||boardCovered||page!=='agents'||(b.closest('dialog')&&!dom.dialog.open))
         throw Error('任务已变化，请重新选择');
+    const mark=$('dialog #markState');
+    if(mark&&b!==mark&&b.closest('dialog')&&mark.value!==task.state)
+        throw Error('本机标记尚未保存。请先更新标记，或改回原选项。');
     return task;
 }
 function identity(t){
@@ -225,7 +231,7 @@ function showTask(i){
     if(!t||state.locked||state.private||board.sending)return;
     const attributes=taskAttributes({task:t,index:i});
     const canLink=t.provider==='codex'&&state.platform==='macos'&&!t.pinned;
-    let body=identity(t)+runtimeLine(t,true)+turnView(t,true)+field('本机标记',select('markState',taskStates,t.state,attributes));
+    let body='<div id="openIdentity">'+identity(t)+'</div>'+runtimeLine(t,true)+turnView(t,true)+field('本机标记',select('markState',taskStates,t.state,attributes));
     if(t.pinned)body+='<p class="small">已有实例绑定。系统打开应用时无法确认它正使用该实例，因此不传会话编号。</p>';
     if(t.pending&&t.provider==='opencode')body+='<p class="alert">模型更改 #'+h(t.pending.id)+' 未确认。本版轻遥不能解除这次冻结，请回 OpenCode 查看和操作。</p>';
     else if(t.pending)body+='<p class="alert">操作 #'+h(t.pending.id)+(t.pending.queued?' 已入队，尚未确认结束。':' 回执未知。')+' 核对原操作后才能再次投递。</p>';
@@ -253,6 +259,7 @@ function showTask(i){
         await api('task_mark',{...taskKey(t),state:field.value});
         await loadBoard();notify('仅更新本机标记');
     });
+    bindTaskOpen(t);
 }
 function validQueueTarget(preview,t){
     return preview?.target?.provider==='codex'&&preview.target.instance==='local'&&preview.target.reference===t.reference&&
@@ -344,9 +351,11 @@ async function prepareTask(b,action,extra={},target=null){
 async function reviewWatch(b){
     const t=taskAt(b),view=activeView,version=boardVersion;
     const binding={...taskKey(t),config:state.revision,provider:t.provider,reference:t.reference};
-    const info=await api('task_watch_help',binding);
+    let info;
+    try{info=await api('task_watch_help',binding);}
+    catch(e){if(b.isConnected&&dom.dialog.open&&view===activeView&&version===boardVersion)throw e;return;}
     if(!b.isConnected||!dom.dialog.open||activeView!==view||boardVersion!==version||state.private||state.locked||!document.hasFocus()){
-        if(info.token)await api('task_watch_cancel',{token:info.token});
+        if(info.token)await api('task_watch_cancel',{token:info.token}).catch(()=>{});
         return;
     }
     watchReview=info.token;
@@ -365,26 +374,36 @@ async function reviewWatch(b){
     confirmDialog(t.watching?'接入说明':'接收状态提示',copy+(blocked?'<p class="alert">系统锁定监听不可用，请到设置中重新检查。</p>':''),
         !info.token||t.watching||blocked?null:'接收一小时',async()=>{
             if(info.token!==watchReview||t.watching||view!==activeView||boardVersion!==version||state.private||state.locked||!document.hasFocus())throw Error('请重新核对任务');
+            const owner=dialogCommit;
+            const current=()=>watchReview===info.token&&dom.dialog.open&&owner===dialogCommit&&
+                view===activeView&&page==='agents'&&!state.locked&&!state.private;
             try{await api('task_watch_start',{...binding,token:info.token,confirmed:true});}
-            catch(error){cancelWatch();dismiss();throw error;}
-            if(watchReview!==info.token||!dom.dialog.open||state.locked||state.private){
-                await api('task_watch_cancel',{token:info.token});return;
+            catch(error){if(!current())return;cancelWatch();dismiss();throw error;}
+            if(!current()){
+                await api('task_watch_cancel',{token:info.token}).catch(()=>{});return;
             }
             watchReview=null;
-            await loadBoard();notify('已开启，等待本机事件');
+            await loadBoard();
+            if(owner===dialogCommit&&view===activeView&&dom.dialog.open)notify('已开启，等待本机事件');
         });
 }
 function taskActions(){
     return {
         taskWindow:offerTaskWindow,chooseTaskWindow,taskWatch:reviewWatch,
-        taskWatchStop:async b=>{const t=taskAt(b);await api('task_watch_stop',taskKey(t));dismiss();await loadBoard();notify('已停止接收这个任务的提示');},
+        taskWatchStop:async b=>{
+            if(!b.isConnected||b.disabled)return;
+            const t=taskAt(b),owner=dialogCommit,view=activeView,ctx=contextVersion;
+            const current=()=>b.isConnected&&dom.dialog.open&&owner===dialogCommit&&view===activeView&&ctx===contextVersion;
+            b.disabled=true;
+            try{await api('task_watch_stop',taskKey(t));}catch(e){if(current())throw e;return;}
+            finally{if(current())b.disabled=false;}
+            if(!current()){scheduleHints(0);return;}
+            dismiss();await loadBoard();
+            if(view===activeView&&ctx===contextVersion&&!dom.dialog.open)notify('已停止接收这个任务的提示');
+        },
         taskWatchEnd:async()=>{await api('task_watch_end');await loadBoard();notify('已停止全部状态接收');},
         taskNew,...boardActions(),
-        taskOpen:async b=>{
-            const t=taskAt(b);
-            const result=await api('task_open',taskKey(t));dismiss();
-            notify(result.linked?'已请求打开链接，请核对实际会话':'已请求打开应用，请在里面选择会话');
-        },
+        taskOpen:openAssistant,
         taskRemove:b=>{
             const t=taskAt(b);
             confirmDialog('从轻遥移除',identity(t)+'<p>只移除本机登记，助手里的会话不会改变。</p>','移除登记',async()=>{

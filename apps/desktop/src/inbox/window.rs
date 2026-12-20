@@ -106,21 +106,6 @@ impl Picker {
     }
 }
 
-impl Abort {
-    fn allow_window(&self, owner: &str) -> bool {
-        // One side wins: foreground handoff or cancellation. No OS calls
-        // while holding this lock, no message or approval permission.
-        let Ok(mut guard) = self.0.lock() else {
-            return false;
-        };
-        let Some(p) = guard.take_if(|p| p.owner.as_deref() == Some(owner)) else {
-            return false;
-        };
-        let valid = p.gate.valid();
-        p.gate.cancel();
-        valid
-    }
-}
 impl Inbox {
     pub fn forget_windows(&mut self) {
         if let Some(p) = self.window.take() {
@@ -244,7 +229,7 @@ impl Inbox {
                 let (target, provider) = p.take(s, r)?;
                 let gate = self.abort.clone();
                 if target.focus(s, &provider, &r["choice"], move || {
-                    signal.matches(generation) && gate.allow_window(&owner)
+                    signal.matches(generation) && gate.consume_navigation(&owner, "window-")
                 }) {
                     Ok(json!({"requested":true}))
                 } else {
@@ -330,13 +315,13 @@ mod tests {
                 let (target, provider) = m.pull_window(s, &p)?.take(s, &p)?;
                 assert_eq!(provider, "claude");
                 assert!(target.simulate_focus(&p["choice"], |row| {
-                    if m.abort.allow_window(owner) {
+                    if m.abort.consume_navigation(owner, "window-") {
                         calls += 1;
                         return row["id"] == "hidden-os-id";
                     }
                     false
                 }));
-                assert!(!m.abort.allow_window(owner));
+                assert!(!m.abort.consume_navigation(owner, "window-"));
                 assert!(m.pull_window(s, &p).is_err());
             }
             assert_eq!(calls, 100);
@@ -446,7 +431,9 @@ mod tests {
             std::thread::spawn(move || abort.incoming(&drop))
                 .join()
                 .map_err(|_| LOST)?;
-            assert!(!target.simulate_focus(&p["choice"], |_| m.abort.allow_window(owner)));
+            assert!(!target.simulate_focus(&p["choice"], |_| {
+                m.abort.consume_navigation(owner, "window-")
+            }));
             Ok(())
         })
     }

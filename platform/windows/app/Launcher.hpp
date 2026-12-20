@@ -28,6 +28,18 @@ struct ApplicationFile{
         return true;
     }
 };
+// The caller owns an inspected ApplicationFile until CreateProcessW returns.
+inline JsonObject startFile(const std::wstring& path,PermitCheck check=nullptr,HWND origin=nullptr){
+    STARTUPINFOW startup{};startup.cb=sizeof(startup);
+    PROCESS_INFORMATION process{};
+    const std::wstring arguments=L"\""+path+L"\"";
+    std::vector<wchar_t> line(arguments.begin(),arguments.end());line.push_back(0);
+    const auto directory=fs::path(path).parent_path();
+    if(!isFront()||(origin&&GetForegroundWindow()!=origin)||(check&&!check()))return error(L"打开请求已失效");
+    if(!CreateProcessW(path.c_str(),line.data(),nullptr,nullptr,FALSE,0,nullptr,directory.c_str(),&startup,&process))
+        return error(L"程序未能启动，不会尝试提权");
+    CloseHandle(process.hThread);CloseHandle(process.hProcess);return done();
+}
 inline JsonObject run(const JsonObject& r){
     if(!isFront())return error(L"请回到轻遥前台");
     const auto type=r.GetNamedString(L"type");
@@ -50,13 +62,7 @@ inline JsonObject run(const JsonObject& r){
         ApplicationFile file;
         if(!file.inspect(path)||file.stamp!=std::wstring(r.GetNamedString(L"stamp"))||!isFront())
             return error(L"程序发生变化，请重新登记");
-        STARTUPINFOW startup{};startup.cb=sizeof(startup);
-        PROCESS_INFORMATION process{};
-        const std::wstring arguments=L"\""+path+L"\"";
-        std::vector<wchar_t> line(arguments.begin(),arguments.end());line.push_back(0);
-        if(!CreateProcessW(path.c_str(),line.data(),nullptr,nullptr,FALSE,0,nullptr,fs::path(path).parent_path().c_str(),&startup,&process))
-            return error(L"程序未能启动，不会尝试提权");
-        CloseHandle(process.hThread);CloseHandle(process.hProcess);return done();
+        return startFile(path);
     }
     if(type==L"openSite"){
         const std::wstring uri(r.GetNamedString(L"url"));
