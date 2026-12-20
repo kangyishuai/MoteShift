@@ -46,11 +46,13 @@ def verify(staged: bool) -> None:
     print("OK: scope, evidence links, scenarios, contracts, repository hygiene and CI references")
 
 
-def lean() -> None:
-    """Isolated optional debug build. Keep application symbols and all checks."""
+def lean(action: str = "build") -> None:
+    """Use the same isolated symbol settings for development builds and tests."""
+    if action not in ("build", "test"):
+        raise ValueError("Unsupported lean action")
     flags = ["--config", 'profile.dev.package."*".debug=0',
              "--config", 'profile.test.package."*".debug=0']
-    run("cargo", *flags, "build", "--workspace", "--locked", "--offline",
+    run("cargo", *flags, action, "--workspace", "--locked", "--offline",
         extra={"CARGO_TARGET_DIR": str(ROOT / "target" / "lean")})
 
 
@@ -92,7 +94,7 @@ def rust() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=["doctor", "verify", "staged", "test", "fast", "lean", "rust", "check", "m0",
+    parser.add_argument("task", choices=["doctor", "verify", "staged", "test", "fast", "lean", "lean-test", "rust", "check", "m0",
                                         "history-check", "pre-push", "source-check", "release-check"])
     parser.add_argument("--manifest", type=Path, help="local evidence manifest for release-check")
     args = parser.parse_args()
@@ -117,8 +119,8 @@ def main() -> int:
             run("cargo", "clippy", "--version")
         if task in {"verify", "staged", "check", "m0", "source-check", "release-check"}:
             verify(task == "staged")
-        if task == "lean":
-            lean()
+        if task in {"lean", "lean-test"}:
+            lean("test" if task == "lean-test" else "build")
         if task == "fast":
             fast()
             print("Local feedback only. Run check before committing.")

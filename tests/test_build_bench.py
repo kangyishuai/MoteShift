@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import tarfile
 import unittest
 from unittest.mock import patch
 
@@ -123,6 +124,74 @@ class Benchmarks(unittest.TestCase):
             bench.main()
         run.assert_not_called()
 
+    def test_editor_build_inputs_follow_the_measured_revision(self):
+        def archive(command, **options):
+            path = Path(command[command.index("-o") + 1])
+            with tarfile.open(path, "w") as tar:
+                for name in included:
+                    entry = tarfile.TarInfo(name)
+                    tar.addfile(entry)
+
+        for present, missing in ((False, False), (True, False), (True, True)):
+            included = [bench.EDITOR, "apps/vscode/controller.js", "tests/vscode/host.js"] if present else []
+            if present and not missing:
+                included.append("tests/vscode/bridge.js")
+            with tempfile.TemporaryDirectory() as tmp, patch.object(
+                    bench, "fetch", return_value=bench.EDITOR if present else ""), patch.object(
+                    bench.subprocess, "run", side_effect=archive) as runner:
+                if missing:
+                    with self.assertRaisesRegex(ValueError, "incomplete"):
+                        bench.checkout(bench.ROOT, "x" * 40, Path(tmp).resolve())
+                else:
+                    root = bench.checkout(bench.ROOT, "x" * 40, Path(tmp).resolve())
+                    self.assertEqual((root / bench.BRIDGE / "bridge.js").is_file(), present)
+                self.assertEqual(bench.BRIDGE in runner.call_args.args[0], present)
+                self.assertFalse({"local", "outputs", "target"}.intersection(runner.call_args.args[0]))
+
+    def test_test_manifest_counts_names_and_ignored_cases_independent_of_scheduling(self):
+        end = "test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out"
+        items = ["test first ... ok", "test second ... ok", "test differs ... ignored, condition"]
+        one = bench.test_summary("\n".join([*items, end]))
+        two = bench.test_summary("\n".join([*reversed(items), end]))
+        self.assertEqual(one, two)
+        self.assertEqual((one["passed"], one["ignored"]), (2, 1))
+        self.assertNotIn("first", str(one))
+        self.assertNotEqual(one, bench.test_summary("\n".join([*items, end]).replace("first", "third")))
+        for fixture in (end, "\n".join(items), "\n".join([*items[:-1], end]),
+                        "\n".join([*items, end.replace("0 filtered", "1 filtered")]),
+                        "\n".join([*items, end.replace("0 measured", "1 measured")])):
+            with self.assertRaises(ValueError):
+                bench.test_summary(fixture)
+
+    def test_editor_comparison_rejects_equal_counts_with_different_cases_or_runtime(self):
+        for item in self.records:
+            item.update(schema=3, node="v24.0.1", deployment="14.0")
+            item["steps"]["clean"]["compiled"] = 164
+            for step, members in (("edit_core", MEMBERS[:2] + MEMBERS[-1:]),
+                                  ("edit_desktop", MEMBERS[-1:]), ("tests", MEMBERS)):
+                item["steps"][step].update(workspace=members, compiled=len(members))
+            for key in report.TESTS:
+                item["steps"][key]["test_set"] = ("a" if key.startswith("core") else "b") * 64
+        self.compare(self.records)
+        for step, count in [("clean", 4), ("clean", 165), ("edit_core", 4),
+                            ("edit_desktop", 5), ("tests", 0)]:
+            changed = copy.deepcopy(self.records)
+            changed[-1]["steps"][step]["compiled"] = count
+            if not count:
+                changed[-1]["steps"][step]["workspace"] = []
+            with self.subTest(stage=step, count=count), self.assertRaises(ValueError):
+                self.compare(changed)
+        for key, value in (("deployment", "default"), ("node", "v24.2.0"), ("schema", 1)):
+            changed = copy.deepcopy(self.records)
+            changed[-1][key] = value
+            with self.assertRaises(ValueError):
+                self.compare(changed)
+        for key in report.TESTS:
+            changed = copy.deepcopy(self.records)
+            changed[-1]["steps"][key]["test_set"] = "c" * 64
+            with self.assertRaises(ValueError):
+                self.compare(changed)
+
     def test_published_records_recompute_with_equal_workloads(self):
         folder = bench.ROOT / "docs/verification"
         matrix = report.compare(report.load([folder / "build-samples.jsonl"]), bench.MODES, 4)
@@ -131,6 +200,18 @@ class Benchmarks(unittest.TestCase):
         cached = report.cache_comparison(report.load([folder / "build-cache-samples.jsonl"]), 4)
         self.assertEqual(cached["reduction_pct"], 91.11)
 
+    def test_current_workspace_recomputes_with_the_editor_and_no_exclusions(self):
+        samples = report.load([bench.ROOT / "docs/verification/build-current.jsonl"])
+        measured = self.compare(samples)
+        self.assertEqual(len(samples), 8)
+        self.assertEqual(samples[0]["revision"], "badfc5f6d8a75074fed0a0bf30a81fbbe1234de3")
+        self.assertEqual(samples[0]["node"], "v24.22.3")
+        self.assertEqual(samples[0]["deployment"], "14.0")
+        self.assertEqual(measured["tests"], {"tests": 474, "tests_warm": 474, "core_tests_warm": 63})
+        self.assertTrue(all(row["steps"][step]["ignored"] == 0 for row in samples for step in report.TESTS))
+        self.assertEqual(measured["steps"]["clean"]["deps"]["reduction_pct"], 10.62)
+        self.assertEqual(measured["steps"]["tests"]["deps"]["reduction_pct"], 12.87)
+
     def test_lean_matches_measured_dependency_settings(self):
         with patch.object(dev, "run") as runner:
             dev.lean()
@@ -138,6 +219,17 @@ class Benchmarks(unittest.TestCase):
         self.assertEqual(list(args[1:5]), bench.config("deps", {}, bench.ROOT))
         self.assertEqual(args[5:], ("build", "--workspace", "--locked", "--offline"))
         self.assertEqual(Path(kwargs["extra"]["CARGO_TARGET_DIR"]), bench.ROOT / "target" / "lean")
+
+    def test_lean_test_shares_only_lean_artifacts_without_dropping_workspace_tests(self):
+        with patch.object(dev, "run") as runner:
+            dev.lean()
+            dev.lean("test")
+            with self.assertRaises(ValueError):
+                dev.lean("clean")
+        build, test = runner.call_args_list
+        self.assertEqual(build.kwargs, test.kwargs)
+        self.assertEqual(build.args[:5], test.args[:5])
+        self.assertEqual(test.args[5:], ("test", "--workspace", "--locked", "--offline"))
 
     def test_fast_does_not_change_full_gates(self):
         with patch.object(dev, "run") as run:
