@@ -16,6 +16,7 @@ pub struct Gate(Arc<Mutex<State>>);
 pub(super) struct Permit {
     job: String,
     service: String,
+    related: Option<String>,
     cancel: Cancel,
 }
 
@@ -47,19 +48,71 @@ impl Gate {
         }
     }
     pub(super) fn arm(&self, epoch: u64, job: &str, service: &str) -> Arc<Permit> {
-        self.register(epoch, job, service, Cancel::default())
+        self.register(epoch, job, service, None, Cancel::default())
     }
 
     // During confirmation the UI knows the preview ID before it can know
     // the native job ID. Both must revoke exactly the same pending writes.
     pub(super) fn continue_stream(&self, epoch: u64, preview: &Permit, job: &str) -> Arc<Permit> {
-        self.register(epoch, job, "@realtime", preview.cancel.clone())
+        self.register(epoch, job, "@realtime", None, preview.cancel.clone())
     }
 
-    fn register(&self, epoch: u64, job: &str, service: &str, cancel: Cancel) -> Arc<Permit> {
+    pub(super) fn arm_review(
+        &self,
+        epoch: u64,
+        token: &str,
+        scope: &str,
+        service: &str,
+    ) -> Arc<Permit> {
+        self.register(
+            epoch,
+            token,
+            scope,
+            Some(service.to_owned()),
+            Cancel::default(),
+        )
+    }
+
+    // Publish the alias before checking the old permit. A cancel observed
+    // on either side of registration must reach the same worker.
+    pub(super) fn link_take(&self, epoch: u64, old: &Permit, actual: &Permit) -> Arc<Permit> {
+        let alias = self.register(
+            epoch,
+            &old.job,
+            &old.service,
+            old.related.clone(),
+            actual.cancel.clone(),
+        );
+        if old.stopped() || old.related.as_deref() != Some(actual.service.as_str()) {
+            alias.stop();
+        }
+        alias
+    }
+
+    // Linearize receipt and cancellation on the same lock. The live job
+    // keeps its ordinary kill switch even after its offer is detached.
+    pub(super) fn acknowledge(&self, alias: &Arc<Permit>) -> bool {
+        let Ok(mut state) = self.0.lock() else {
+            return false;
+        };
+        let candidate = Arc::downgrade(alias);
+        let before = state.jobs.len();
+        state.jobs.retain(|p| !p.ptr_eq(&candidate));
+        state.jobs.len() < before && !alias.stopped()
+    }
+
+    fn register(
+        &self,
+        epoch: u64,
+        job: &str,
+        service: &str,
+        related: Option<String>,
+        cancel: Cancel,
+    ) -> Arc<Permit> {
         let permit = Arc::new(Permit {
             job: job.into(),
             service: service.into(),
+            related,
             cancel,
         });
         if let Ok(mut state) = self.0.lock()
@@ -109,7 +162,13 @@ impl Gate {
         self.invalidate(false, |p| {
             matches!(
                 p.service.as_str(),
-                "@battery" | "@realtime" | "@stream-preview" | "@practice-report" | "@equipment"
+                "@battery"
+                    | "@realtime"
+                    | "@stream-preview"
+                    | "@practice-report"
+                    | "@equipment"
+                    | "@hotwords"
+                    | "@device-launch"
             )
         });
     }
@@ -142,6 +201,12 @@ impl Gate {
         match r["type"].as_str() {
             Some("lock" | "private" | "emergency" | "rollback" | "import_apply" | "save") => {
                 self.revoke()
+            }
+            Some("voice_offer_drop") => self.invalidate(false, |p| {
+                matches!(p.service.as_str(), "@launch" | "@device-launch") && r["token"] == p.job
+            }),
+            Some("hotwords_drop") => {
+                self.invalidate(false, |p| p.service == "@hotwords" && r["token"] == p.job)
             }
             Some("dictionary_drop") => {
                 self.invalidate(false, |p| p.service == "@dictionary" && r["token"] == p.job)
@@ -191,15 +256,23 @@ impl Gate {
                 self.invalidate(false, |p| {
                     matches!(
                         p.service.as_str(),
-                        "@return-window" | "@ime" | "@microphone"
+                        "@return-window"
+                            | "@ime"
+                            | "@microphone"
+                            | "@hotwords"
+                            | "@launch"
+                            | "@device-launch"
                     )
                 });
             }
             Some("voice_cancel" | "voice_discard" | "service_stop") => {
                 self.invalidate(false, |p| r["job"] == p.job)
             }
-            Some("vault_remove") if r["confirmed"] == true => {
-                self.invalidate(false, |p| r["id"] == p.service)
+            Some("vault_save" | "vault_remove") if r["confirmed"] == true => {
+                self.invalidate(false, |p| {
+                    p.related.as_ref().is_some_and(|id| r["id"] == *id)
+                        || r["type"] == "vault_remove" && r["id"] == p.service
+                })
             }
             _ => {}
         }

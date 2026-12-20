@@ -14,6 +14,7 @@ async function checkLocalView(){
     }
     check(state.asrStatus==='configured','guide-config');
     testRecognizerPoint(check);
+    checkVoiceOffers(check);
     await checkDictionaryBridge(check,denied);
     await checkFlows(check,denied);
     await denied('recognizer_point',{operation:'remember',confirmed:true,revision:state.revision});
@@ -302,12 +303,17 @@ async function checkLocalView(){
     try{
         const a=native('voice_unlist',{list:'synthetic'}),b=native('voice_unlist',{list:'synthetic'});
         check(a===b,'voice-cancel-dedup');await a;
+        for(const cmd of ['voice_offer_drop','hotwords_drop']){
+            const release=native(cmd,{token:'synthetic'});
+            check(release===native(cmd,{token:'synthetic'}),'voice-offer-dedup');
+            await release;
+        }
         const drop=native('live_drop',{token:'test'});
         check(drop===native('live_drop',{token:'test'}),'live-cancel-dedup');await drop;
     }finally{for(const id of fillQueue)calls.delete(id);}
     check(calls.size===pendingCount,'voice-cancel-retired');
     check(micCaption('armed').includes('开始')&&micCaption('live').includes('完成'),'computer-steps');
-    for(const op of ['inputs','voice_begin','voice_finish']){
+    for(const op of ['inputs','voice_begin','voice_finish','hotwords_preview','voice_offer','voice_start','voice_retake','voice_retry','voice_handoff']){
         await denied(op,{revision:state.revision,confirmed:true,job:'never'});
     }
     const sampleRoute=(await api('voice_state')).destination;
@@ -654,4 +660,27 @@ async function checkDictionaryBridge(check,denied){
     await denied('dictionary_save',{revision:previous,token:'fake',confirmed:true});
     state=await api('save',{revision:state.revision,preferences:before});
     wordBrowser=null;page=prior;tab='general';render();
+}
+
+function checkVoiceOffers(check){
+    const service={id:'asr',name:'example',mapping:{hints:'prompt'}};
+    const take={type:'voice_start',service:'asr',tap:true,list:'a',input:'one',inputName:'Desk',revision:3,destination:'1'};
+    const c={picks:new Set([3,0]),words:['轻遥','逗,号','保留','A'],project:'project',service};
+    const token='e'.repeat(32);
+    const proof={token,review:{take,project:'project',indices:[0,3],words:['轻遥','A'],bytes:8,field:'prompt',service}};
+    check(matchesHints(c,proof,take)&&!matchesHints(c,proof,{...take,list:'b'})&&
+        !matchesHints(c,{...proof,review:{...proof.review,words:['A','轻遥']}},take),'exact-voice-terms');
+    for(const word of [' comma','trailing ','line\nbreak','a,b','\u2067','\u200b','\u00ad','\u202d','\u0000']){
+        check(!eligibleWord(word),'word-eligibility');
+    }
+    check(!chosenWords({...c,picks:new Set([1])}).valid&&!chosenWords({...c,picks:new Set()}).valid,'empty-terms-denied');
+    const event={job:'one',handoff:{token,job:'one',attempt:1},destination:{tag:'1'},
+        computer:{job:'one',name:'Desk',step:'armed'},rows:[{job:'one',attempt:1,serviceId:'asr'}]};
+    check(voiceReceipt(take,token,event)&&!voiceReceipt(take,'other',event)&&
+        !voiceReceipt({...take,inputName:'other'},token,event),'voice-ack-key');
+    check(liveVoiceReceipt(take,event.handoff,{...event,observation:'88'})&&
+        !liveVoiceReceipt(take,event.handoff,{...event,job:'other'}),'voice-newest-state');
+    const retry={type:'voice_retry',service:'asr',attempt:1,job:'one',destination:'1'};
+    check(!voiceReceipt(retry,token,event)&&voiceReceipt(retry,token,{...event,job:null,computer:null,
+        rows:[{job:'one',attempt:2,serviceId:'asr'}],handoff:{token,job:'one',attempt:2}}),'voice-retry-attempt');
 }

@@ -8,6 +8,7 @@ pub mod agent;
 pub mod audio;
 pub mod battery;
 pub mod draft;
+pub mod handoff;
 pub mod input;
 pub mod live;
 pub mod practice;

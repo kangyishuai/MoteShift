@@ -57,15 +57,19 @@ impl Cancel {
 }
 
 struct Upload<'a> {
+    start_before: Option<Instant>,
     data: &'a [u8],
     cancel: &'a Cancel,
 }
 impl Read for Upload<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if self.cancel.stopped() {
+        if self.cancel.stopped() || self.start_before.is_some_and(|v| Instant::now() >= v) {
             return Err(io::Error::other("cancelled"));
         }
         let n = self.data.len().min(buffer.len()).min(16 * 1024);
+        if n > 0 {
+            self.start_before = None;
+        }
         buffer[..n].copy_from_slice(&self.data[..n]);
         self.data = &self.data[n..];
         Ok(n)
@@ -159,6 +163,15 @@ impl Transfer<'_> {
         data: &[u8],
         limit: u64,
     ) -> Result<(Vec<u8>, Measurement)> {
+        self.request_before(content_type, data, limit, None)
+    }
+    fn request_before(
+        &self,
+        content_type: &str,
+        data: &[u8],
+        limit: u64,
+        start_before: Option<Instant>,
+    ) -> Result<(Vec<u8>, Measurement)> {
         self.cancel.check()?;
         if self.service.is_realtime() {
             return Err("实时服务不能用作文件请求");
@@ -192,11 +205,15 @@ impl Transfer<'_> {
             request = request.header("Authorization", format!("Bearer {key}"));
         }
         let mut reader = Upload {
+            start_before,
             data,
             cancel: self.cancel,
         };
         self.cancel.check()?;
         let started = Instant::now();
+        if start_before.is_some_and(|d| started >= d) {
+            return Err("启动确认或录音已过期，未启动上传");
+        }
         let mut response = request
             .send(ureq::SendBody::from_reader(&mut reader))
             .map_err(|_| "连接失败或超时。服务可能收到请求，请核对后决定是否重试。")?;
@@ -263,7 +280,21 @@ impl Transfer<'_> {
         pcm: &[u8],
         hotwords: &[String],
     ) -> Result<(String, Measurement)> {
-        let (bytes, metrics) = self.upload_audio(pcm, hotwords)?;
+        self.transcribe_before(pcm, hotwords, None)
+    }
+    /// A manual retry must start before both the handoff and sample
+    /// deadlines. Confirm before dispatch and again on the first body read.
+    /// After admission the ordinary cancellation checks remain in force.
+    pub fn transcribe_before(
+        &self,
+        pcm: &[u8],
+        hotwords: &[String],
+        start_before: Option<Instant>,
+    ) -> Result<(String, Measurement)> {
+        if start_before.is_some_and(|d| Instant::now() >= d) {
+            return Err("启动确认或录音已过期，未启动上传");
+        }
+        let (bytes, metrics) = self.upload_audio(pcm, hotwords, start_before)?;
         Ok((extract_result(self.service, &bytes)?, metrics))
     }
 
@@ -272,7 +303,7 @@ impl Transfer<'_> {
     pub fn test_format(&self) -> Result<Measurement> {
         match self.service.kind.as_str() {
             "asr" => {
-                let (bytes, metrics) = self.upload_audio(&[0; 16000], &[])?;
+                let (bytes, metrics) = self.upload_audio(&[0; 16000], &[], None)?;
                 read_response(self.service, &bytes, true)?;
                 Ok(metrics)
             }
@@ -284,7 +315,12 @@ impl Transfer<'_> {
         }
     }
 
-    fn upload_audio(&self, pcm: &[u8], hotwords: &[String]) -> Result<(Vec<u8>, Measurement)> {
+    fn upload_audio(
+        &self,
+        pcm: &[u8],
+        hotwords: &[String],
+        start_before: Option<Instant>,
+    ) -> Result<(Vec<u8>, Measurement)> {
         if self.service.kind != "asr" {
             return Err("服务类型不是语音识别");
         }
@@ -315,10 +351,11 @@ impl Transfer<'_> {
         data.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"utterance.wav\"\r\nContent-Type: audio/wav\r\n\r\n",fields.file).as_bytes());
         data.extend_from_slice(&wav);
         data.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        self.request(
+        self.request_before(
             &format!("multipart/form-data; boundary={boundary}"),
             &data,
             512 * 1024,
+            start_before,
         )
     }
 
@@ -411,6 +448,8 @@ pub fn check_terms(fields: &Fields, hotwords: &[String]) -> Result<()> {
     }
     if hotwords.iter().any(|term| {
         term.trim().is_empty() || term.chars().any(char::is_control) || term.contains(',')
+            || term.trim()!=term
+            || term.chars().any(|c|matches!(c,'\u{ad}'|'\u{61c}'|'\u{180e}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'))
     }) {
         return Err("热词包含分隔逗号、空白项或不支持的字符");
     }
@@ -451,6 +490,32 @@ pub fn wav(pcm: &[u8]) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_late_first_read_cannot_start_upload_and_a_zero_read_cannot_admit_it() {
+        use super::*;
+        let cancel = Cancel::default();
+        let mut buffer = [0; 1];
+        let mut body = Upload {
+            data: b"sample",
+            start_before: Some(Instant::now() + Duration::from_secs(4)),
+            cancel: &cancel,
+        };
+        assert_eq!(body.read(&mut []).ok(), Some(0));
+        assert!(body.start_before.is_some());
+        body.start_before = Some(Instant::now());
+        assert!(body.read(&mut buffer).is_err());
+        assert_eq!(body.data, b"sample");
+        let mut on_time = Upload {
+            data: b"sample",
+            start_before: Some(Instant::now() + Duration::from_secs(4)),
+            cancel: &cancel,
+        };
+        assert_eq!(on_time.read(&mut buffer).ok(), Some(1));
+        assert!(on_time.start_before.is_none());
+        cancel.stop();
+        assert!(on_time.read(&mut buffer).is_err());
+        assert_eq!(on_time.data, b"ample");
+    }
     #[test]
     fn revoked_response_is_not_read_to_the_end() {
         use super::*;

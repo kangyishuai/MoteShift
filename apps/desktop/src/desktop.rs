@@ -77,6 +77,9 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/realtime.js"),
     "\n",
+    include_str!("../ui/hotwords.js"),
+    include_str!("../ui/launch.js"),
+    "\n",
     include_str!("../ui/media.js"),
     "\n",
     include_str!("../ui/task-link.js"),
@@ -129,6 +132,8 @@ enum LocalSettings {
     Remember,
     Restore,
     Equipment,
+    Hotwords,
+    VoiceOffer,
 }
 impl LocalSettings {
     fn parse(cmd: &str, request: &Value) -> Option<Self> {
@@ -137,6 +142,8 @@ impl LocalSettings {
             "dictionary_review" => Some(Self::DictionaryReview),
             "dictionary_save" => Some(Self::DictionarySave),
             "workflow_default" => Some(Self::Workflow),
+            "hotwords_preview" => Some(Self::Hotwords),
+            "voice_offer" => Some(Self::VoiceOffer),
             "recognizer_point" if request["operation"] == "restore" => Some(Self::Restore),
             "recognizer_point" => Some(Self::Remember),
             "equipment_prepare" | "equipment_check" => Some(Self::Equipment),
@@ -419,6 +426,8 @@ fn open_view(
                                 | "tts_drop"
                                 | "live_drop"
                                 | "editor_drop"
+                                | "hotwords_drop"
+                                | "voice_offer_drop"
                                 | "dictionary_drop"
                                 | "equipment_drop"
                                 | "battery_drop"
@@ -1416,6 +1425,27 @@ pub fn launch() -> Result<()> {
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
                     return;
                 }
+                if cmd=="voice_offer_drop"{
+                    if media.drop_launch(session,&request)&&!session.private_context(){tell(&view,media.state());}
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));return;
+                }
+                if cmd=="voice_handoff"{
+                    // HID changes cancel the input barrier even for computer
+                    // audio. The service epoch and scoped offer own this stop.
+                    let response=if service_epoch!=service_gate.epoch()||closing==Some(epoch){
+                        Err("启动已取消")
+                    }else{media.handoff_voice(session,&request)};
+                    if response.is_err() {
+                        media.drop_launch(session,&request);
+                        if !session.private_context(){tell(&view,media.state());}
+                    }
+                    tell(&view,match response{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
+                    return;
+                }
+                if cmd=="hotwords_drop"{
+                    media.drop_words(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));return;
+                }
                 if cmd=="dictionary_drop"{
                     media.drop_dictionary(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));return;
@@ -1460,6 +1490,8 @@ pub fn launch() -> Result<()> {
                         action.admit(stale,busy,!inbox.can_retire())?;
                         if action==LocalSettings::Example{return session.handle(&request);}
                         media.entered=service_epoch;
+                        if action==LocalSettings::Hotwords{return media.review_words(session,&request);}
+                        if action==LocalSettings::VoiceOffer{return media.offer_voice(session,&request);}
                         if action==LocalSettings::Equipment{
                             let notify=proxy.clone();
                             return media.inspect_audio(session,&request,move|reply|{let _=notify.send_event(Message::Equipment(reply));});
@@ -1810,6 +1842,8 @@ mod local_settings_tests {
             ("dictionary_review", "", LocalSettings::DictionaryReview),
             ("dictionary_save", "", LocalSettings::DictionarySave),
             ("workflow_default", "", LocalSettings::Workflow),
+            ("hotwords_preview", "", LocalSettings::Hotwords),
+            ("voice_offer", "", LocalSettings::VoiceOffer),
             ("equipment_prepare", "", LocalSettings::Equipment),
             ("equipment_check", "", LocalSettings::Equipment),
             ("recognizer_point", "restore", LocalSettings::Restore),
@@ -1829,7 +1863,13 @@ mod local_settings_tests {
                         LocalSettings::Example | LocalSettings::DictionaryReview
                     ) || !busy
                         && (!watching
-                            || matches!(kind, LocalSettings::Equipment | LocalSettings::Remember));
+                            || matches!(
+                                kind,
+                                LocalSettings::Equipment
+                                    | LocalSettings::Remember
+                                    | LocalSettings::Hotwords
+                                    | LocalSettings::VoiceOffer
+                            ));
                     assert_eq!(result.is_ok(), active_ok);
                 }
             }

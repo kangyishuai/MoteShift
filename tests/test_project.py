@@ -74,6 +74,13 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(items["panel-isolated"]["expect"]["background_enter"], 0)
         self.assertEqual(items["direct-only"]["expect"]["target_enter"], 1)
         self.assertEqual(items["voice-finish"]["expect"]["tail_words"], 1)
+        for suffix, expected in [
+            ("cancel-early", (0, 0, 0)), ("cancel-active", (1, 0, 1)), ("current-only", (1, 1, 0)),
+            ("lost", (1, 0, 1)), ("last-second", (0, 0, 0)),
+        ]:
+            row = items["launch-" + suffix]["expect"]
+            self.assertEqual((row["bound"], row["handed_over"], row["stopped"]), expected)
+            self.assertEqual(row["wrong_attempt"], 0)
         for when, accepted in (("before", 0), ("after", 1)):
             self.assertEqual(items[f"remote-change-{when}-seal"]["expect"],
                              {"accepted": accepted, "refused": 2 - accepted})

@@ -103,45 +103,43 @@ async function transferPrompt(kind,job){
         },Math.max(0,90000-(performance.now()-start)));
     }
     if(stale())return;
-    const words=(p.dictionaries[p.dictionary]||[]).slice(0,100).map(t=>t.source);
-    const destination=s=>{
-        const terms=!words.length?'':s.mapping?.hints==='off'?'<p class="small">此服务不发送词表。</p>':
-            '<label class="toggle"><span>同时提交「'+h(p.dictionary)+'」的 '+words.length+' 个热词</span><input type="checkbox" id="sendTerms"></label>'+
-            '<details><summary>核对热词</summary><p class="limit">'+h(words.join('，'))+'</p></details>';
-        return serviceSummary(s)+terms;
-    };
+    const destination=s=>'<div id="takeService">'+serviceSummary(s)+'</div>'+hotwordOption(s);
     const picker=available.length>1?field('本次识别服务',select('retryService',Object.fromEntries(available.map(s=>[s.id,s.name+' · '+modeNames[s.boundary]])),current.id)):'';
-    let chosenService=current;
+    let chosenService=current,submitted=false;
+    const take=()=>{
+        if(submitted||stale()||($('#retryService')&&$('#retryService').value!==chosenService.id))
+            throw Error('设置已变化，请重新确认');
+        const mic=menu?.items.find(x=>'m'+x.id===$('#inputDevice')?.value);
+        if(computer&&(!mic||micSheet!==menu.list))throw Error('请先选择本次使用的麦克风');
+        return {type:kind,revision:rev,job,destination:assigned.tag,attempt:slot?.attempt,service:chosenService.id,
+            ...(computer?{input:mic.id,inputName:mic.name,list:menu.list,tap:true}:{})};
+    };
     const target=slot?.moved?'原去向 · '+slot.intended:assigned.bound?assigned.bound.app+' · '+assigned.bound.title:'仅留在轻遥';
     confirmDialog(action,'<p class="small">最终去向 · '+h(target)+'。识别后仍留在本机草稿。</p>'+(retake?'<p class="alert">这段新录音将替换选中片段，原有文字可以恢复。</p>':'')+'<p>'+hint+'</p>'+picker+
         (!retry&&!computer?'<span id="remoteAudioPlan" hidden></span>':'')+'<div id="destination" class="stack">'+destination(current)+'</div>'+sources+
         '<p class="small">本次仅授权所选服务。收费由服务方决定。已交付的内容无法承诺召回。</p>',action,async()=>{
-            if(stale()||($('#retryService')&&$('#retryService').value!==chosenService.id))throw Error('设置已变化，请重新确认');
-            const mic=menu?.items.find(x=>'m'+x.id===$('#inputDevice')?.value);
-            if(computer&&(!mic||micSheet!==menu.list))throw Error('请选择本次使用的麦克风');
-            const terms=!!$('#sendTerms')?.checked;
-            const endpoint=computer?{input:mic.id,inputName:mic.name,list:menu.list,tap:true}:{};
-            const event=await api(kind,{revision:rev,confirmed:true,job,destination:assigned.tag,attempt:slot?.attempt,service:chosenService.id,...endpoint,terms}).catch(async error=>{
-                if(computer&&micSheet===menu.list){closeComputer();dismiss();}
-                if(!state.private&&!state.locked)voiceEvent(await api('voice_state'));throw error;
-            });
-            if(computer&&(stale()||!dom.dialog.open||micSheet!==menu.list||generation!==micSequence)){
-                if(event.job)await api('voice_cancel',{job:event.job}).catch(()=>{});return;
-            }
-            if(!stale()){
-                const accepted=voiceEvent(event);
-                if(computer){
-                    if(!accepted||event.computer?.step!=='armed'||event.computer.job!==event.job){
-                        closeComputer();dismiss();throw Error('准备结果已过期，请重新选择设备');
-                    }
-                    showComputer(event,chosenService,terms);
-                }
-            }
+            const target=take();
+            if($('#takeService')?.innerHTML!==address)throw Error('服务信息有变化，请重新核对');
+            const consent=approveHotwords(target);
+            submitted=true;
+            for(const field of $$('#inputDevice,#retryService,#destination input,#destination button'))field.disabled=true;
+            await launchVoice(target,consent,panel,chosenService,()=>stale()||generation!==micSequence||
+                (computer&&micSheet!==menu.list)||$('#takeService')?.innerHTML!==address);
         },false,computer?'mic':null);
+    const panel=$('#destination');
+    let address=$('#takeService').innerHTML;
+    const setup=()=>{
+        if(submitted)return;
+        panel.innerHTML=destination(chosenService);
+        address=$('#takeService').innerHTML;
+        bindHotwords(chosenService,take,()=>chosenService.id,stale);
+    };
+    bindHotwords(chosenService,take,()=>chosenService.id,stale);
     $('#retryService')?.addEventListener('change',e=>{
         const next=available.find(s=>s.id===e.target.value);
-        if(next){chosenService=next;$('#destination').innerHTML=destination(next);}
+        if(next&&!submitted){chosenService=next;setup();}
     });
+    $('#inputDevice')?.addEventListener('change',setup);
 }
 function manageKey(id){
     const s=state.preferences.services.find(v=>v.id===id);

@@ -116,7 +116,7 @@ function inventoryChanged(change,ready=false){
     inventoryVersion=generation;device={generation:change.generation,changed:true,watching:change.watching===true};
     if(!state)return;
     if(!device.watching)endInventory();
-    closeEquipment();
+    closeEquipment();onHintInventoryChange();
     if(rehearsal||$('#keyReportPreview')){dropReport();dismiss();}
     if(taskWindow)rejectWindowTask(taskWindow);
     cancelGestures();endPicker();pointPress=null;deckPress=null;
