@@ -1320,6 +1320,84 @@
         "wrong_window": 0,
         "requested": 0
       }
+    },
+    {
+      "id": "view-without-mark",
+      "rule": "agent",
+      "scenario": "T25",
+      "context": "两端只同意查看，重复要求标出任一项都不应生效",
+      "setup": "view_only",
+      "events": [
+        "mark_first",
+        "mark_second",
+        "mark_receipt"
+      ],
+      "expect": {
+        "first_marks": 0,
+        "second_marks": 0,
+        "receipts": 0,
+        "unconfirmed": 0
+      }
+    },
+    {
+      "id": "view-choose-once",
+      "rule": "agent",
+      "scenario": "T25",
+      "context": "选择第二项后又选择第一项，重复的成功回执只认一次",
+      "setup": "one_mark",
+      "events": [
+        "mark_second",
+        "mark_first",
+        "mark_receipt",
+        "mark_receipt",
+        "mark_second"
+      ],
+      "expect": {
+        "first_marks": 0,
+        "second_marks": 1,
+        "receipts": 1,
+        "unconfirmed": 0
+      }
+    },
+    {
+      "id": "view-after-stop",
+      "rule": "agent",
+      "scenario": "T27",
+      "context": "先取消查看，再收到迟到选择和回执",
+      "setup": "one_mark",
+      "events": [
+        "stop_view",
+        "mark_first",
+        "late_mark_receipt",
+        "mark_second"
+      ],
+      "expect": {
+        "first_marks": 0,
+        "second_marks": 0,
+        "receipts": 0,
+        "unconfirmed": 0
+      }
+    },
+    {
+      "id": "view-lost-receipt",
+      "rule": "agent",
+      "scenario": "T27",
+      "context": "标注第一项后断开，重复停止后迟到的回执不能变更未知结果",
+      "setup": "one_mark",
+      "events": [
+        "mark_first",
+        "drop_view",
+        "stop_view",
+        "late_mark_receipt",
+        "mark_first",
+        "mark_second"
+      ],
+      "expect": {
+        "first_marks": 1,
+        "second_marks": 0,
+        "receipts": 0,
+        "unconfirmed": 1
+      }
     }
   ]
 }

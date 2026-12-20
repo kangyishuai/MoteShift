@@ -1,3 +1,4 @@
+pub mod roster;
 pub mod sound;
 use super::{
     INVALID, IO, OFF, UNKNOWN,
@@ -288,8 +289,12 @@ pub fn answer(incoming: Inbound, card: &Card, switch: &Switch) -> Result<(Ipv4Ad
 }
 
 fn match_identity(state: &rustls::CommonState, pair: &Pair) -> Result<()> {
+    match_service(state, pair, ALPN)
+}
+
+fn match_service(state: &rustls::CommonState, pair: &Pair, service: &[u8]) -> Result<()> {
     if state.is_handshaking()
-        || state.alpn_protocol() != Some(ALPN)
+        || state.alpn_protocol() != Some(service)
         || state.peer_certificates() != Some(std::slice::from_ref(&pair.pinned))
     {
         return Err(INVALID);

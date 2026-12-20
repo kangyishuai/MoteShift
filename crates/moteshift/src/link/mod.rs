@@ -11,10 +11,10 @@ pub use route::{
     Acknowledgement, Command, Direction, Grants, Incoming, Receipt, Receiver, Selection, Sender,
     WindowChoice,
 };
-pub use wire::sound;
 pub use wire::{
     Candidate, Channel, Inbound, Listener, Prepared, Switch, answer, exchange, receive,
 };
+pub use wire::{roster, sound};
 
 /// Current protocol is private IPv4 only. No hostname, proxy or relay.
 pub fn private(ip: std::net::Ipv4Addr) -> bool {

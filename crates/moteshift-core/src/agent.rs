@@ -1,5 +1,7 @@
 //! Session fences survive reconnects. Individual control requests do not.
 
+mod mark;
+pub use mark::MarkPermit;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Opaque local references. The connection epoch is deliberately not part of this key.

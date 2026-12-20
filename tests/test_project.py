@@ -98,6 +98,12 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(items["interrupt-lost"]["expect"]["interrupt_requests"], 1)
         self.assertEqual(items["no-interrupt-during-hold"]["expect"]["interrupt_requests"], 0)
         self.assertEqual(items["cancel-stale-turn"]["expect"]["cancel_b"], 0)
+        for label, expected in [
+            ("view-without-mark", (0, 0, 0, 0)), ("view-choose-once", (0, 1, 1, 0)),
+            ("view-after-stop", (0, 0, 0, 0)), ("view-lost-receipt", (1, 0, 0, 1)),
+        ]:
+            result = items[label]["expect"]
+            self.assertEqual(tuple(result[k] for k in ("first_marks", "second_marks", "receipts", "unconfirmed")), expected)
         self.assertEqual(items["open-pending"]["expect"]["correct_target"], 1)
         for key, n in (("task-window-selected", 1), ("task-window-dropped", 0)):
             self.assertEqual(items[key]["expect"], {"selected": 1, "wrong_window": 0, "requested": n})

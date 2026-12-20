@@ -361,6 +361,7 @@ async function checkLocalView(){
     board=list;page='agents';render();
     check(!$('.task-list b b')&&$('.task-list b')?.textContent===item.title,'escape');
     testTaskBoard(check,list);
+    testLinkedTasks(check,list);
     const key=taskKey(list.items[0]);
     const sampleDsh={id:'a',provider:'dsh',dsh:{until:performance.now()+3000,info:{updated:null}}};
     check(dshLine(sampleDsh).includes('运行状态未知')&&dshLine(sampleDsh,true).includes('更新时间 未知'),'dsh-saved');
@@ -415,6 +416,9 @@ async function checkLocalView(){
     check(!pageControls({...pageGrant,textOnly:true})&&!pageControls({...pageGrant,textOnly:undefined})&&pageControls(pageGrant).includes('sendPage'),'peer-text-only');
     await denied('peer_page',{direction:'next',control:'round',revision:state.revision,confirmed:true});
     await denied('peer_prepare',{revision:state.revision});
+    for(const what of ['begin','preview','start','propose','mark','local']){
+        await denied('peer_roster_'+what,{id:'fixture',confirmed:true,revision:state.revision});
+    }
     await denied('inputs');
     await denied('destination_list',{confirmed:true,revision:state.revision});
     await denied('destination_return',{confirmed:true,revision:state.revision});
@@ -508,4 +512,27 @@ function testTaskBoard(check,list){
     coverTaskView();
     check(!$('#taskSearch')&&!$('.task-list')&&!taskFilter.project&&!taskFilter.search&&seq===before,'task-filter-local');
     resetTaskView();board=list;render();
+}
+
+function testLinkedTasks(check,list){
+    const c={id:'remote',route:{name:'This Mac'}},t={...list.items[0],since:100};
+    const remote=remoteRows(c,{rows:[
+        {label:'<button>X</button>',provider:t.provider,project:t.project,state:'review',minutes:null},
+        {label:t.title,provider:t.provider,project:t.project,state:'approval',minutes:10},
+        {label:t.title,provider:t.provider,project:'',state:'question',minutes:20}
+    ]});
+    const count=seq;
+    check(orderedTasks([t],remote,700).map(e=>e.task).every((r,i)=>r===[remote[2],t,remote[1],remote[0]][i]),'roster-order');
+    const subset=taskSubset([t],{...noTaskFilter(),machine:'peer',project:'#'+t.project},remote);
+    check(subset.first.task===remote[1]&&subset.first.task.slot===1&&subset.counts.review===1&&subset.results.length===2,'roster-slot');
+    check(taskSubset([t],{...noTaskFilter(),machine:'local'},remote).first.task===t,'roster-local');
+    const html=remoteTaskRow(remote[0]);
+    check(html.includes('rosterTask')&&!html.includes('taskShow')&&!html.includes('<button>X')&&!html.includes(t.reference),'roster-alias');
+    confirmDialog('核对','<div id="rosterSheet">'+rosterDescription(remote[2].row)+peerGrant('rosterChecked','我已核对')+'</div>',null,null);
+    const frozen=rosterPresentation();
+    $('#rosterChecked').setAttribute('style','');
+    check(rosterPresentation()===frozen,'roster-empty-style');
+    $('#rosterSheet strong').textContent='another';
+    check(rosterPresentation()!==frozen&&seq===count,'roster-altered');
+    dismiss();
 }

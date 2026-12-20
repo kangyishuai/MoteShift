@@ -140,6 +140,14 @@ REQUIRED = {
                                   session_cancel=0, host_handoff=1),
     "cancel-session-only": case("agent", "T23", "request_stop", setup="shared_session", cancel_b=0, kill_process=0,
                                 session_cancel=0, host_handoff=1),
+    "view-without-mark": case("agent", "T25", "mark_first mark_second mark_receipt", setup="view_only",
+                              first_marks=0, second_marks=0, receipts=0, unconfirmed=0),
+    "view-choose-once": case("agent", "T25", "mark_second mark_first mark_receipt mark_receipt mark_second",
+                            setup="one_mark", first_marks=0, second_marks=1, receipts=1, unconfirmed=0),
+    "view-after-stop": case("agent", "T27", "stop_view mark_first late_mark_receipt mark_second",
+                            setup="one_mark", first_marks=0, second_marks=0, receipts=0, unconfirmed=0),
+    "view-lost-receipt": case("agent", "T27", "mark_first drop_view stop_view late_mark_receipt mark_first mark_second",
+                              setup="one_mark", first_marks=1, second_marks=0, receipts=0, unconfirmed=1),
     "open-pending": case("agent", "T25", "jump_to_oldest", setup="mixed_pending", correct_target=1, reply=0, approve=0, interrupt=0),
 }
 for event in ("cancel", "panic", "private", "revoke"):
