@@ -150,7 +150,7 @@ async function save(prefs,clearSession=false){
             notify(readback?'已读回隐私设置，请核对当前选项。':'已保存并清空本次临时内容。');return;
         }
         appearance();
-        if(!samePrefPage(s))return;
+        if(!samePrefPage(s)){refreshRemoteRevision();return;}
         if(!state.private&&['voice','settings'].includes(page)){
             const v=await api('voice_state').catch(()=>null);
             if(!prefCurrent(s,revision)||!samePrefPage(s))return;

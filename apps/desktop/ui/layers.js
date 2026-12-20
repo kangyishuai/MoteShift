@@ -17,10 +17,10 @@ function scopes(){
 }
 function applySource(data){
     sourceChange++;
-    if($('#chooseLayout')||$('#bindingUndo')||$('#layoutTrial'))dismiss();
+    if($('#chooseLayout')||$('#bindingUndo')||$('#layoutTrial')||$('#keyEditSheet'))dismiss();
     lastBindings=null;
     keySource=data?.id&&state&&!state.private&&!state.locked?data:null;
-    keyScope='global';leaveLayer();cancelGestures();
+    keyScope='global';leaveLayer();cancelGestures();trimKeyChanges();
     if(page==='remote'&&state&&!state.locked)render();
 }
 function leaveLayer(){
@@ -28,10 +28,10 @@ function leaveLayer(){
     $('#layerMark')?.remove();
 }
 function changeLayer(next){
-    if(!Object.hasOwn(layers,next)||state.locked||state.private)return;
+    if(!Object.hasOwn(layers,next)||state.locked||state.private||savingKeyForm)return;
     cancelGestures();leaveLayer();layer=next;
     if(layer!=='base')layerTimer=setTimeout(()=>{
-        cancelGestures();leaveLayer();if($('#layoutTrial'))dismiss();if(page==='remote'&&!dom.dialog.open)render();notify('临时层已结束，回到基础键位');
+        cancelGestures();leaveLayer();if($('#layoutTrial'))dismiss();if(page==='remote')render();notify('临时层已结束，回到基础键位');
     },90000);
     if(page==='remote')render();
     else{
@@ -61,15 +61,23 @@ function mapped(k){
 // Read the same form for rehearsal and saving. Do not update preferences
 // until the explicit Save action returns with a fresh revision.
 let savingKeyForm=null;
+function freezeKeyInputs(){
+    if(!savingKeyForm||page!=='remote'||state.locked||state.private)return;
+    for(const el of $$('#page .remote-detail button:not(:disabled),#page .remote-detail select:not(:disabled),#page .remote-detail input:not(:disabled),#page [data-action=rehearse]:not(:disabled)')){
+        el.disabled=true;
+        savingKeyForm.frozen.add(el);
+    }
+    const text=$('#keyChanges p');
+    if(text)text.textContent='正在保存本项。完成后可继续编辑。';
+}
 async function saveKeyPart(part,run){
-    if(savingKeyForm||page!=='remote'||state.locked||state.private)throw Error('请等待当前键位保存完成');
+    if(savingKeyForm||savingPrefs||page!=='remote'||state.locked||state.private)throw Error('请等待当前键位保存完成');
     const controls=part==='timing'?Object.keys(gestures).map(k=>'bind-'+k):['double','hold'];
     const restore=controls.map(id=>[id,$('#'+id)?.value]);
     const form={view:activeView,scope:keyScope,choice:chosen,revision:state.revision,source:keySource?.activation,ctx:contextVersion};
-    const freeze=$$('#page .remote-detail button:not(:disabled),#page .remote-detail select:not(:disabled),#page .remote-detail input:not(:disabled),#page [data-action=rehearse]:not(:disabled)');
+    form.frozen=new Set();
     savingKeyForm=form;
-    cancelGestures();
-    for(const el of freeze)el.disabled=true;
+    cancelGestures();freezeKeyInputs();
     try{
         await run();
         if(page!=='remote'||activeView!==form.view||form.ctx!==contextVersion||
@@ -83,8 +91,8 @@ async function saveKeyPart(part,run){
         if(dirty)notify(part==='timing'?'已保存时长。键位修改尚未保存。':'已保存键位。时长修改尚未保存。');
     }finally{
         savingKeyForm=null;
-        for(const el of freeze)if(el.isConnected)el.disabled=false;
-        if(page==='remote'&&!state.locked)paintInventory();
+        for(const el of form.frozen)if(el.isConnected)el.disabled=false;
+        if(page==='remote'&&!state.locked){paintInventory();paintKeyChanges(true);}
     }
 }
 function editedKey(){
@@ -146,5 +154,5 @@ function layerActions(){return {
         $('#keyScope')?.focus();
     },
     useLayer:b=>changeLayer(b.dataset.id),basicLayer:()=>changeLayer('base'),
-    bind:async()=>saveKeys(keyScope,editedKey())
+    bind:()=>submitKeyChange('binding',()=>saveKeys(keyScope,editedKey()))
 };}
