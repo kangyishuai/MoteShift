@@ -1,5 +1,6 @@
 //! Own the current connection generation on the foreground UI thread.
 //! No network listener, discovery, key generation or vault access at boot.
+mod letter;
 mod roster;
 use crate::session::Session;
 use crate::targets as windows;
@@ -71,6 +72,7 @@ struct Parcel {
 struct Live {
     epoch: u64,
     route: Option<Switch>,
+    letter: Option<String>,
     roster: bool,
 }
 /// Allows the platform ingress to invalidate an enrolled route before
@@ -84,6 +86,7 @@ impl Interlock {
     pub fn revoke(&self) {
         let mut s = self.0.lock().unwrap_or_else(|p| p.into_inner());
         s.epoch = s.epoch.saturating_add(1);
+        s.letter = None;
         if let Some(v) = s.route.take() {
             v.stop();
         }
@@ -102,6 +105,7 @@ impl Interlock {
             && s.epoch == epoch
             && epoch != u64::MAX
         {
+            s.letter = None;
             s.roster = roster;
             s.route = Some(gate.clone());
         } else {
@@ -109,6 +113,25 @@ impl Interlock {
         }
     }
     pub fn incoming(&self, r: &Value) {
+        if r["type"] == "peer_letter_drop"
+            && let Some(id) = r["approval"].as_str()
+        {
+            self.dismiss_letter(id);
+        }
+        if matches!(
+            r["type"].as_str(),
+            Some(
+                "draft"
+                    | "save"
+                    | "correct_apply"
+                    | "voice_adopt"
+                    | "voice_group_adopt"
+                    | "undo_draft"
+            )
+        ) {
+            let mut live = self.0.lock().unwrap_or_else(|p| p.into_inner());
+            live.letter = None;
+        }
         if matches!(
             r["type"].as_str(),
             Some(
@@ -167,6 +190,8 @@ impl Scope {
 
 #[derive(Default)]
 pub struct Peer {
+    observation: std::cell::Cell<u64>,
+    letter: Option<letter::Choice>,
     pub cancel: Interlock,
     pub entered: u64,
     local: Option<Ipv4Addr>,
@@ -330,6 +355,7 @@ fn receive(
 
 impl Peer {
     pub fn stop(&mut self, forget: bool) {
+        self.forget_letter();
         if let Some(s) = self.gate.take() {
             s.stop();
         }
@@ -373,6 +399,7 @@ impl Peer {
             self.shared.as_ref().and_then(WindowSet::deadline),
             self.selected.as_ref().map(Selection::expires),
             self.pending.as_ref().map(|p| p.expires),
+            self.letter.as_ref().map(letter::Choice::deadline),
             self.review.as_ref().map(|v| v.deadline),
         ]
         .into_iter()
@@ -380,6 +407,13 @@ impl Peer {
         .min()
     }
     pub fn expire(&mut self) -> bool {
+        if self
+            .letter
+            .as_ref()
+            .is_some_and(|c| c.deadline() <= Instant::now())
+        {
+            self.forget_letter();
+        }
         if self
             .roster
             .as_ref()
@@ -438,6 +472,8 @@ impl Peer {
     }
 
     pub fn state(&self) -> Value {
+        self.observation
+            .set(self.observation.get().saturating_add(1));
         let offer = self.candidate.as_ref().map(Candidate::card);
         let mine = self.invitation.as_ref().map(Identity::public);
         let this = mine
@@ -446,10 +482,10 @@ impl Peer {
         let other = offer.or_else(|| self.pair.as_ref().map(Pair::peer));
         let describe = |c: &link::Card| json!({"name":c.name(),"print":c.fingerprint().ok()});
         let seconds = |until: Instant| until.saturating_duration_since(Instant::now()).as_secs();
-        json!({"type":"peer","checked":self.checked,"paired":self.pair.is_some(),
+        json!({"type":"peer","observation":self.observation.get().to_string(),"checked":self.checked,"paired":self.pair.is_some(),
             "local":self.local,"remote":self.remote,"offering":self.invitation.is_some(),
             "mine":this.map(describe),"other":other.map(describe),"nearby":self.nearby,
-            "candidate":offer.is_some(),"incoming":self.received.as_ref().map(|p|json!({"token":p.token,"text":p.text})),
+            "candidate":offer.is_some(),"incoming":self.received.as_ref().filter(|_|self.gate().is_ok()).map(|p|json!({"token":p.token,"text":p.text})),
             "listing":self.listing.is_some(),"choices":self.selected.as_ref().filter(|_|self.scope==Scope::Reviewed).map(Selection::choices),"sharing":self.shared.as_ref().map(|v|&v.public),
             "previewing":self.pending.is_some(),"reviewing":self.review.is_some(),"receiving":self.receiver,"selected":self.selected.as_ref().map(|choice|self.scope.grants(choice.grants())),
             "endedRoster":if self.roster.is_none(){self.last_roster.as_ref()}else{None},
@@ -877,7 +913,9 @@ impl Peer {
             return Err(DISABLED);
         }
         if kind == "peer_state" {
-            if self.roster.is_some() && (!self.current(s) || !s.monitored) {
+            if self.roster.is_some() && (!self.current(s) || !s.monitored)
+                || self.received.is_some() && !self.current(s)
+            {
                 self.stop(false);
             }
             return Ok(Some(self.state()));
@@ -1184,33 +1222,6 @@ impl Peer {
                     return Err(CHANGED);
                 }
                 return Ok(Some(json!({"direction":direction,"remaining":remaining})));
-            }
-            "peer_adopt" | "peer_discard" => {
-                let parcel = self.received.as_ref().ok_or(CHANGED)?;
-                if r["token"] != parcel.token {
-                    return Err(CHANGED);
-                }
-                if kind == "peer_adopt" {
-                    confirm(r)?;
-                    if r["before"] != s.scratch {
-                        return Err("当前草稿已变化，请重新核对");
-                    }
-                    let mut body = s.scratch.clone();
-                    if !body.is_empty() {
-                        body.push('\n');
-                    }
-                    body.push_str(&parcel.text);
-                    if body.len() > 65536 {
-                        return Err("合并后超长，请先处理当前草稿");
-                    }
-                    s.replace_draft(body, true)?;
-                }
-                self.received = None;
-                self.status = if kind == "peer_adopt" {
-                    "已放入本机草稿，未写入其他应用"
-                } else {
-                    "已丢弃来稿"
-                };
             }
             _ => return Err("不支持该跨机操作"),
         }

@@ -170,6 +170,10 @@ fn local_receipt(events: &[&str]) -> Result<Counts> {
         turn: 2,
         action: Operation::Undo,
     };
+    let received = Request {
+        action: Operation::Receive,
+        ..original
+    };
     let future = Request {
         before: Version { edit: 2, ..v },
         ..original
@@ -177,7 +181,10 @@ fn local_receipt(events: &[&str]) -> Result<Counts> {
     let mut counts = Counts::from([("writes", 0), ("found", 0), ("missed", 0)]);
     for event in events {
         match *event {
-            "merge_without_reply"
+            "receive_without_reply"
+            | "repeat_receive"
+            | "refused_receive"
+            | "merge_without_reply"
             | "repeat_merge"
             | "refused_merge"
             | "try_future"
@@ -185,11 +192,12 @@ fn local_receipt(events: &[&str]) -> Result<Counts> {
             | "repeat_undo" => {
                 let request = match *event {
                     "undo_without_reply" | "repeat_undo" => undo,
+                    "receive_without_reply" | "repeat_receive" | "refused_receive" => received,
                     "try_future" => future,
                     _ => original,
                 };
                 if let Some(permit) = receipts.reserve(request, v)
-                    && *event != "refused_merge"
+                    && !matches!(*event, "refused_merge" | "refused_receive")
                 {
                     increment(&mut counts, "writes");
                     v.edit += 1;
@@ -200,11 +208,11 @@ fn local_receipt(events: &[&str]) -> Result<Counts> {
             }
             "new_edit" => v.edit += 1,
             "new_view" => v.view += 1,
-            "read_merge" | "read_undo" => {
-                let query = if *event == "read_undo" {
-                    undo
-                } else {
-                    original
+            "read_merge" | "read_undo" | "read_receive" => {
+                let query = match *event {
+                    "read_undo" => undo,
+                    "read_receive" => received,
+                    _ => original,
                 };
                 increment(
                     &mut counts,

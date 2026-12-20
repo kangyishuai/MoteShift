@@ -87,6 +87,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/task-link.js"),
     "\n",
+    include_str!("../ui/letter.js"),
+    "\n",
     include_str!("../ui/peer.js"),
     "\n",
     include_str!("../ui/task-window.js"),
@@ -500,6 +502,8 @@ fn open_view(
                                 | "player_stop"
                                 | "routine_stop"
                                 | "practice_stop"
+                                | "peer_stop_letter"
+                                | "peer_letter_drop"
                                 | "peer_stop"
                                 | "task_abort"
                                 | "task_command_drop"
@@ -1465,19 +1469,42 @@ pub fn launch() -> Result<()> {
                     tell(&view,reply);
                     return;
                 }
+                if cmd=="peer_letter_drop"{
+                    peer.drop_letter(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));return;
+                }
                 let draft_turn=match media.reserve_draft(session,&request){
                     Ok(permit)=>permit,
                     Err(reason)=>{tell(&view,json!({"seq":seq,"error":reason}));return;}
                 };
                 peer.entered=peer_epoch;
                 let cancelled=entered!=barrier.current();
+                if cmd=="peer_stop_letter"{
+                    let result=peer.stop_letter(session,&request);
+                    tell(&view,match result{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
+                    return;
+                }
+                if matches!(cmd,"peer_letter_review"|"peer_adopt"|"peer_discard"){
+                    let live=||entered==barrier.current()&&service_epoch==service_gate.epoch()&&closing!=Some(epoch);
+                    let result=if !live()||!media.command_ready()||keys.deadline().is_some()||inbox.busy()||
+                        cable.deadline().is_some()||pointer.deadline().is_some()||players.deadline().is_some()||actions.deadline().is_some(){
+                        peer.drop_letter(&request);
+                        Err("请先结束其他操作，再核对来稿")
+                    }else if let Some(grant)=draft_turn{
+                        media.append_letter(session,&request,grant,live,|s|peer.letter_request(s,&request,live))
+                    }else{
+                        peer.letter_request(session,&request,live)
+                    };
+                    tell(&view,match result{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
+                    return;
+                }
                 if cmd=="speak" && (cancelled||service_epoch!=service_gate.epoch()||speech_epoch!=service_gate.speech_epoch()){
                     tell(&view,json!({"seq":seq,"error":"旧的朗读请求已取消"}));
                     return;
                 }
                 let mut speech_stop=Ok(());
                 if media.speech_active() && matches!(cmd,"live_prepare"|"live_confirm"|"voice_start"|"voice_begin"|"voice_retake"|"speak"|"peer_stop"|"ime_begin"|"cable_start"|"cable_link"
-                    |"draft"|"undo_draft"|"voice_adopt"|"voice_group_adopt"|"correct_apply"|"peer_adopt"|"voice_leave"|"compact_open"
+                    |"draft"|"undo_draft"|"voice_adopt"|"voice_group_adopt"|"correct_apply"|"voice_leave"|"compact_open"
                     |"standby_open"|"vault_remove"|"vault_save"|"destination_list"|"voice_group"|"peer_select"|"peer_receive"|"peer_preview"
                     |"peer_invite"|"rewrite"|"service_probe"|"task_confirm"){
                     speech_stop=media.stop_reading(session);
@@ -1965,12 +1992,6 @@ pub fn launch() -> Result<()> {
                 if result.is_err()&&cmd=="draft"&&closing==Some(epoch){
                     closing=None;
                     tell(&view,json!({"type":"error","message":"请核对最后一处草稿修改后再关闭。"}));
-                }
-                if let Ok(result) = &result
-                    && request["type"] == "peer_adopt"
-                    && result.is_object()
-                {
-                    media.close_group();
                 }
                 if before && peer.deadline().is_none() {
                     tell(&view, peer.state());

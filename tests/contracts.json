@@ -1312,6 +1312,59 @@
       }
     },
     {
+      "id": "parcel-adopt-lost",
+      "rule": "batch",
+      "scenario": "T27",
+      "context": "接收端已追加但回复丢失，重复确认不再添加，合并回执不能代用",
+      "setup": "local_receipt",
+      "events": [
+        "receive_without_reply",
+        "repeat_receive",
+        "read_merge",
+        "read_receive"
+      ],
+      "expect": {
+        "writes": 1,
+        "found": 1,
+        "missed": 1
+      }
+    },
+    {
+      "id": "parcel-new-edit",
+      "rule": "batch",
+      "scenario": "T09",
+      "context": "本机草稿改动后，旧来稿确认和回执都不能再次有效",
+      "setup": "local_receipt",
+      "events": [
+        "receive_without_reply",
+        "new_edit",
+        "read_receive",
+        "repeat_receive"
+      ],
+      "expect": {
+        "writes": 1,
+        "found": 0,
+        "missed": 1
+      }
+    },
+    {
+      "id": "parcel-refused",
+      "rule": "batch",
+      "scenario": "T27",
+      "context": "接收端已拒绝旧来稿，核对和重复确认不能改成本机写入",
+      "setup": "local_receipt",
+      "events": [
+        "refused_receive",
+        "read_receive",
+        "repeat_receive"
+      ],
+      "expect": {
+        "writes": 0,
+        "found": 0,
+        "missed": 1
+      }
+    },
+    {
       "id": "draft-merge-lost",
       "rule": "batch",
       "scenario": "T10",

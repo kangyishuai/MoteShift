@@ -21,6 +21,8 @@ pub enum Operation {
     Merge,
     /// Apply a reviewed correction.
     Correct,
+    /// Append an explicitly accepted incoming draft to the local editor.
+    Receive,
     /// Restore the one undo entry.
     Undo,
 }
@@ -152,7 +154,12 @@ mod tests {
         assert!(!ledger.commit(stale, after));
         assert!(ledger.commit(fresh, after));
         assert!(!ledger.confirms(r, after));
-        for action in [Operation::Adopt, Operation::Correct, Operation::Undo] {
+        for action in [
+            Operation::Adopt,
+            Operation::Correct,
+            Operation::Receive,
+            Operation::Undo,
+        ] {
             assert!(!ledger.confirms(
                 Request {
                     action,

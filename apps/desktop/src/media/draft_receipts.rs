@@ -25,7 +25,7 @@ fn decimal(v: &Value) -> Result<u64> {
 fn operation(kind: &str) -> bool {
     matches!(
         kind,
-        "voice_adopt" | "voice_group_adopt" | "correct_apply" | "undo_draft"
+        "voice_adopt" | "voice_group_adopt" | "correct_apply" | "undo_draft" | "peer_adopt"
     )
 }
 
@@ -102,6 +102,7 @@ fn identity(s: &Session, r: &Value, kind: &str) -> Result<Request> {
         "voice_group_adopt" => Operation::Merge,
         "correct_apply" => Operation::Correct,
         "undo_draft" => Operation::Undo,
+        "peer_adopt" => Operation::Receive,
         _ => return Err(STALE),
     };
     Ok(Request {
@@ -162,7 +163,7 @@ impl Media {
                     && r["attempts"] == json!(attempts)
                     && decimal(&r["to"]) == Ok(self.destination_number())
             }
-            Operation::Correct | Operation::Undo => true,
+            Operation::Correct | Operation::Undo | Operation::Receive => true,
         }
     }
 
@@ -185,6 +186,40 @@ impl Media {
             return Err(STALE);
         }
         Ok(Some(reservation))
+    }
+
+    /// The peer owns the receive permission. This path owns the local
+    /// edit receipt. A lost view reply never grants a second append.
+    pub fn append_letter(
+        &mut self,
+        s: &mut Session,
+        r: &Value,
+        permit: Reservation,
+        live: impl Fn() -> bool,
+        accept: impl FnOnce(&mut Session) -> Result<Value>,
+    ) -> Result<Value> {
+        let req = identity(s, r, "peer_adopt")?;
+        if r["type"] != "peer_adopt"
+            || permit.request() != req
+            || req.before != version(s)
+            || r["before"] != s.scratch
+        {
+            return Err(STALE);
+        }
+        current(s, &live)?;
+        let response = accept(s);
+        let applied = self.edits.commit(permit, version(s));
+        let letter = response?;
+        if !applied {
+            return Err(UNKNOWN);
+        }
+        self.close_group();
+        current(s, &live)?;
+        let mut data = s.draft_snapshot();
+        data["letter"] = letter;
+        data["state"] = self.state();
+        data["draftReceipt"] = stamp(r, "peer_adopt", s);
+        Ok(data)
     }
 
     /// Called after normal routing and exclusivity checks. A successful
