@@ -276,11 +276,11 @@ kbd{white-space:nowrap}
 .routine-path span{border-radius:8px;background:var(--wash);padding:.35rem .6rem;font-size:.9rem;color:var(--accent2)}
 @media(max-width:46rem){.stepEditor .line{flex-wrap:wrap}.stepEditor .line>select{flex:1 1 8rem}}
 
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
-dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
-@media(max-height:30rem){dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows) .dialog-body{display:block;max-height:none}}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
+dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
+@media(max-height:30rem){dialog:has(#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial) .dialog-body{display:block;max-height:none}}
 
 #deckKeys{cursor:pointer}
 #deckKeys:focus{outline:3px solid var(--ring);background:var(--wash)}
@@ -417,3 +417,37 @@ dialog:has(#chooseLayout){max-width:min(94vw,37rem)}
 .dsh-paths>div{display:flex;flex-wrap:wrap;gap:.25rem .8rem;align-items:baseline;min-width:0}
 .dsh-paths small{flex:0 0 6.4rem}
 .dsh-paths .limit{flex:1 1 13rem;min-width:0;margin:0;max-height:none;overflow:visible}
+
+dialog:has(#layoutTrial){max-width:min(94vw,46rem)}
+dialog:has(#layoutTrial) .dialog-body>.stack{padding-top:0;padding-bottom:.6rem}
+.trial-layout{display:grid;grid-template-columns:minmax(145px,1fr) minmax(0,2.2fr);gap:1.25rem;margin-top:.32rem;align-items:center}
+.trial-content{gap:.46rem;min-width:0}
+.trial-content .actions{gap:.4rem}
+.trial-content .small{font-size:.86rem}
+.trial-caption{min-height:1.5em;display:block;margin-top:.3rem;color:var(--accent2);font-weight:600}
+.trial-row{display:grid;grid-template-columns:minmax(5.4rem,.88fr) minmax(0,1.17fr);gap:.5rem;padding:.48rem .15rem;border-bottom:1px solid var(--line)}
+.trial-row small{display:block;margin-top:.2rem}
+.trial-row strong{color:var(--accent2)}
+.trial-row.simulated{background:var(--wash);border-radius:8px;box-shadow:inset 3px 0 0 var(--accent);padding-left:.55rem}
+.trial-short{display:none}
+#trialContext,#trialEffects,#trialNote{overflow-wrap:anywhere}
+#trialPosition{font-size:1.12rem}
+#trialNote{margin-top:.62rem}
+#layoutTrial .remote-frame{padding:.45rem 0}
+#layoutTrial .handset .signal{background:transparent;border:1px solid #899}
+#layoutTrial .handset button{touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#layoutTrial .handset button:active{background:var(--accent);transform:scale(.95)}
+@media(min-width:38.01rem){.trial-pad{position:sticky;top:0;align-self:center}}
+@media(max-width:38rem){
+ .trial-layout{grid-template-columns:minmax(0,1fr)}
+ .trial-row{grid-template-columns:1fr}
+ .trial-short{display:grid;justify-items:center;text-align:center;gap:.6rem}
+ .trial-short small{overflow-wrap:anywhere;max-width:100%}
+ .trial-pad{min-width:0}
+}
+@media(max-height:600px){
+ dialog:has(#layoutTrial) .dialog-body{display:block;max-height:none}
+ dialog:has(#layoutTrial) .dialog-body>.stack{overflow:visible}
+ dialog:has(#layoutTrial) .dialog-body>.spread{padding:.75rem 1rem}
+ .trial-pad{position:static}
+}

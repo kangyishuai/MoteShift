@@ -164,6 +164,49 @@ async function checkLocalView(){
     }
     check(presetHint('Code.exe')==='editor'&&presetHint('Made Up')===undefined,'template-hint');
     keySource=null;state.preferences.bindings={};
+    page='remote';render();
+    const mark=state.revision,beforePrefs=JSON.stringify(state.preferences),beforeLayer=layer;
+    rehearse();check(trialValid()&&$$('#layoutTrial [data-action=trialKey]').length===13,'rehearsal-open');
+    for(const kind of Object.keys(layers))for(const key of trialPositions){
+        trialPick(c=>{c.key=key;c.layer=kind;});
+        check($('#trialPosition').textContent===positionNames[key]&&$$('#trialEffects strong').length===3,'rehearsal-position');
+        if(key==='power')check($$('#trialEffects strong').every(s=>s.textContent==='系统保留'),'power-reserved');
+    }
+    check(!checkRun&&state.revision===mark&&JSON.stringify(state.preferences)===beforePrefs&&layer===beforeLayer&&page==='remote','rehearsal-isolated');
+    dismiss();
+    // Saving one section must not erase edits in the other. Use a
+    // synthetic late acknowledgement without any real device command.
+    const rememberPrefs=state.preferences;
+    chosen='ok';render();
+    $('#bind-tap').value='lock';$('#hold').value='713';$('#double').value='321';
+    rehearse();
+    check(rehearsal.draft&&$('#trialEffects').textContent.includes('713')&&$('#trialEffects').textContent.includes('锁定轻遥'),'trial-form');
+    trialPick(c=>{c.draft=false;});
+    check(!$('#trialEffects').textContent.includes('锁定轻遥'),'trial-saved');
+    dismiss();
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',repeat:true,bubbles:true,cancelable:true}));
+    check(page==='remote'&&$('#hold').value==='713'&&$('#bind-tap').value==='lock','trial-repeated-escape');
+    for(const part of ['timing','binding']){
+        const pending=editedKey();
+        await saveKeyPart(part,async()=>{
+            rehearse();check(!rehearsal&&!dom.dialog.open,'no-stale-rehearsal');
+            await Promise.resolve();
+            state.revision=mark+1;
+            state.preferences={...rememberPrefs,...(part==='binding'?{bindings:pending}:{hold_ms:713,double_ms:321})};
+            render();
+        });
+        check($('#bind-tap').value==='lock'&&$('#hold').value==='713'&&$('#double').value==='321','separate-key-saves');
+        state.revision=mark;state.preferences=rememberPrefs;render();
+        $('#bind-tap').value='lock';$('#hold').value='713';$('#double').value='321';
+    }
+    rehearse();state.revision=mark+1;render();
+    check(!rehearsal&&!dom.dialog.open,'trial-revision-change');
+    state.revision=mark;
+    const holdPlan=pressPlan('ok',{'global:ok:tap':'lock','global:ok:double':'agents','global:ok:hold':'off'},'base');
+    check(classifyRelease(holdPlan,499,false,500)==='wait'&&classifyRelease(holdPlan,499,true,500)==='double'&&
+        classifyRelease(holdPlan,500,true,500)==='hold'&&trialEffect(holdPlan,'hold',500,250).name==='不分配','press-threshold');
+    const fallback=pressPlan('left',{'global:left:tap':'practice'},'base');
+    check(trialEffect(fallback,'hold',500,250).name==='练习按键'&&trialEffect(fallback,'double',500,250).name==='分别按轻按处理','rehearsal-fallback');
     page='voice';render();
     const before=state.edit;
     await setDraft('打开设置',true);

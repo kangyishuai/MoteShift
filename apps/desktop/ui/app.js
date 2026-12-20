@@ -110,6 +110,7 @@ function row(action,ico,title,caption,extra='',style=''){
 const empty=(name,title,description,actions='')=>'<div class="empty">'+tile(name)+'<h3>'+h(title)+'</h3><p>'+h(description)+'</p>'+actions+'</div>';
 const title=(name,sub,controls='')=>'<header><div><h1>'+h(name)+'</h1><p class="lead">'+h(sub)+'</p></div><div class="actions">'+controls+'</div></header>';
 function confirmDialog(name,body,accept,run,destructive=false,owner=null){
+    if(rehearsal&&owner!=='rehearsal')endRehearsal();
     if(taskWindow&&owner!=='task-window')forgetTaskWindow();
     if(inventoryFollow&&owner!=='inventory')endInventory();
     if(batterySheet&&owner!=='battery')closeBattery();
@@ -127,11 +128,11 @@ function confirmDialog(name,body,accept,run,destructive=false,owner=null){
     if(!dom.dialog.open)dom.dialog.showModal();
     newDialogFocus();
 }
-function dismiss(){if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
-dom.dialog.addEventListener('cancel',()=>{if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
+function dismiss(){if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
+dom.dialog.addEventListener('cancel',()=>{if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
-    if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();
+    if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();
     if(commandPanel)closeCommand();
     if(livePrompt)closeLivePrompt();
     focusCycle++;cancelGestures();
@@ -169,6 +170,7 @@ function cover(){
     render();
 }
 function render(){
+    if(rehearsal&&!trialValid())dismiss();
     endPicker();
     const oldField=$('#editor'),previous=oldField?{value:oldField.value,start:oldField.selectionStart,end:oldField.selectionEnd}:null;
     cancelGestures();appearance();renderRail();
@@ -243,9 +245,9 @@ async function save(prefs,clearSession=false){
     render();notify('设置已保存');
 }
 const update=data=>save({...state.preferences,...data});
-function handset(){
-    const key=(name,ico=name)=>'<button type="button" data-action="key" data-key="'+name+'" title="'+h(positionNames[name])+'" aria-label="'+h(positionNames[name])+'" aria-pressed="'+(chosen===name)+'" class="'+(chosen===name?'chosen':'')+'">'+(name==='ok'?'OK':icon(ico,17))+'</button>';
-    return '<div class="remote-frame"><div role="group" aria-label="RC003 十三个实体位置" class="handset '+(device.matched?'connected':'')+'"><i class="signal"></i>'+
+function handset(trial=false,selected=chosen){
+    const key=(name,ico=name)=>'<button type="button" data-action="'+(trial?'trialKey':'key')+'" data-key="'+name+'" title="'+h(positionNames[name])+'" aria-label="'+h(positionNames[name])+'" aria-pressed="'+(selected===name)+'" class="'+(selected===name?'chosen':'')+'">'+(name==='ok'?'OK':icon(ico,17))+'</button>';
+    return '<div class="remote-frame"><div role="group" aria-label="RC003 十三个实体位置" class="handset '+(!trial&&device.matched?'connected':'')+'"><i class="signal"></i>'+
          key('power')+key('voice')+'<div class="ring">'+['up','down','left','right','ok'].map(k=>key(k)).join('')+'</div>'+
          key('back')+key('home')+key('menu')+key('volumeUp','plus')+key('volumeDown','minus')+key('tv')+'<span class="mark">RC003</span></div></div>';
 }
@@ -275,11 +277,11 @@ function home(){
 }
 function remote(){
     const p=state.preferences;
-    return title('遥控器','轻按图上的位置查看键位。系统原键可能仍有作用。',btn('practice','练习按键','play','primary'))+
+    return title('遥控器','轻按图上的位置查看键位。系统原键可能仍有作用。',btn('rehearse','屏幕演练','remote','',state.private?'disabled':'')+btn('practice','练习按键','play','primary'))+
     '<div class="cols remote-detail"><section class="panel stack"><div class="spread"><h2>'+h(positionNames[chosen])+'</h2>'+badge('前台面板')+'</div>'+
     keyEditor()+
     '<div class="split"></div><div class="line">'+field('双击间隔（毫秒）',input('double',p.double_ms,'','type="number" min="150" max="500"'))+field('长按阈值（毫秒）',input('hold',p.hold_ms,'','type="number" min="300" max="1500"'))+'</div>'+
-    btn('timing','保存按压时长')+'</section><section class="panel"><div class="spread"><h2>RC003</h2><span id="remoteBadge">'+hardwareBadge()+'</span></div>'+handset()+
+    btn('timing','保存按压时长','','',state.private?'disabled':'')+'</section><section class="panel"><div class="spread"><h2>RC003</h2><span id="remoteBadge">'+hardwareBadge()+'</span></div>'+handset()+
     '<div class="keyhelp"><p id="battery" role="status" class="small">'+h(batteryText())+'</p><div class="actions">'+
         btn('viewBattery','查看电量','refresh','',state.private||batterySheet?'disabled':'')+jump('settings','检查权限')+'</div></div>'+inventoryPanel()+'</section></div>';
 }
@@ -436,7 +438,7 @@ const actions={
     dismiss,accept:async b=>{if(!dialogCommit||!b.isConnected||b.disabled||!dom.dialog.open)return;const current=dialogCommit;b.disabled=true;try{await current();if(dialogCommit===current)dismiss();}finally{b.disabled=false;}},
     tab:b=>{tab=b.dataset.key;render();},
     key:b=>{chosen=b.dataset.key;if(page==='home')go('remote');else render();$('#page [data-key="'+chosen+'"]')?.focus({preventScroll:true});},
-    ...keyActions(),lock:async()=>{locking=true;cover();try{state=await api('lock');}catch(e){notify('未确认停止，请使用托盘急停',true);return;}finally{locking=false;}go('home');},
+    ...keyActions(),...rehearsalActions(),lock:async()=>{locking=true;cover();try{state=await api('lock');}catch(e){notify('未确认停止，请使用托盘急停',true);return;}finally{locking=false;}go('home');},
     unlock:()=>notify('按住 OK 再松开，轻按左键。也可从托盘解除口袋锁。'),
     private:()=>confirmDialog(state.private?'退出隐私模式':'打开隐私模式','<p>切换模式会立即清空当前草稿，并取消正在进行的收音和识别。已交付的内容不能召回。</p>','清空并切换',async()=>{
         leaveLayer();keySource=null;keyScope='global';peerClear();clearTasks();contextVersion++;voiceStatus={phase:'idle'};state=await api('private',{enabled:!state.private});render();if(page==='agents')await loadBoard();
@@ -444,7 +446,7 @@ const actions={
     windows:listWindows,focus:async b=>{const a=await api('focus',{id:b.dataset.key});notify(a.message||'已请求切换');},
     guide:inspectGuide,guideNext,help:b=>openSystemSetting(b.dataset.key),launch:async b=>{await api('launch',{app:b.dataset.key});notify('已请求打开应用');},
     ...layerActions(),
-    timing:()=>update({double_ms:Number($('#double').value),hold_ms:Number($('#hold').value)}),
+    timing:()=>saveKeyPart('timing',()=>update({double_ms:Number($('#double').value),hold_ms:Number($('#hold').value)})),
     generalSave:()=>update({theme:$('#theme').value,scale:Number($('#scale').value),microphone:$('#mic').value,reduce_motion:$('#motion').checked}),
     privacySave:()=>{
         const prefs=state.preferences;
@@ -586,8 +588,9 @@ function beginPress(key){
     const previous=pendingTap;
     const double=previous&&previous.key===key&&previous.button===document.activeElement&&performance.now()<=previous.until;
     cancelGestures();
+    const plan=pressPlan(key);
     pressed={cycle:focusCycle,button:document.activeElement,epoch:activeView,modal:dom.dialog.open,page,started:performance.now(),key,double,
-        source:keySource?.activation,layer,revision:state.revision,hasHold:resolveKey(key,'hold').scope!=='出厂',intent:{tap:binding(key,'tap'),hold:binding(key,'hold'),double:binding(key,'double')}};
+        source:keySource?.activation,layer,revision:state.revision,hasHold:plan.hasHold,intent:plan.intent};
 }
 function cancelGestures(){
     pressed=null;
@@ -614,13 +617,13 @@ function perform(name,s){
 }
 function resolveGesture(s){
     const elapsed=performance.now()-s.started;
-    const {hold,double,tap:single}=s.intent;
-    if(s.hasHold&&elapsed>=state.preferences.hold_ms){cancelGestures();if(hold!=='off')perform(hold,s);return;}
-    if(double==='off'){perform(single,s);return;}
-    if(s.double){
-        cancelGestures();perform(double,s);return;
-    }
+    const result=classifyRelease(s,elapsed,s.double,state.preferences.hold_ms);
+    const single=s.intent.tap;
     cancelGestures();
+    if(result!=='wait'){
+        if(s.intent[result]!=='off')perform(s.intent[result],s);
+        return;
+    }
     pendingTap={key:s.key,button:s.button,until:performance.now()+state.preferences.double_ms,timer:setTimeout(()=>{
         pendingTap=null;if(!pressed)perform(single,s);
     },state.preferences.double_ms)};
@@ -631,6 +634,10 @@ for(const op of ['copy','cut','dragstart'])document.addEventListener(op,e=>{
 document.addEventListener('contextmenu',e=>{if(state?.private||state?.locked)e.preventDefault();});
 document.addEventListener('keydown',e=>{
     if(!state)return;
+    if(e.key==='Escape'&&e.repeat){e.preventDefault();cancelGestures();return;}
+    if(rehearsal&&dom.dialog.open&&['F5','Home','ContextMenu','Backquote','AudioVolumeUp','AudioVolumeDown'].includes(e.code)){
+        e.preventDefault();cancelGestures();return;
+    }
     if(voiceKey(e,true)||lockEdge(e,true)||computerKey(e,true)||composingEdge(e))return;
     if(e.key==='Enter'&&!e.isComposing&&e.target.matches('button[data-action],input[type="checkbox"],summary')&&(e.shiftKey||e.ctrlKey||e.metaKey||e.altKey)){
         e.preventDefault();cancelGestures();return;

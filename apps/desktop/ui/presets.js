@@ -70,6 +70,9 @@ function matchingUndo(scope){
         old.changes.every(row=>state.preferences.bindings[row.key]===row.after)?old:null;
 }
 async function saveKeys(scope,next,undo=false){
+    return saveKeyPart('binding',()=>storeBindings(scope,next,undo));
+}
+async function storeBindings(scope,next,undo){
     if(!bindingContext(scope)())throw Error('键位范围已变化，请重新选择');
     const b=state.preferences.bindings,revision=state.revision,activation=keySource?.activation;
     const changes=[...new Set([...Object.keys(b),...Object.keys(next)])].filter(k=>b[k]!==next[k])
