@@ -464,6 +464,27 @@ mod tests {
             assert_eq!(m.slots.len(), 1);
             assert_eq!(s.scratch, "old phrase");
             request["clear_session"] = json!(true);
+            request["editorView"] = json!(s.view.to_string());
+            request["edit"] = json!(s.edit.to_string());
+            // Returning to identical text still has a different edit number.
+            s.replace_draft("new phrase".into(), true)?;
+            s.replace_draft("old phrase".into(), true)?;
+            for (key, wrong) in [
+                ("edit", request["edit"].clone()),
+                ("editorView", json!((s.view + 1).to_string())),
+                ("revision", json!(s.revision + 1)),
+                ("clear_session", json!(false)),
+            ] {
+                let mut stale = request.clone();
+                stale["edit"] = json!(s.edit.to_string());
+                stale[key] = wrong;
+                assert!(m.handle(s, &stale, |_| {}).is_err());
+                assert!(m.destination_active() && s.snapshot()?["undo"] == true);
+                assert_eq!(m.slots.len(), 1);
+                assert_eq!(s.scratch, "old phrase");
+                assert_eq!(s.store.settings()?.0, s.revision);
+            }
+            request["edit"] = json!(s.edit.to_string());
             let reply = m.handle(s, &request, |_| {})?.ok_or(STALE)?;
             assert_eq!(reply["draft"], "");
             assert!(m.slots.is_empty() && !m.destination_active() && s.scratch.is_empty());

@@ -36,6 +36,8 @@ const SCRIPT: &str = concat!(
     include_str!("../ui/selection.js"),
     include_str!("../ui/draft.js"),
     "\n",
+    include_str!("../ui/preferences.js"),
+    "\n",
     include_str!("../ui/navigation.js"),
     "\n",
     include_str!("../ui/cable.js"),
@@ -1456,6 +1458,20 @@ pub fn launch() -> Result<()> {
                     tell(&view,json!({"seq":seq,"error":"原编辑已处理或已失效，请核对本机草稿"}));
                     return;
                 }
+                // A status read after a lost reply must not stop a new
+                // player, routine or pointer task in the input router.
+                if cmd=="resident_status"{
+                    let result=(||{
+                        if session.private_context()||!session.draft_origin(&request)||request["revision"]!=session.revision||
+                            closing==Some(epoch)||(!testing&&session.call(json!({"type":"foreground"}))?["active"]!=true){
+                            return Err("请在已解锁的主窗口核对");
+                        }
+                        session.light_pref=Some(resident::enabled(&dir)?);
+                        Ok(json!({"nextLight":session.light_pref,"editorView":session.view.to_string(),"revision":session.revision}))
+                    })();
+                    tell(&view,match result{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
+                    return;
+                }
                 if cmd=="draft_check"{
                     let result=media.draft_check(session,&request,||entered==barrier.current()&&
                         service_epoch==service_gate.epoch()&&closing!=Some(epoch));
@@ -1862,14 +1878,20 @@ pub fn launch() -> Result<()> {
                         return Err("请先在语音草稿里解除窗口去向");
                     }
                     if cmd=="resident_save"{
-                        if session.private_context()||request["confirmed"]!=true||request["revision"]!=session.revision||
+                        if session.private_context()||!session.draft_origin(&request)||request["revision"]!=session.revision||
                             (!testing&&session.call(json!({"type":"foreground"}))?["active"]!=true){
                             return Err("请在已解锁的主窗口确认");
                         }
+                        let current=resident::enabled(&dir)?;
                         let on=request["enabled"].as_bool().ok_or("请选择启动方式")?;
+                        if cancelled||request["confirmed"]!=true||request["before"]!=current||current==on{
+                            return Err("启动方式已改变，请重新核对");
+                        }
                         resident::set(&dir,on)?;
                         session.light_pref=Some(resident::enabled(&dir)?);
-                        return session.snapshot();
+                        // No preference or editor snapshot on this channel.
+                        return Ok(json!({"nextLight":session.light_pref,"editorView":session.view.to_string(),
+                            "revision":session.revision}));
                     }
                     if matches!(cmd,"compact_open"|"standby_open"){
                         let seconds=if cmd=="standby_open"{

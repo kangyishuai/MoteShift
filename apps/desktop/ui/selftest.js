@@ -80,9 +80,7 @@ async function checkLocalView(){
     await denied('pickUpdate');
     await denied('update_choose',{choose:true,revision:state.revision,current:state.version,version:'1.2.3',digest:'1'.repeat(64)});
     check(state.nextLight===false,'default-resident');
-    await denied('resident_save',{revision:state.revision,enabled:true});
-    check((await api('resident_save',{confirmed:true,revision:state.revision,enabled:true})).nextLight===true,'next-resident');
-    check((await api('resident_save',{confirmed:true,revision:state.revision,enabled:false})).nextLight===false,'restore-resident');
+    await checkPreferenceReplies(check,denied);
     const service=state.preferences.services[0];
     page='settings';tab='service';render();
     check(!!$('#probeStatus')&&!!$('[data-action="addModelHost"]'),'service-list');
@@ -550,7 +548,8 @@ async function checkLocalView(){
     check((await api('destination_cancel',{token:'wrong'}))===null,'private-cancel');
     await denied('diagnostic_preview');
     await denied('history');
-    await denied('resident_save',{confirmed:true,revision:state.revision,enabled:true});
+    await denied('resident_save',{confirmed:true,revision:masked.revision,editorView:masked.editorView,before:false,enabled:true});
+    await denied('resident_status',{revision:masked.revision,editorView:masked.editorView});
     await denied('task_list');
     state=await api('private',{enabled:false});
     clearTasks();page='home';render();
@@ -934,4 +933,50 @@ async function checkPromptBridge(check,denied){
     state=await api('snapshot');
     check(objectSame(state.preferences,before)&&!state.draft,'template-reset');
     page=old;rememberedRange=null;badSelection=null;render();
+}
+
+// Synthetic workspace. Exercise the native startup marker and deliberately
+// release earlier settings replies after the renderer has moved on.
+async function checkPreferenceReplies(check,denied){
+    const old=state,read={revision:state.revision,editorView:state.editorView};
+    const toLight={...read,before:false,enabled:true,confirmed:true};
+    for(const change of [{confirmed:false},{editorView:'0'},{revision:read.revision+1},{before:true},{enabled:false}]){
+        await denied('resident_save',{...toLight,...change});
+    }
+    const reply=await api('resident_save',toLight);
+    check(reply.nextLight===true&&Object.keys(reply).sort().join(',')==='editorView,nextLight,revision','next-resident');
+    await denied('resident_save',toLight);
+    await denied('resident_status',{...read,editorView:'0'});
+    const observed=await api('resident_status',read);
+    check(observed.nextLight&&Object.keys(observed).length===3,'read-resident');
+    const back=await api('resident_save',{...toLight,before:true,enabled:false});
+    check(!back.nextLight&&!(await api('resident_status',read)).nextLight,'restore-resident');
+    page='settings';tab='general';render();
+    const c=prefStamp(),theme=$('#theme'),mic=$('#mic');
+    theme.value='dark';mic.value='computer';
+    check(residenceReceipt(c,reply),'resident-current');
+    showResidence(c,true);
+    check(theme===$('#theme')&&mic===$('#mic')&&theme.value==='dark'&&mic.value==='computer'&&
+        $('[data-action=residence]').textContent.includes('普通模式'),'resident-keep-form');
+    showResidence(c,false);
+    const next={...old,draft:'较早的内容',revision:c.revision+1};
+    for(const change of [{private:true},{locked:true},{editorView:'0'},{revision:next.revision},{enforced:true}]){
+        state={...old,...change,draft:''};
+        check(!residenceReceipt(c,reply)&&!applyPreferenceReceipt(c,next,false)&&!state.draft,'settings-stale');
+    }
+    state={...old,draft:'稍后的输入',edit:String(BigInt(c.edit)+1n),undo:true};
+    check(applyPreferenceReceipt(c,next,false)&&state.draft==='稍后的输入'&&state.undo&&state.edit!==c.edit,'settings-new-edit');
+    state=old;
+    const fields=settingsEdits(state.preferences);
+    render();restoreSettingsEdits(fields);
+    check($('#theme').value==='dark'&&$('#mic').value==='computer','settings-general-form');
+    tab='service';render();
+    $('#customPrompt').value='尚未保存的提示';
+    const writing=settingsEdits(state.preferences);
+    render();restoreSettingsEdits(writing);
+    check($('#customPrompt').value==='尚未保存的提示','settings-service-form');
+    state={...old,private:true};
+    render();restoreSettingsEdits(writing);
+    check($('#customPrompt')?.value!=='尚未保存的提示','settings-protected-form');
+    state=old;render();
 }
