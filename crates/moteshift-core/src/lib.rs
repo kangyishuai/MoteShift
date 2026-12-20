@@ -12,6 +12,7 @@ pub mod handoff;
 pub mod input;
 pub mod live;
 pub mod practice;
+pub mod soundcheck;
 pub mod standby;
 pub mod tap;
 pub mod timing;

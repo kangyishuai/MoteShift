@@ -146,6 +146,10 @@ class ScopeTests(unittest.TestCase):
         known = set(checks.table(self.files[checks.SCENARIOS], r"T\d\d", 5))
         items = {case["id"]: case for case in cases["cases"]}
         for name, key, changed in (
+            ("meter-single", "events", items["meter-silent"]["events"]),
+            ("meter-withdrawn", "scenario", "T07"),
+            ("meter-cutoff", "setup", "buffered"),
+            ("meter-no-release", "events", ["physical_press", "end_meter"]),
             ("batch-late", "events", items["batch-early"]["events"]),
             ("prompt-queued-error", "scenario", "T01"),
             ("phrase-lost", "setup", "idle"),

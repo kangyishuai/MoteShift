@@ -1,0 +1,338 @@
+//! Local RC003 signal check. This state machine accepts only aggregate
+//! numbers, never a sample buffer, service, destination or user text.
+//! The host owns one instance per confirmed editor and device generation.
+
+/// The native receiver stops taking new audio at this bound.
+pub const MAX_US: u64 = 6_000_000;
+/// Only 120-byte, 16 kHz mono frames of 240 samples are valid.
+pub const FRAME_SAMPLES: u64 = 240;
+const MAX_FRAMES: u64 = 400;
+const TAIL_US: u64 = 80_000;
+
+/// A measured, normally released stream. Silence is a valid observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reading {
+    /// Only complete frames belonging to this stream.
+    pub packets: u64,
+    /// Decoder's independent sample count.
+    pub samples: u64,
+    /// Largest absolute signed 16-bit amplitude.
+    pub peak: u64,
+    /// Samples with magnitude at least 32767.
+    pub clipped: u64,
+    /// Control start to first accepted audio notification.
+    pub first_us: Option<u64>,
+    /// Control start to physical release notification, excluding drain.
+    pub held_us: u64,
+    /// The adapter observed the exact normal release and closed the stream.
+    pub released: bool,
+}
+
+impl Reading {
+    /// The host separately checks identity, foreground and monotonic time.
+    pub fn consistent(self) -> bool {
+        if !self.released
+            || self.held_us >= MAX_US
+            || self.packets > MAX_FRAMES
+            || self.samples != self.packets * FRAME_SAMPLES
+            || self.peak > 32768
+            || self.clipped > self.samples
+            || (self.clipped > 0) != (self.peak >= 32767)
+        {
+            return false;
+        }
+        match self.first_us {
+            None => self.packets == 0 && self.peak == 0,
+            Some(at) => self.packets > 0 && at < MAX_US && at < self.held_us + TAIL_US,
+        }
+    }
+}
+
+/// Stages for one foreground check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// No Bluetooth action has been authorized yet.
+    Preview,
+    /// Verifying the selected device and its capabilities.
+    Connecting,
+    /// Wait for a physical press, without opening a computer mic.
+    Ready,
+    /// Waiting for samples and a valid release.
+    Measuring,
+    /// A report is available for this check only.
+    Complete(Reading),
+    /// Cancelled, expired, interrupted, or malformed. No report.
+    Stopped,
+}
+
+/// Events for this check, after the adapter has filtered unrelated jobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// The user confirmed the specific check.
+    Confirm,
+    /// Native checks of identity and profile succeeded.
+    Ready,
+    /// A valid physical start was observed.
+    Press,
+    /// Approximate local level. No waveform leaves the adapter.
+    Level(u8),
+    /// Normal end including the release evidence.
+    End(Reading),
+    /// Always retires this check, including its visible result.
+    Cancel,
+    /// Re-evaluate the deadline without changing a valid check.
+    Tick,
+}
+
+/// One monotonic clock in milliseconds, relative to preview creation.
+pub struct Check {
+    stage: Stage,
+    last: u64,
+    due: u64,
+    level: u8,
+}
+
+impl Default for Check {
+    fn default() -> Self {
+        Self {
+            stage: Stage::Preview,
+            last: 0,
+            due: 30_000,
+            level: 0,
+        }
+    }
+}
+
+impl Check {
+    /// Current safe result or progress.
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+    /// Local signal indicator, cleared at both terminal states.
+    pub fn level(&self) -> u8 {
+        self.level
+    }
+    /// Next deadline in milliseconds from preview creation.
+    pub fn deadline(&self) -> u64 {
+        self.due
+    }
+
+    /// Apply a single event. The caller must supply a fresh context check.
+    /// The only authorization edge is Preview -> Connecting. A repeated
+    /// click cannot produce a second start, even after failure.
+    pub fn apply(&mut self, at: u64, current: bool, event: Event) -> Stage {
+        if !current || at < self.last || at >= self.due || event == Event::Cancel {
+            self.stage = Stage::Stopped;
+            self.level = 0;
+            return self.stage;
+        }
+        self.last = at;
+        let (next, duration) = match (self.stage, event) {
+            (Stage::Stopped | Stage::Complete(_), _) | (_, Event::Tick) => return self.stage,
+            (Stage::Preview, Event::Confirm) => (Stage::Connecting, 40_000),
+            (Stage::Connecting, Event::Ready) => (Stage::Ready, 45_000),
+            // Audio is capped independently at six seconds in the native
+            // adapter. This larger budget allows bounded device teardown.
+            (Stage::Ready, Event::Press) => (Stage::Measuring, 15_000),
+            (Stage::Measuring, Event::Level(v)) if v <= 100 => {
+                self.level = v;
+                return self.stage;
+            }
+            (Stage::Measuring, Event::End(r)) if r.consistent() => (Stage::Complete(r), 60_000),
+            _ => (Stage::Stopped, 0),
+        };
+        self.stage = next;
+        self.due = at.saturating_add(duration);
+        self.level = 0;
+        next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn numbers() -> Reading {
+        Reading {
+            packets: 6,
+            samples: 1440,
+            peak: 712,
+            clipped: 0,
+            first_us: Some(125_000),
+            held_us: 230_000,
+            released: true,
+        }
+    }
+
+    #[test]
+    fn quiet_is_distinct_from_no_frames_and_release_is_mandatory() {
+        let valid = numbers();
+        let none = Reading {
+            packets: 0,
+            samples: 0,
+            first_us: None,
+            peak: 0,
+            ..valid
+        };
+        let full = Reading {
+            packets: 400,
+            samples: 96_000,
+            held_us: MAX_US - 1,
+            peak: 32768,
+            clipped: 1,
+            ..valid
+        };
+        for r in [
+            valid,
+            none,
+            full,
+            Reading { peak: 0, ..valid },
+            Reading {
+                first_us: Some(valid.held_us + TAIL_US - 1),
+                ..valid
+            },
+        ] {
+            assert!(r.consistent());
+        }
+        for r in [
+            Reading {
+                packets: 401,
+                samples: 96240,
+                ..full
+            },
+            Reading {
+                packets: u64::MAX,
+                ..valid
+            },
+            Reading {
+                samples: 1439,
+                ..valid
+            },
+            Reading {
+                peak: 32769,
+                ..full
+            },
+            Reading {
+                clipped: 96_001,
+                ..full
+            },
+            Reading {
+                peak: 32767,
+                ..valid
+            },
+            Reading {
+                clipped: 1,
+                ..valid
+            },
+            Reading {
+                first_us: None,
+                ..valid
+            },
+            Reading {
+                first_us: Some(1),
+                ..none
+            },
+            Reading {
+                first_us: Some(valid.held_us + TAIL_US),
+                ..valid
+            },
+            Reading {
+                first_us: Some(MAX_US),
+                ..full
+            },
+            Reading {
+                held_us: MAX_US,
+                ..full
+            },
+            Reading {
+                held_us: u64::MAX,
+                ..valid
+            },
+            Reading {
+                released: false,
+                ..valid
+            },
+        ] {
+            assert!(!r.consistent(), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn deadlines_and_authority_apply_at_every_step() {
+        let mut c = Check::default();
+        for (i, event) in [
+            Event::Confirm,
+            Event::Ready,
+            Event::Press,
+            Event::Level(87),
+            Event::End(numbers()),
+            Event::Tick,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut expired = Check { ..c };
+            assert_eq!(expired.apply(c.deadline(), true, event), Stage::Stopped);
+            let mut revoked = Check { ..c };
+            assert_eq!(revoked.apply(i as u64, false, event), Stage::Stopped);
+            assert_eq!(
+                revoked.apply(i as u64 + 1, true, Event::Confirm),
+                Stage::Stopped
+            );
+            c.apply(i as u64, true, event);
+        }
+        assert_eq!(c.stage(), Stage::Complete(numbers()));
+        assert_eq!(c.level(), 0);
+        assert_eq!(c.apply(0, true, Event::Tick), Stage::Stopped);
+    }
+
+    #[test]
+    fn all_short_orders_require_confirmation_press_and_release_in_order() {
+        // Independent trace oracle. Only confirm, ready, press, zero or
+        // more levels, then one normal end can produce a visible result.
+        let events = [
+            Event::Confirm,
+            Event::Ready,
+            Event::Press,
+            Event::Level(45),
+            Event::End(numbers()),
+            Event::Cancel,
+            Event::End(Reading {
+                released: false,
+                ..numbers()
+            }),
+        ];
+        for mut code in 0..events.len().pow(6) {
+            let mut c = Check::default();
+            let mut prefix = 0;
+            let mut starts = 0;
+            let mut cancelled = false;
+            for step in 0..6 {
+                let event = events[code % events.len()];
+                code /= events.len();
+                if event == Event::Cancel {
+                    cancelled = true;
+                }
+                if prefix < 4 {
+                    prefix = match (prefix, event) {
+                        (0, Event::Confirm) => 1,
+                        (1, Event::Ready) => 2,
+                        (2, Event::Press) | (3, Event::Level(_)) => 3,
+                        (3, Event::End(m)) if m.released => 4,
+                        _ => 5,
+                    };
+                }
+                let previous = c.stage();
+                let got = c.apply(step, true, event);
+                if got == Stage::Connecting && previous == Stage::Preview {
+                    starts += 1;
+                }
+                assert!(starts <= 1);
+                assert_eq!(got == Stage::Complete(numbers()), prefix == 4 && !cancelled);
+                if cancelled {
+                    assert_eq!(got, Stage::Stopped);
+                }
+            }
+        }
+    }
+}

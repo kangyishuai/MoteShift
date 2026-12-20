@@ -357,10 +357,10 @@ kbd{white-space:nowrap}
 .routine-path span{border-radius:8px;background:var(--wash);padding:.35rem .6rem;font-size:.9rem;color:var(--accent2)}
 @media(max-width:46rem){.stepEditor .line{flex-wrap:wrap}.stepEditor .line>select{flex:1 1 8rem}}
 
-dialog:has(#sendReview,#letterSheet,#cleanupOffer,#openApplication,#draftCompare,#promptSheet,#historyPane,#restoreSheet,#hintChoices,#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
-dialog:has(#sendReview,#letterSheet,#cleanupOffer,#openApplication,#draftCompare,#promptSheet,#historyPane,#restoreSheet,#hintChoices,#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
-dialog:has(#sendReview,#letterSheet,#cleanupOffer,#openApplication,#draftCompare,#promptSheet,#historyPane,#restoreSheet,#hintChoices,#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
-dialog:has(#sendReview,#letterSheet,#cleanupOffer,#openApplication,#draftCompare,#promptSheet,#historyPane,#restoreSheet,#hintChoices,#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
+dialog:has(#sendReview,#letterSheet,#cleanupOffer,#openApplication,#draftCompare,#promptSheet,#historyPane,#restoreSheet,#hintChoices,#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#soundPanel,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
+dialog:has(#sendReview,#letterSheet,#cleanupOffer,#openApplication,#draftCompare,#promptSheet,#historyPane,#restoreSheet,#hintChoices,#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#soundPanel,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
+dialog:has(#sendReview,#letterSheet,#cleanupOffer,#openApplication,#draftCompare,#promptSheet,#historyPane,#restoreSheet,#hintChoices,#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#soundPanel,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
+dialog:has(#sendReview,#letterSheet,#cleanupOffer,#openApplication,#draftCompare,#promptSheet,#historyPane,#restoreSheet,#hintChoices,#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#soundPanel,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
 @media(max-height:30rem){dialog:has(#sendReview,#letterSheet,#cleanupOffer,#openApplication,#draftCompare,#promptSheet,#historyPane,#restoreSheet,#hintChoices,#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:block;max-height:none}}
 
 #deckKeys{cursor:pointer}
@@ -719,3 +719,25 @@ dialog:has(#letterSheet,#sendReview){width:39rem;max-width:94vw}
 
 #peerBanner .tip,#peerBanner .alert{margin-bottom:.65rem}
 #sendReview .fingerprint{font-variant-numeric:tabular-nums}
+
+dialog:has(#soundPanel) .dialog-body>.spread{flex-wrap:nowrap;gap:.42rem}
+dialog:has(#soundPanel) #modalError:empty{display:none}
+@media(max-width:46rem),(max-height:680px){
+ dialog:has(#soundPanel) .dialog-body>.spread,dialog:has(#soundPanel) .dialog-body>.actions{
+   padding:min(.55rem,3vw) min(1rem,4vw);flex:none}
+ dialog:has(#soundPanel) .dialog-body>.stack{padding:.45rem min(1rem,4vw) .7rem}
+ dialog:has(#soundPanel) .dialog-body>.actions{gap:.35rem}
+ dialog:has(#soundPanel) .dialog-body>.actions button{min-height:2.25rem;padding:.4rem .62rem}
+}
+#soundPhase{font-size:1.35rem;line-height:1.36}
+.sound-gauge{background:var(--input);border:1px solid var(--line);border-radius:12px;padding:1rem}
+.sound-gauge .spread>span:first-child{font-size:.9rem;color:var(--sub)}
+#soundPanel meter{display:block;width:100%;height:.8rem;margin-top:.85rem;accent-color:var(--accent);appearance:none;
+ background:var(--line);border-radius:1rem}
+#soundPanel meter::-webkit-meter-bar{background:var(--line);border:none;border-radius:1rem}
+#soundPanel meter::-webkit-meter-optimum-value{background:var(--accent);border-radius:1rem}
+.sound-numbers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem 1rem;margin:0}
+.sound-numbers>div{padding-block:.65rem;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.sound-numbers dt{color:var(--sub);font-size:.84rem}
+.sound-numbers dd{margin:.26rem 0 0;color:var(--ink);font-weight:640;font-variant-numeric:tabular-nums}
+@media(max-width:32rem){.sound-numbers{grid-template-columns:1fr}}

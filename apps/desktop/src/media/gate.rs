@@ -198,6 +198,7 @@ impl Gate {
             matches!(
                 p.service.as_str(),
                 "@battery"
+                    | "@soundcheck"
                     | "@realtime"
                     | "@stream-preview"
                     | "@practice-report"
@@ -303,6 +304,9 @@ impl Gate {
             }
             Some("equipment_drop") => {
                 self.invalidate(false, |p| p.service == "@equipment" && r["token"] == p.job)
+            }
+            Some("soundcheck_drop") => {
+                self.invalidate(false, |p| p.service == "@soundcheck" && r["token"] == p.job)
             }
             Some("battery_drop") => {
                 self.invalidate(false, |p| p.service == "@battery" && r["token"] == p.job)

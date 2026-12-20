@@ -49,7 +49,7 @@ static bool syncSignal(Signal *s,int16_t predicted,unsigned index) {
 static bool signalTest(void) {
     const uint8_t packet[]={0x11,0x92,0x77,0x00,0x08,0x88,0xad,0xf0};
     const int decoded[]={1,2,1,4,15,45,49,52,55,52,50,48,37,14,-32,-26};
-    Signal s={0};
+    Signal s={0,0,0,0,0,0};
     for (unsigned i=0; i<sizeof(packet); i++) {
         if (decodeCode(&s,packet[i]>>4)!=decoded[2*i]) return false;
         if (decodeCode(&s,packet[i]&15)!=decoded[2*i+1]) return false;

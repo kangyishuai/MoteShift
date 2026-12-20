@@ -54,6 +54,23 @@ async function checkLocalView(){
     showGuide();
     check(!!$('#guide [data-key=pairing]')&&!$('#guide [data-key=practice]'),'guide-action');
     dismiss();
+    soundPanel={};
+    const soundKey=down=>voiceKey(new KeyboardEvent(down?'keydown':'keyup',{code:'F5',key:'F5',cancelable:true}),down);
+    check(soundKey(true),'sound-hold');
+    soundPanel=null;
+    check(soundKey(false)&&!soundKey(false),'sound-release');
+    const sampleCheck={released:true,first_us:165100,held_us:3705000,packets:236,samples:56640,peak:32768,clipped:1};
+    check(soundReading(sampleCheck)&&soundResult(sampleCheck).includes('3.540 秒')&&
+        soundResult(sampleCheck).includes('165.1 毫秒'),'meter-local-facts');
+    check(!soundReading({...sampleCheck,held_us:6000000})&&!soundReading({...sampleCheck,released:false})&&
+        !soundReading({...sampleCheck,body:'not permitted'})&&!soundReading({...sampleCheck,packets:235}),'meter-failed-shape');
+    const quietCheck={...sampleCheck,peak:0,clipped:0};
+    const emptyCheck={...quietCheck,first_us:null,packets:0,samples:0};
+    check(soundReading(quietCheck)&&soundReading(emptyCheck)&&soundResult(quietCheck).includes('静音')&&
+        soundResult(emptyCheck).includes('未收到音频包'),'meter-empty-distinct');
+    await denied('soundcheck_prepare',{revision:state.revision,editorView:state.editorView});
+    await denied('soundcheck_confirm',{token:'none',revision:state.revision,editorView:state.editorView,permission:false,confirmed:true});
+    await api('soundcheck_drop',{token:'none'});
     await denied('equipment_prepare',{revision:state.revision});
     await denied('equipment_check',{token:'closed',confirmed:true,revision:state.revision});
     check(accessLabel('denied')==='已拒绝'&&accessLabel('undecided')==='尚未决定'&&deviceAccessLabel({radioAccess:'restricted'},'bluetooth')==='受系统限制','audio-permission');

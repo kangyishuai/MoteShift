@@ -17,7 +17,7 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const urgentAudio=new Map();
 function native(type,data={}){
-    const key=type==='peer_letter_drop'?data.approval:type==='voice_unlist'?data.list:type==='voice_cancel'?data.job:['live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','peer_decline','segments_drop','history_drop','prompt_drop'].includes(type)?data.token:['task_command_drop','task_window_drop','task_open_drop'].includes(type)?data.owner:null;
+    const key=type==='peer_letter_drop'?data.approval:type==='voice_unlist'?data.list:type==='voice_cancel'?data.job:['live_drop','editor_drop','battery_drop','soundcheck_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','peer_decline','segments_drop','history_drop','prompt_drop'].includes(type)?data.token:['task_command_drop','task_window_drop','task_open_drop'].includes(type)?data.owner:null;
     if(!key)return postNative(type,data,false);
     const id=type+'-'+key;
     if(urgentAudio.has(id))return urgentAudio.get(id);
@@ -29,9 +29,9 @@ function native(type,data={}){
 }
 const postNative=(type,data,retire)=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','peer_decline','segments_drop','history_drop','prompt_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_open_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop_letter','peer_letter_drop','peer_stop'].includes(type);
+    const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','soundcheck_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','peer_decline','segments_drop','history_drop','prompt_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_open_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop_letter','peer_letter_drop','peer_stop'].includes(type);
     if(!retire&&!['practice_stop','routine_stop','player_stop','speech_stop','emergency','lock','task_abort'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
-    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:['practice_summary','voice_adopt','voice_group_adopt','undo_draft','clear_draft','private_erase','correct_apply','draft_check','draft','save','private','resident_save','resident_status','task_open_prepare','task_open_confirm','segments_review','segments_apply','voice_state','peer_letter_review','peer_adopt','peer_discard','peer_state','peer_stop_letter','peer_preview','peer_confirm'].includes(type)?6000:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
+    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:['practice_summary','soundcheck_prepare','soundcheck_confirm','voice_adopt','voice_group_adopt','undo_draft','clear_draft','private_erase','correct_apply','draft_check','draft','save','private','resident_save','resident_status','task_open_prepare','task_open_confirm','segments_review','segments_apply','voice_state','peer_letter_review','peer_adopt','peer_discard','peer_state','peer_stop_letter','peer_preview','peer_confirm'].includes(type)?6000:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
     calls.set(id,{resolve,reject,timeout});
     window.ipc.postMessage(JSON.stringify({...data,inventory:inventoryVersion.toString(),type,seq:id}));
 });
@@ -65,6 +65,7 @@ window.moteReceive=payload=>{
     if(payload.type==='historyEnded'||payload.type==='historyChecked'){historyNotice(payload);return;}
     if(payload.type==='inventoryChange'){inventoryChanged(payload);return;}
     if(payload.type==='editorReview'||payload.type==='editorDone'){editorNotice(payload);return;}
+    if(payload.type==='soundcheck'){soundEvent(payload);return;}
     if(payload.type==='audioReport'){equipmentReply(payload);return;}
     if(payload.type==='checked'){checkReply(payload);return;}
     if(payload.type==='keyProfile'){applySource(payload.profile);return;}
@@ -139,6 +140,7 @@ function confirmDialog(name,body,accept,run,destructive=false,owner=null){
     if(taskWindow&&owner!=='task-window')forgetTaskWindow();
     if(inventoryFollow&&owner!=='inventory')endInventory();
     if(batterySheet&&owner!=='battery')closeBattery();
+    if(soundPanel&&owner!=='soundcheck')closeSound();
     if(editorShare&&owner!=='editor')clearEditorShare();
     if(commandPanel&&owner!=='command')closeCommand();
     if(correctionPermit)dropCorrection();
@@ -153,12 +155,12 @@ function confirmDialog(name,body,accept,run,destructive=false,owner=null){
     if(!dom.dialog.open)dom.dialog.showModal();
     newDialogFocus();
 }
-function dismiss(){closeTemplate();closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(outgoingView)cancelTransfer();if(letterView)closeLetter();if(cleanupView)closeCleanup();if(appOpening)cancelOpening();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
-dom.dialog.addEventListener('cancel',()=>{closeTemplate();closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(outgoingView)cancelTransfer();if(letterView)closeLetter();if(cleanupView)closeCleanup();if(appOpening)cancelOpening();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
+function dismiss(){closeTemplate();closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(outgoingView)cancelTransfer();if(letterView)closeLetter();if(cleanupView)closeCleanup();if(appOpening)cancelOpening();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(soundPanel)closeSound();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
+dom.dialog.addEventListener('cancel',()=>{closeTemplate();closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(outgoingView)cancelTransfer();if(letterView)closeLetter();if(cleanupView)closeCleanup();if(appOpening)cancelOpening();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(soundPanel)closeSound();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
     closeTemplate();closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();forgetFlowSheet();dropEquipment();
-    if(rehearsal)endRehearsal();if(outgoingView)cancelTransfer();if(letterView)closeLetter();if(cleanupView)closeCleanup();if(appOpening)cancelOpening();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();
+    if(rehearsal)endRehearsal();if(outgoingView)cancelTransfer();if(letterView)closeLetter();if(cleanupView)closeCleanup();if(appOpening)cancelOpening();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(soundPanel)closeSound();if(editorShare)clearEditorShare();
     if(commandPanel)closeCommand();
     if(livePrompt)closeLivePrompt();
     focusCycle++;cancelGestures();
@@ -201,6 +203,7 @@ function cover(){
     render();
 }
 function render(){
+    if(soundPanel&&(state?.private||state?.locked||!soundHere(soundPanel))){closeSound();if($('#soundPanel'))dismiss();}
     if(state?.private||state?.locked){closeCleanup();cleanupRead=null;if(reconciliation)forgetDraftRecovery();pendingRecall=null;restorePending=null;restoreReload=false;}
     if(templateSheet&&(state.private||state.locked||state.revision!==templateSheet.revision||state.edit!==templateSheet.edit))dismiss();
     if(historySheet&&!historyCurrent(historySheet))dismiss();
@@ -312,7 +315,7 @@ function home(){
 }
 function remote(){
     const p=state.preferences;
-    return title('遥控器','轻按图上的位置查看键位。系统原键可能仍有作用。',btn('rehearse','屏幕演练','remote','',state.private?'disabled':'')+btn('practice','练习按键','play','primary'))+
+    return title('遥控器','轻按图上的位置查看键位。系统原键可能仍有作用。',btn('soundCheck','本地试音','voice','',state.private||!state.monitored?'disabled':'')+btn('rehearse','屏幕演练','remote','',state.private?'disabled':'')+btn('practice','练习按键','play','primary'))+
     '<div class="cols remote-detail"><section class="panel stack"><div class="spread"><h2>'+h(positionNames[chosen])+'</h2>'+badge('前台面板')+'</div>'+
     keyEditor()+
     '<div class="split"></div><div class="line">'+field('双击间隔（毫秒）',input('double',p.double_ms,'','type="number" min="150" max="500"'))+field('长按阈值（毫秒）',input('hold',p.hold_ms,'','type="number" min="300" max="1500"'))+'</div>'+
@@ -445,7 +448,7 @@ const actions={
     private:choosePrivacy,
     ...switchActions(),
     equipmentSource:()=>audioSettings('general'),equipmentService:()=>audioSettings('service'),equipmentCable:()=>audioSettings('cable'),
-    guide:inspectGuide,guideNext,help:b=>openSystemSetting(b.dataset.key),launch:openAssistant,reloadApps:apps,
+    soundCheck:offerSound,guide:inspectGuide,guideNext,help:b=>openSystemSetting(b.dataset.key),launch:openAssistant,reloadApps:apps,
     ...layerActions(),
     timing:()=>saveKeyPart('timing',()=>update({double_ms:Number($('#double').value),hold_ms:Number($('#hold').value)})),
     generalSave:()=>update({theme:$('#theme').value,scale:Number($('#scale').value),microphone:$('#mic').value,reduce_motion:$('#motion').checked}),
@@ -561,7 +564,7 @@ let pressed=null,pendingTap=null,voiceHeld=false;
 // Keep its release here even when capture ends between the two edges.
 function voiceKey(e,down){
     if(e.code!=='F5'&&e.key!=='F5')return false;
-    const captured=liveOwner||livePrompt||page==='cable'&&patch.active||
+    const captured=soundPanel||liveOwner||livePrompt||page==='cable'&&patch.active||
         page==='voice'&&voiceStatus.phase!=='idle'&&state?.preferences?.microphone==='remote';
     if(!captured&&(!voiceHeld||down&&!e.repeat)){voiceHeld=false;return false;}
     voiceHeld=down;

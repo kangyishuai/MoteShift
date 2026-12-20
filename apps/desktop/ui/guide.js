@@ -48,10 +48,12 @@ function checklist(data,d){
         const permission=single&&mac&&d.bluetooth!==true;
         add('遥控器麦克风',!single?'等待连接':permission?'蓝牙 · '+accessLabel(d.radioAccess):'待试用',
             !single?'连接后再试，或在设置中手动改为电脑麦克风。':permission?
-            '配对和允许轻遥使用蓝牙是两件事。第一次主动准备听写时，系统可能请求授权。':
+            '配对和允许轻遥使用蓝牙是两件事。可从本地试音单独申请蓝牙权限。':
             '先核对识别服务。之后在语音草稿页准备听写，看到提示再按住语音键。',
             permission?'蓝牙权限':'查看音源',permission?'bluetooth':'general');
     }
+    if(single&&data.monitored)add('只试遥控器','可选检查',
+        '用一小段话检查按住收音和松键。无需配置识别服务，不会使用电脑麦克风。','本地试音','soundCheck');
     if(data.monitored)add('电脑音频设备','可选检查','单独确认后查看系统列出的输入和输出及默认格式。不打开录音或播放流。','核对设备','equipment');
     const service=p.services.find(v=>v.kind==='asr'&&v.id===p.selected.asr);
     if(!service||data.asrStatus==='missing')add('语音识别','未选择','选择一个识别服务。没有服务时仍可在本机手动编辑。','选择服务','services');
@@ -111,6 +113,7 @@ async function guideNext(b){
     }
     if(k==='equipment'){await offerAudioCheck();return;}
     if(k==='practice'){practice();return;}
+    if(k==='soundCheck'){await offerSound();return;}
     if(['privacy','general','services','remote','voice'].includes(k)){
         guideLocation(k==='services'?'service':k);return;
     }

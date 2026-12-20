@@ -4,6 +4,7 @@
 #include <mmddk.h>
 #include <sapi.h>
 #include <atomic>
+#include "../../SoundCheck.h"
 #include <thread>
 #include <chrono>
 #include <memory>
@@ -90,7 +91,8 @@ struct Recording {
         pcm.clear();
     }
 
-    bool feedOnly=false,batteryOnly=false;
+    bool feedOnly=false,batteryOnly=false,checking=false;
+    MSCheckDecision checkDecision;
     int holdSeconds=45;
     std::chrono::steady_clock::time_point armedAt=std::chrono::steady_clock::now();
     uint32_t sequence=0;
@@ -106,11 +108,13 @@ struct Recording {
     }
     void state(std::wstring_view phase,std::wstring_view label,int level=0) const {
         JsonObject event;
-        put(event,L"type",L"capture");put(event,L"phase",phase);put(event,L"job",job);
-        put(event,L"label",label);event.SetNamedValue(L"level",JsonValue::CreateNumberValue(level));
+        put(event,L"type",checking?L"soundcheck":L"capture");put(event,L"phase",phase);put(event,L"job",job);
+        if(!checking)put(event,L"label",label);
+        event.SetNamedValue(L"level",JsonValue::CreateNumberValue(level));
         send(event);
     }
     void revoke() noexcept{
+        if(checking&&!checkDecision.stop())return;
         if(cancelled.exchange(true)||!feedOnly)return;
         // May run on a PnP callback thread without a COM apartment. The
         // Rust job is hex only. Never touch the PCM vector on this path.
@@ -144,6 +148,7 @@ struct Recording {
         erase();if(!cancelled&&active())send(event);else revoke();
     }
     void deliver(){
+        if(checking){abort(L"试音不交付音频");return;}
         if(feedOnly){
             if(cancelled||!active()||!sequence){abort(L"转接已取消");return;}
             JsonObject event;put(event,L"type",L"feedFinish");put(event,L"job",job);
@@ -281,6 +286,20 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
     if(kind==L"speech_stop"){
         return stopReading()?done():error(L"未确认停读");
     }
+    if(kind==L"soundcheck_idle"){
+        auto response=done();
+        response.SetNamedValue(L"idle",JsonValue::CreateBooleanValue(!capture||capture->finished.load()));
+        return response;
+    }
+    if(kind==L"soundcheck_stop"){
+        // Keep the capture slot until the worker has dropped subscriptions.
+        auto response=done();
+        if(capture&&capture->checking&&capture->job==request.GetNamedString(L"job",L"").c_str()){
+            capture->revoke();
+            response.SetNamedValue(L"pending",JsonValue::CreateBooleanValue(!capture->finished.load()));
+        }
+        return response;
+    }
     if(kind==L"battery_stop"){
         if(capture&&capture->batteryOnly&&capture->job==request.GetNamedString(L"job",L"").c_str()){
             // This read has no audio inputs or notification subscriptions.
@@ -295,7 +314,7 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
         return stopReading()?done():error(L"未确认停读");
     }
     if(kind==L"voice_finish"){
-        if(!capture||capture->batteryOnly||capture->finished||capture->cancelled||capture->job!=request.GetNamedString(L"job",L"").c_str())
+        if(!capture||capture->batteryOnly||capture->checking||capture->finished||capture->cancelled||capture->job!=request.GetNamedString(L"job",L"").c_str())
             return error(L"本次电脑麦克风已结束");
         ULONGLONG empty=0;
         if(!capture->finishAt.compare_exchange_strong(empty,GetTickCount64()))return error(L"正在收尾");
@@ -311,6 +330,14 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
             ?done():error(L"朗读失败");
     }
     if(!isFront() || (capture&&!capture->finished))return error(L"请回到轻遥并等待上一段停止");
+    if(kind==L"soundcheck_start"){
+        if(speaker&&speaker->WaitUntilDone(0)!=S_OK)return error(L"请先结束朗读");
+        auto test=std::make_shared<Recording>(callback,std::wstring(request.GetNamedString(L"job")));
+        test->checking=true;
+        capture=test;
+        mote_ble::start(test);
+        return done();
+    }
     if(kind==L"battery_start"){
         if(speaker&&speaker->WaitUntilDone(0)!=S_OK)return error(L"请先结束朗读");
         auto power=std::make_shared<Recording>(callback,std::wstring(request.GetNamedString(L"job")));

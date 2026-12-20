@@ -1793,6 +1793,165 @@
       }
     },
     {
+      "id": "meter-single",
+      "rule": "audio",
+      "scenario": "T07",
+      "context": "已核对设备，按住后收到正常松键，重复结束不再出第二份结果",
+      "setup": "soundcheck",
+      "events": [
+        "confirm_meter",
+        "verified",
+        "physical_press",
+        "meter_value",
+        "end_meter",
+        "end_meter"
+      ],
+      "expect": {
+        "authorizations": 1,
+        "reports": 1,
+        "nonzero": 1,
+        "retired": 0
+      }
+    },
+    {
+      "id": "meter-withdrawn",
+      "rule": "audio",
+      "scenario": "T34",
+      "context": "按住期间撤销本轮，晚来的音量、结束和确认不能再开始",
+      "setup": "soundcheck",
+      "events": [
+        "confirm_meter",
+        "verified",
+        "physical_press",
+        "cancel_meter",
+        "meter_value",
+        "end_meter",
+        "confirm_meter"
+      ],
+      "expect": {
+        "authorizations": 1,
+        "reports": 0,
+        "nonzero": 0,
+        "retired": 1
+      }
+    },
+    {
+      "id": "meter-device-changed",
+      "rule": "audio",
+      "scenario": "T07",
+      "context": "换成同型号设备后旧试音结果作废",
+      "setup": "soundcheck",
+      "events": [
+        "confirm_meter",
+        "verified",
+        "physical_press",
+        "revoke_meter",
+        "end_meter"
+      ],
+      "expect": {
+        "authorizations": 1,
+        "reports": 0,
+        "nonzero": 0,
+        "retired": 1
+      }
+    },
+    {
+      "id": "meter-silent",
+      "rule": "audio",
+      "scenario": "T07",
+      "context": "正常松开但收到的信号都静音，只报告静音",
+      "setup": "soundcheck",
+      "events": [
+        "confirm_meter",
+        "verified",
+        "physical_press",
+        "quiet_meter"
+      ],
+      "expect": {
+        "authorizations": 1,
+        "reports": 1,
+        "nonzero": 0,
+        "retired": 0
+      }
+    },
+    {
+      "id": "meter-no-press",
+      "rule": "audio",
+      "scenario": "T07",
+      "context": "没有实体起流通知，不能确认非静音",
+      "setup": "soundcheck",
+      "events": [
+        "confirm_meter",
+        "verified",
+        "end_meter"
+      ],
+      "expect": {
+        "authorizations": 1,
+        "reports": 0,
+        "nonzero": 0,
+        "retired": 1
+      }
+    },
+    {
+      "id": "meter-no-release",
+      "rule": "audio",
+      "scenario": "T07",
+      "context": "设备没有正常松键，本机不能报告成功",
+      "setup": "soundcheck",
+      "events": [
+        "confirm_meter",
+        "verified",
+        "physical_press",
+        "invalid_release",
+        "end_meter"
+      ],
+      "expect": {
+        "authorizations": 1,
+        "reports": 0,
+        "nonzero": 0,
+        "retired": 1
+      }
+    },
+    {
+      "id": "meter-cutoff",
+      "rule": "audio",
+      "scenario": "T07",
+      "context": "超过单段计量时限，正常结束也不能作为有效结果",
+      "setup": "soundcheck",
+      "events": [
+        "confirm_meter",
+        "verified",
+        "physical_press",
+        "too_long"
+      ],
+      "expect": {
+        "authorizations": 1,
+        "reports": 0,
+        "nonzero": 0,
+        "retired": 1
+      }
+    },
+    {
+      "id": "meter-expired",
+      "rule": "audio",
+      "scenario": "T34",
+      "context": "停留在确认页直到过期，再确认不会启动",
+      "setup": "soundcheck",
+      "events": [
+        "timeout_meter",
+        "confirm_meter",
+        "verified",
+        "physical_press",
+        "end_meter"
+      ],
+      "expect": {
+        "authorizations": 0,
+        "reports": 0,
+        "nonzero": 0,
+        "retired": 1
+      }
+    },
+    {
       "id": "launch-cancel-early",
       "rule": "audio",
       "scenario": "T34",

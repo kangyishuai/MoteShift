@@ -235,7 +235,79 @@ fn launch(events: &[&str]) -> Result<Counts> {
     Ok(counts)
 }
 
+// Count actual state transitions. The meter cannot measure service traffic
+// or native hardware, so no such counters are asserted by these cases.
+fn soundcheck(events: &[&str]) -> Result<Counts> {
+    use moteshift_core::soundcheck::{Check, Event, Reading, Stage};
+    let mut counts = Counts::from([
+        ("authorizations", 0),
+        ("reports", 0),
+        ("nonzero", 0),
+        ("retired", 0),
+    ]);
+    let mut test = Check::default();
+    let sample = Reading {
+        packets: 4,
+        samples: 960,
+        peak: 401,
+        clipped: 0,
+        first_us: Some(140000),
+        held_us: 220000,
+        released: true,
+    };
+    let mut now = 0;
+    let mut current = true;
+    for &edge in events {
+        now += 1;
+        let event = match edge {
+            "confirm_meter" => Event::Confirm,
+            "verified" => Event::Ready,
+            "physical_press" => Event::Press,
+            "meter_value" => Event::Level(50),
+            "end_meter" => Event::End(sample),
+            "quiet_meter" => Event::End(Reading { peak: 0, ..sample }),
+            "invalid_release" => Event::End(Reading {
+                released: false,
+                ..sample
+            }),
+            "too_long" => Event::End(Reading {
+                held_us: 6_000_000,
+                ..sample
+            }),
+            "revoke_meter" => {
+                current = false;
+                Event::Tick
+            }
+            "cancel_meter" => Event::Cancel,
+            "timeout_meter" => {
+                now = test.deadline();
+                Event::Tick
+            }
+            _ => return Err("unknown sound check step"),
+        };
+        let before = test.stage();
+        let after = test.apply(now, current, event);
+        if after != before {
+            match after {
+                Stage::Connecting => increment(&mut counts, "authorizations"),
+                Stage::Complete(value) => {
+                    increment(&mut counts, "reports");
+                    if value.peak != 0 {
+                        increment(&mut counts, "nonzero");
+                    }
+                }
+                Stage::Stopped => increment(&mut counts, "retired"),
+                _ => {}
+            }
+        }
+    }
+    Ok(counts)
+}
+
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
+    if setup == "soundcheck" {
+        return soundcheck(events);
+    }
     if setup == "voice_offer" {
         return launch(events);
     }

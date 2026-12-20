@@ -367,6 +367,7 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
         JsonObject profile;profile.SetNamedValue(L"activeRender",JsonValue::CreateBooleanValue(true));
         return profile;
     }
+    if(kind==L"soundcheckTest")return ms_meter_test()?done():error(L"试音检查失败");
     if(kind==L"batteryTest")return ms_battery_test()?done():error(L"电量自测失败");
     if(kind==L"reportTest")return reportTest(request,check);
     if(kind==L"guardTest"){
@@ -386,7 +387,7 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
     if(kind==L"practiceStop"){return mote_practice::stop()?done():error(L"未确认释放，请退出轻遥");}
     if(kind==L"ping") return signalTest()?done():error(L"解码检查失败");
     if(kind==L"vaultGet"||kind==L"vaultSet"||kind==L"vaultForget")return credential(request);
-    if(kind==L"foreground"||kind==L"inputs"||kind==L"inputs_clear"||kind==L"speech_stop"||kind==L"voice_start"||kind==L"voice_finish"||kind==L"voice_cancel"||kind==L"battery_start"||kind==L"battery_stop"||kind==L"speak")
+    if(kind==L"foreground"||kind==L"inputs"||kind==L"inputs_clear"||kind==L"speech_stop"||kind==L"voice_start"||kind==L"voice_finish"||kind==L"voice_cancel"||kind==L"battery_start"||kind==L"battery_stop"||kind==L"soundcheck_start"||kind==L"soundcheck_stop"||kind==L"soundcheck_idle"||kind==L"speak")
         return voiceAction(request,callback);
     if(kind==L"invalidate"){clearInventory();return done();}
     if(kind==L"keyContext"||kind==L"keyStamp"){
