@@ -287,11 +287,11 @@ kbd{white-space:nowrap}
 .routine-path span{border-radius:8px;background:var(--wash);padding:.35rem .6rem;font-size:.9rem;color:var(--accent2)}
 @media(max-width:46rem){.stepEditor .line{flex-wrap:wrap}.stepEditor .line>select{flex:1 1 8rem}}
 
-dialog:has(#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
-dialog:has(#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
-dialog:has(#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
-dialog:has(#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
-@media(max-height:30rem){dialog:has(#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:block;max-height:none}}
+dialog:has(#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
+dialog:has(#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
+dialog:has(#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
+dialog:has(#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
+@media(max-height:30rem){dialog:has(#wordSheet,#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:block;max-height:none}}
 
 #deckKeys{cursor:pointer}
 #deckKeys:focus{outline:3px solid var(--ring);background:var(--wash)}
@@ -530,3 +530,22 @@ dialog:has(#workflowSheet){max-width:min(94vw,55rem);width:55rem}
  #flowDetails{max-height:none;overflow:visible}
 }
 @media(forced-colors:active){.workflow-menu button[aria-pressed=true]{border:2px solid Highlight}}
+
+#wordPanel .spread,.word-project,.word-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem}
+.word-project,.word-toolbar{padding:.2rem 0}
+.word-project{border-bottom:1px solid var(--line);padding-bottom:1.1rem}
+.word-project select,.word-toolbar input{flex:1 1 13rem}
+#wordPanel .word-pages{margin-top:.65rem}
+.word-item{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;border-bottom:1px solid var(--line);padding:.5rem .05rem}
+.word-item>small{min-width:1.7rem;text-align:center;font-variant-numeric:tabular-nums}
+.word-pair{flex:1 1 12rem;display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;min-width:0}
+.word-pair>bdi{overflow-wrap:anywhere;white-space:pre-wrap;max-width:100%;unicode-bidi:isolate}
+.word-pair>bdi:last-child{color:var(--accent2);font-weight:610}
+.word-pair svg{color:var(--muted)}
+.word-pair>small{border-radius:.4rem;padding:.08rem .46rem;background:var(--rail)}
+.word-item>.actions{margin-left:auto;gap:.22rem}
+.word-item>.actions button{min-height:2.05rem;min-width:2.05rem;padding:.32rem}
+.word-review .word-item{padding:.5rem 0}
+#wordProof{overflow-wrap:anywhere}
+#wordSheet .tip.limit{white-space:pre-wrap}
+dialog:has(#wordSheet){max-width:min(95vw,41rem)}

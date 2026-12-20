@@ -62,7 +62,7 @@
 
 | 需求 | 标记 | 当前入口或限制 | 仍要核对 | 场景 |
 |---|---|---|---|---|
-| D01 | 接入 | [当前词表按次选择随录音传输](../../apps/desktop/src/media/providers.rs) | 验证具体服务是否应用热词 | T15 T18 |
+| D01 | 接入 | [项目词表管理、试算与按次确认](../engineering/dictionaries.md) | 验证具体服务是否应用热词 | T15 T18 |
 | D02 | 接入 | [逐次预览和不连锁替换](../../crates/moteshift/src/text.rs) | 复查混合语言、路径和代码边界 | T15 T17 T18 |
 | D03 | 有限 | [十二流程预览与关键变化复核](../engineering/dictation.md) | 不能保证语义保真，实际模型效果待验 | T15 T17 |
 | D04 | 接入 | [手动保存、按期清除、恢复和复制](../../crates/moteshift/src/storage.rs) | 历史默认关闭，新增隐私限制后复查清除 | T34 |

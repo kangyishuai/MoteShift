@@ -57,7 +57,7 @@
 
 | 编号 | 原需求 | 建议顺序 | macOS 预计支持与条件 | Windows 预计支持与条件 | 依据 | 还要验证什么 |
 |---|---|---|---|---|---|---|
-| D01 | 支持项目名、技术术语等热词。 | 增强 | **受限**　模型支持时发送项目词表，否则本机提示 | **受限**　按服务声明选择词表或本地候选 | [L13](https://developers.openai.com/api/docs/guides/speech-to-text) | 同名术语在两个项目不串词，禁外传时词表也不上传 |
+| D01 | 支持项目名、技术术语等热词。 | 增强 | **受限**　模型支持时发送项目词表，否则本机提示 | **受限**　按服务声明选择词表或本地候选 | [L13](https://developers.openai.com/api/docs/guides/speech-to-text) | 同名术语在两个项目不串词，浏览和试算不切换项目，禁外传时词表也不上传 |
 | D02 | 按规则替换固定文字或别名。 | 基础 | **原生**　确定性本地规则，设词边界 | **原生**　同一规则集，保留反斜杠及路径 | [L16](https://developers.openai.com/api/docs/guides/streaming-responses) | 重复替换、嵌套别名、代码围栏与英文大小写不改坏。单选路径或代码内的词仍受保护 |
 | D03 | 用 AI 整理口述，尽量保留数字、否定、代码和原意。 | 增强 | **外部**　仅授权时发送文本给整理模型 | **外部**　清理步骤可单独换模型或跳过 | [L16](https://developers.openai.com/api/docs/guides/streaming-responses) | 流程库演示不联网。只发送明确预览的选区和整理要求，对照原文，数字、否定、参数、代码等关键变化逐类确认，失败保留原文 |
 | D04 | 按需保留、找回和复制转写记录。 | 基础 | **原生**　默认临时草稿，持久历史另开 | **原生**　本机保留期限与手工删除 | [L14](https://developer.apple.com/documentation/appkit/nspasteboard/changecount) [L15](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/docs/subsystems/voice-input.zh.md) | 退出、到期与清空能生效。敏感应用不留存，不把历史发到另一端 |

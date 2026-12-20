@@ -14,6 +14,7 @@ async function checkLocalView(){
     }
     check(state.asrStatus==='configured','guide-config');
     testRecognizerPoint(check);
+    await checkDictionaryBridge(check,denied);
     await checkFlows(check,denied);
     await denied('recognizer_point',{operation:'remember',confirmed:true,revision:state.revision});
     check(deviceKind(device)==='absent'&&deviceKind({})==='uncertain'&&deviceKind({matched:true,count:2})==='multiple','guide-device');
@@ -629,4 +630,28 @@ async function checkFlows(check,denied){
     leaveFlowPage();
     check(activeFlow()===defaults&&$('#editor')===input&&state.edit===edit&&state.revision===rev,'flow-exit');
     page=prior;render();
+}
+
+async function checkDictionaryBridge(check,denied){
+    const before=state.preferences,prior=page;
+    const special='__proto__',entries=[{source:'x=>y',replacement:' x => y '},{source:'<b>例</b>',replacement:''}];
+    const dictionaries={...before.dictionaries,[special]:entries,constructor:[{source:'另一个',replacement:'other'}]};
+    state=await api('save',{revision:state.revision,preferences:{...before,dictionaries,dictionary:special}});
+    check(Object.hasOwn(state.preferences.dictionaries,special)&&state.preferences.dictionaries[special][0].source==='x=>y','dictionary-json' );
+    const review=await api('dictionary_sample',{revision:state.revision,project:special,sample:'x=>y'});
+    check(review.text===' x => y '&&review.project===special,'dictionary-literal');
+    const snapshot=await api('snapshot');
+    check(Object.hasOwn(snapshot.preferences.dictionaries,special)&&snapshot.preferences.dictionaries.constructor[0].replacement==='other','dictionary-special-roundtrip');
+    page='settings';tab='terms';render();
+    check($('#dictionary').value===special&&!$('.word-pair b')&&$$('#wordRows .word-item').length===2,'dictionary-untrusted-text');
+    $('#wordFilter').value='例';wordFilter($('#wordFilter'));
+    check($('#wordRows [data-kind=update]').dataset.word==='1','dictionary-index');
+    const previous=state.revision;
+    paintWords('constructor');
+    check($('#dictionary').value==='constructor'&&state.preferences.dictionary===special&&state.revision===previous,'dictionary-browse');
+    await denied('dictionary_sample',{revision:previous-1,project:special,sample:'x=>y'});
+    await denied('dictionary_review',{revision:previous,project:special,edit:{kind:'delete'}});
+    await denied('dictionary_save',{revision:previous,token:'fake',confirmed:true});
+    state=await api('save',{revision:state.revision,preferences:before});
+    wordBrowser=null;page=prior;tab='general';render();
 }

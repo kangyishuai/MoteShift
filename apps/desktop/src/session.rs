@@ -530,6 +530,20 @@ impl Session {
                 self.sensitive = next;
                 self.snapshot()
             }
+            "dictionary_sample" => {
+                if self.private_context()
+                    || r["revision"] != self.revision
+                    || self.store.settings()?.0 != self.revision
+                    || (!self.testing && self.call(json!({"type":"foreground"}))?["active"] != true)
+                {
+                    return Err("请重新核对项目词表");
+                }
+                text::dictionary::test_phrase(
+                    &self.preferences,
+                    value(r, "project", 90)?,
+                    value(r, "sample", 16384)?,
+                )
+            }
             "workflow_preview" => {
                 if self.private_context()
                     || r["revision"] != self.revision

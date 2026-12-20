@@ -455,11 +455,11 @@ impl Preferences {
         if input.len() > MAX_CONFIG {
             return Err("备份过大");
         }
-        let raw: serde_json::Value = serde_json::from_str(input).map_err(|_| "无效备份")?;
+        let raw = crate::response::parse(input.as_bytes()).ok_or("无效备份或含重复字段")?;
         if raw.get("schema").and_then(|v| v.as_u64()) != Some(1) {
             return Err("备份版本不支持");
         }
-        let mut incoming: Self = serde_json::from_str(input).map_err(|_| "备份含未知或重复字段")?;
+        let mut incoming: Self = serde_json::from_value(raw).map_err(|_| "备份含未知或重复字段")?;
         incoming.services.clone_from(&self.services);
         incoming.selected.clone_from(&self.selected);
         incoming.boundary = self.boundary;

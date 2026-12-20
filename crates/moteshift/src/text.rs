@@ -1,4 +1,5 @@
 //! Plain-text processing. A string can become a draft, never an executable command.
+pub mod dictionary;
 mod review;
 use crate::config::Term;
 pub use review::{Change, Sample, changes, risks};

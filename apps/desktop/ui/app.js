@@ -17,7 +17,7 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const urgentAudio=new Map();
 function native(type,data={}){
-    const key=type==='voice_unlist'?data.list:type==='voice_cancel'?data.job:['live_drop','editor_drop','battery_drop','equipment_drop'].includes(type)?data.token:['task_command_drop','task_window_drop'].includes(type)?data.owner:null;
+    const key=type==='voice_unlist'?data.list:type==='voice_cancel'?data.job:['live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop'].includes(type)?data.token:['task_command_drop','task_window_drop'].includes(type)?data.owner:null;
     if(!key)return postNative(type,data,false);
     const id=type+'-'+key;
     if(urgentAudio.has(id))return urgentAudio.get(id);
@@ -29,7 +29,7 @@ function native(type,data={}){
 }
 const postNative=(type,data,retire)=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','equipment_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
+    const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
     if(!retire&&!['practice_stop','routine_stop','player_stop','speech_stop','emergency','lock','task_abort'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
     const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:type==='recognizer_point'?8000:120000);
     calls.set(id,{resolve,reject,timeout});
@@ -129,11 +129,11 @@ function confirmDialog(name,body,accept,run,destructive=false,owner=null){
     if(!dom.dialog.open)dom.dialog.showModal();
     newDialogFocus();
 }
-function dismiss(){dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
-dom.dialog.addEventListener('cancel',()=>{dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
+function dismiss(){discardWords();dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
+dom.dialog.addEventListener('cancel',()=>{discardWords();dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
-    forgetFlowSheet();dropEquipment();
+    discardWords();forgetFlowSheet();dropEquipment();
     if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();
     if(commandPanel)closeCommand();
     if(livePrompt)closeLivePrompt();
@@ -168,12 +168,13 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>state&&
 function cover(){
     endInventory();
     lastBindings=null;rememberedRange=null;badSelection=null;reconciliation=null;leaveLive();contextVersion++;dismiss();cancelGestures();
-    activeView++;winList=[];voiceStatus={phase:'idle'};hideBattery();delete actions.restoreText;
+    wordBrowser=null;pendingWords=null;activeView++;winList=[];voiceStatus={phase:'idle'};hideBattery();delete actions.restoreText;
     leaveCable();leavePointer();leavePlayers();clearRoutines();leaveLayer();keySource=null;peerClear();clearTasks();state.locked=true;state.draft='';
     render();
 }
 function render(){
     if(equipment&&!equipmentCurrent(equipment))closeEquipment();
+    if(wordSheet&&!validSheet(wordSheet))dismiss();
     if(flowLibrary&&!workflowValid(flowLibrary))dismiss();
     if(rehearsal&&!trialValid())dismiss();
     endPicker();
@@ -189,6 +190,7 @@ function render(){
 }
 function go(key){
     if(!Object.hasOwn(pages,key))return;
+    if(key!==page)wordBrowser=null;
     leaveTaskLink(key);
     endInventory();
     if(inputSession)endInput();
@@ -389,13 +391,7 @@ function settings(){
           '<section class="panel stack"><h2>自定义整理</h2>'+field('提示词',area('customPrompt',p.custom_prompt,'仅改写表达，保留单位和数值。'))+
           '<div class="actions end">'+btn('workflowSave','保存提示词','check','primary')+'</div></section>';
     }else if(tab==='terms'){
-        const names=Object.keys(p.dictionaries);
-        const terms=p.dictionaries[p.dictionary]||[];
-        body='<section class="panel stack"><div class="spread"><h2>项目词表</h2>'+btn('dictNew','新建词表','plus')+'</div>'+
-        field('使用中的词表',select('dictionary',Object.fromEntries(names.map(n=>[n,n])),p.dictionary))+
-        field('每行一个热词，固定纠错用“原词 => 新词”',area('terms',terms.map(t=>t.source+(t.replacement?' => '+t.replacement:'')).join('\n'),'MoteShift\n轻摇 => 轻遥','rows="8"'))+
-        '<p class="small">本地纠错不重复替换。代码和路径保持原样。允许把词表交给识别服务时，工作流会另行说明。</p>'+
-        '<div class="actions end">'+btn('termsSave','保存词表','check','primary')+'</div></section>';
+        body=wordPanel();
     }else if(tab==='privacy'){
         body='<section class="panel stack"><h2>隐私与留存</h2>'+field('本机历史保留',select('retention',{0:'关闭',5:'5 分钟',30:'半小时',1440:'1 天',10080:'7 天'},p.history_minutes))+
         field('私密应用（每行一个应用标识）',area('privateApps',p.private_apps.join('\n'),'应用标识或可执行文件名'))+
@@ -469,19 +465,7 @@ const actions={
             history_minutes<prefs.history_minutes?'缩短留存期限会清空原有历史记录。':'只调整今后的留存时限。';
         confirmDialog('应用隐私设置','<p>'+changes+'</p>',clear?'清空并保存':'确认保存',()=>save({...prefs,history_minutes,private_apps},clear),clear);
     },
-    termsSave:async()=>{
-        const p=state.preferences;
-        const terms=$('#terms').value.split('\n').map(t=>t.trim()).filter(Boolean).map(t=>{
-            const [source,...result]=t.split('=>');
-            return {source:source.trim(),replacement:result.join('=>').trim()};
-        });
-        await update({dictionaries:{...p.dictionaries,[p.dictionary]:terms}});
-    },
-    dictNew:()=>confirmDialog('新建词表',field('项目名称',input('dictName','')),'创建',async()=>{
-        const k=$('#dictName').value.trim();
-        if(!k||Object.hasOwn(state.preferences.dictionaries,k))throw Error('请输入唯一的词表名称');
-        await update({dictionary:k,dictionaries:{...state.preferences.dictionaries,[k]:[]}});
-    }),
+    ...wordActions(),
     workflowSave:()=>update({custom_prompt:$('#customPrompt').value}),
     services:()=>{tab='service';go('settings');},
     ...flowActions(),...serviceActions(),addLive:()=>registerRealtime(),chooseLive,
@@ -576,7 +560,7 @@ document.addEventListener('change',e=>{
     const id=e.target.id;
     if(id==='keyScope'){keyScope=e.target.value;render();return;}
     if(id==='pointSpeed')pointSpeed=Number(e.target.value);
-    if(id==='dictionary')update({dictionary:e.target.value}).catch(report);
+    if(id==='dictionary'&&e.target.isConnected){paintWords(e.target.value);$('#dictionary')?.focus({preventScroll:true});}
     if(id==='printsAgree'){const b=$('[data-action="peerTrust"]');if(b)b.disabled=!e.target.checked;}
     if(id==='boundary'){
         const next=e.target.value;e.target.value=state.preferences.boundary;
@@ -706,7 +690,7 @@ window.addEventListener('blur',()=>{
     if(computerPanel||micSheet)closeComputer();
     if(inputSession)stopInput('临时输入已清空。请在输入法中单独停录');
     holdStamp=null;clearTimeout(unlockTimer);endPicker();focusCycle++;contextVersion++;
-    if(dom.dialog.open&&!$('#routineSteps')&&!$('#svcName')&&!$('#taskRef')&&!$('#promptTitle')&&!$('#takeBody'))dismiss();
+    if(dom.dialog.open&&!$('#routineSteps')&&!$('#svcName')&&!$('#taskRef')&&!$('#wordEntry')&&!$('#promptTitle')&&!$('#takeBody'))dismiss();
     const clearProfile=!!keySource||layer!=='base'||keyScope!=='global';
     leaveLayer();keySource=null;keyScope='global';lastBindings=null;sourceChange++;
     if(clearProfile&&page==='remote'&&!state.locked)render();

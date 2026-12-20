@@ -29,6 +29,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/review.js"),
     "\n",
+    include_str!("../ui/dictionary.js"),
+    "\n",
     include_str!("../ui/workflows.js"),
     "\n",
     include_str!("../ui/selection.js"),
@@ -121,6 +123,8 @@ struct Interrupts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LocalSettings {
     Example,
+    DictionaryReview,
+    DictionarySave,
     Workflow,
     Remember,
     Restore,
@@ -129,7 +133,9 @@ enum LocalSettings {
 impl LocalSettings {
     fn parse(cmd: &str, request: &Value) -> Option<Self> {
         match cmd {
-            "workflow_preview" => Some(Self::Example),
+            "workflow_preview" | "dictionary_sample" => Some(Self::Example),
+            "dictionary_review" => Some(Self::DictionaryReview),
+            "dictionary_save" => Some(Self::DictionarySave),
             "workflow_default" => Some(Self::Workflow),
             "recognizer_point" if request["operation"] == "restore" => Some(Self::Restore),
             "recognizer_point" => Some(Self::Remember),
@@ -138,7 +144,7 @@ impl LocalSettings {
         }
     }
     fn changes_defaults(self) -> bool {
-        matches!(self, Self::Workflow | Self::Restore)
+        matches!(self, Self::Workflow | Self::Restore | Self::DictionarySave)
     }
     fn admit(
         self,
@@ -149,7 +155,9 @@ impl LocalSettings {
         if stale {
             return Err("本次选择已取消");
         }
-        if self != Self::Example && (busy || self.changes_defaults() && watching) {
+        if !matches!(self, Self::Example | Self::DictionaryReview)
+            && (busy || self.changes_defaults() && watching)
+        {
             return Err("请先结束当前操作、状态接收或双机连接，再继续");
         }
         Ok(())
@@ -411,6 +419,7 @@ fn open_view(
                                 | "tts_drop"
                                 | "live_drop"
                                 | "editor_drop"
+                                | "dictionary_drop"
                                 | "equipment_drop"
                                 | "battery_drop"
                                 | "voice_unlist"
@@ -539,9 +548,12 @@ pub(super) fn install_menu(listener: impl Fn(String) + Send + Sync + 'static) ->
 
 fn tell(view: &Option<View>, event: Value) {
     if let Some(v) = view {
+        // Evaluate data as JSON. A JavaScript object literal has special
+        // semantics for keys like "__proto__", even when the key is quoted.
+        let data = json!(event.to_string());
         let _ = v
             .web
-            .evaluate_script(&format!("window.moteReceive?.({event})"));
+            .evaluate_script(&format!("window.moteReceive?.(JSON.parse({data}))"));
     }
 }
 
@@ -1404,6 +1416,10 @@ pub fn launch() -> Result<()> {
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
                     return;
                 }
+                if cmd=="dictionary_drop"{
+                    media.drop_dictionary(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));return;
+                }
                 if cmd=="equipment_drop"{
                     media.drop_equipment(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
@@ -1448,7 +1464,8 @@ pub fn launch() -> Result<()> {
                             let notify=proxy.clone();
                             return media.inspect_audio(session,&request,move|reply|{let _=notify.send_event(Message::Equipment(reply));});
                         }
-                        let result=if action==LocalSettings::Workflow{media.workflow_default(session,&request)?}
+                        let result=if matches!(action,LocalSettings::DictionaryReview|LocalSettings::DictionarySave){media.dictionary_request(session,&request)?}
+                            else if action==LocalSettings::Workflow{media.workflow_default(session,&request)?}
                             else{media.recognizer_point(session,&request)?};
                         if action.changes_defaults(){
                             inbox.end();session.inventory.end();
@@ -1789,6 +1806,9 @@ mod local_settings_tests {
     fn a_preview_never_claims_the_active_control_path_and_defaults_wait_for_idle() {
         for (cmd, operation, kind) in [
             ("workflow_preview", "", LocalSettings::Example),
+            ("dictionary_sample", "", LocalSettings::Example),
+            ("dictionary_review", "", LocalSettings::DictionaryReview),
+            ("dictionary_save", "", LocalSettings::DictionarySave),
             ("workflow_default", "", LocalSettings::Workflow),
             ("equipment_prepare", "", LocalSettings::Equipment),
             ("equipment_check", "", LocalSettings::Equipment),
@@ -1804,13 +1824,12 @@ mod local_settings_tests {
                 for watching in [false, true] {
                     assert!(kind.admit(true, busy, watching).is_err());
                     let result = kind.admit(false, busy, watching);
-                    let active_ok = kind == LocalSettings::Example
-                        || !busy
-                            && (!watching
-                                || matches!(
-                                    kind,
-                                    LocalSettings::Equipment | LocalSettings::Remember
-                                ));
+                    let active_ok = matches!(
+                        kind,
+                        LocalSettings::Example | LocalSettings::DictionaryReview
+                    ) || !busy
+                        && (!watching
+                            || matches!(kind, LocalSettings::Equipment | LocalSettings::Remember));
                     assert_eq!(result.is_ok(), active_ok);
                 }
             }
