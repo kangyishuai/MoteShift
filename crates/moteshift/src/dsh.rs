@@ -154,9 +154,9 @@ impl Installation {
         let node = Program::open_named(
             node,
             if cfg!(windows) { "node.exe" } else { "node" },
-            PATH_ERROR,
+            "请核对指定的本机 Node 程序路径与文件",
         )?;
-        let root = directory(root, PATH_ERROR)?;
+        let root = directory(root, "未找到指定安装目录")?;
         let home = directory(home, PROFILE)?;
         let workspace = directory(folder, BAD_DIR)?;
         if display(&workspace)?.len() > 1024 {
@@ -164,11 +164,13 @@ impl Installation {
         }
         let folder = same_file::Handle::from_path(&workspace).map_err(|_| BAD_DIR)?;
         let (package, manifest) =
-            FileIdentity::inspect(&root, "package.json", FileIdentity::manifest)?;
+            FileIdentity::inspect(&root, "package.json", FileIdentity::manifest)
+                .map_err(|_| "无法核对安装包清单或文件权限")?;
         if manifest["name"] != "@deepseek-ai/dsh" || manifest["bin"]["dsh"] != "lib/bin.js" {
             return Err(PATH_ERROR);
         }
-        let (entry, ()) = FileIdentity::inspect(&root, "lib/bin.js", |_| Ok(()))?;
+        let (entry, ()) = FileIdentity::inspect(&root, "lib/bin.js", |_| Ok(()))
+            .map_err(|_| "无法核对命令行入口或文件权限")?;
         let (profile, manifest) =
             FileIdentity::inspect(&home, "profiles/acp/package.json", FileIdentity::manifest)
                 .map_err(|_| PROFILE)?;
