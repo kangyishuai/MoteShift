@@ -52,6 +52,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/presets.js"),
     "\n",
+    include_str!("../ui/key-changes.js"),
+    "\n",
     include_str!("../ui/layers.js"),
     "\n",
     include_str!("../ui/keys.js"),

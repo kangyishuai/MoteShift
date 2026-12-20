@@ -22,6 +22,16 @@ function trialEffect(plan,g,threshold,interval){
     return {name:action,source:detail};
 }
 
+function keyTimings(){
+    const times={};
+    for(const key of ['hold','double']){
+        const el=$('#'+key);
+        if(!el||!el.value||!el.validity.valid||!Number.isInteger(el.valueAsNumber))
+            throw Error('请先核对双击间隔和长按时长');
+        times[key]=el.valueAsNumber;
+    }
+    return times;
+}
 function trialSettings(){
     const p=state.preferences;
     const stored={bindings:p.bindings,hold:p.hold_ms,double:p.double_ms};
@@ -33,15 +43,11 @@ function trialSettings(){
         });
         if(edited)pending.bindings=editedKey();
     }
-    for(const key of ['hold','double']){
-        const el=$('#'+key);
-        if(!el||!el.value||!el.validity.valid||!Number.isInteger(el.valueAsNumber)){
-            throw Error('请先核对双击间隔和长按时长');
-        }
-        pending[key]=el.valueAsNumber;
-    }
+    const preview=pendingBindingPreview(pending.bindings);
+    pending.bindings=preview.next;
+    Object.assign(pending,keyTimings());
     const changed=pending.bindings!==stored.bindings||pending.double!==stored.double||pending.hold!==stored.hold;
-    return {stored,pending,changed};
+    return {stored,pending,changed,positions:preview.positions};
 }
 function cancelTrialPress(c){
     if(!c)return;
@@ -93,14 +99,14 @@ function paintTrial(){
     $('#trialMini').textContent=positionNames[c.key]+' · '+(hit?usage.textContent:
         Object.keys(gestures).map(g=>gestures[g]+' '+trialEffect(plan,g,p.hold,p.double).name).join(' · '));
     const target=c.draft&&c.pending.bindings!==c.stored.bindings?
-        ' · 含「'+positionNames[c.edited]+'」在'+scopes()[c.scope]+'的未保存选择':'';
+        ' · 含「'+c.positions.map(k=>positionNames[k]).join('、')+'」在'+scopes()[c.scope]+'的未保存选择':'';
     $('#trialContext').textContent=(keySource?'来自 '+keySource.name:'当前平台和通用键位')+target;
 }
 function rehearse(){
     if(page!=='remote'||state.locked||state.private||dom.dialog.open||checkRun||savingKeyForm)return;
     const choices=trialSettings(),chosenLayer=choices.changed&&choices.pending.bindings!==choices.stored.bindings&&keyScope.startsWith('layer-')?keyScope.slice(6):layer;
     const c={...choices,layer:chosenLayer,draft:choices.changed,view:activeView,context:contextVersion,revision:state.revision,
-        source:sourceChange,originalLayer:layer,key:chosen,edited:chosen,scope:keyScope,seen:{}};
+        source:sourceChange,originalLayer:layer,key:chosen,scope:keyScope,seen:{}};
     rehearsal=c;
     const versions=c.changed?'<div class="pillbar" role="group" aria-label="演练版本">'+
         btn('trialVersion','已保存','','','data-draft="false"')+btn('trialVersion','含未保存修改','','','data-draft="true"')+'</div>':'';

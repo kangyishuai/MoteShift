@@ -81,7 +81,8 @@ async function storeBindings(scope,next,undo){
     cancelGestures();
     await update({bindings:next});
     lastBindings=null;
-    if(!undo&&state.revision===revision+1&&activation===keySource?.activation&&!state.locked&&!state.private){
+    if(!undo&&state.revision===revision+1&&activation===keySource?.activation&&!state.locked&&!state.private&&
+        changes.every(row=>state.preferences.bindings[row.key]===row.after)){
         lastBindings={scope,revision:state.revision,activation,changes};
     }
     if(page==='remote'&&!state.locked)render();
@@ -131,6 +132,7 @@ function keyPreset(){
     const choices={...presetTitles,...(b[presetKey(scope)]?{none:'移除本范围预设'}:{})};
     confirmDialog('选择键位预设','<section id="chooseLayout"><p>仅修改「'+h(scopes()[scope])+'」'+
         (scope===appScope()?' · '+h(keySource.id.slice(-6)):'')+'</p>'+
+        ([...keyChanges.values()].some(v=>v.scope===scope)?'<p class="alert">预设按已保存的键位核对。本范围还有未保存的选择，将继续暂存。</p>':'')+
         field('使用场景',select('presetId',choices,start))+pagingControls()+'<div id="reviewVersions"><div id="previewKeys"></div></div>'+
         '<p class="tip small">仅控制轻遥前台，不代替应用快捷键。电源、音量和语音键可能有系统原动作，预设不改这些键。</p></section>',
         '应用到此范围',async()=>{

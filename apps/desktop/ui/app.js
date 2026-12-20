@@ -196,13 +196,15 @@ function appearance(){
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>state&&appearance());
 function cover(){
-    endInventory();
+    discardKeyEdits();endInventory();
     lastBindings=null;rememberedRange=null;manualCaret=null;badSelection=null;forgetDraftRecovery();leaveLive();contextVersion++;dismiss();cancelGestures();
     templateSync=null;pendingRecall=null;restorePending=null;restoreAttempt++;wordBrowser=null;pendingWords=null;activeView++;endWindowList();voiceStatus={phase:'idle'};hideBattery();delete actions.restoreText;
     leaveCable();leavePointer();leavePlayers();clearRoutines();leaveLayer();keySource=null;peerClear();clearTasks();state.locked=true;state.draft='';
     render();
 }
 function render(){
+    trimKeyChanges();
+    if($('#keyEditSheet')&&dom.dialog.open&&(state.locked||state.private||!keyChanges.size))dismiss();
     if(soundPanel&&(state?.private||state?.locked||!soundHere(soundPanel))){closeSound();if($('#soundPanel'))dismiss();}
     if(state?.private||state?.locked){closeCleanup();cleanupRead=null;if(reconciliation)forgetDraftRecovery();pendingRecall=null;restorePending=null;restoreReload=false;}
     if(templateSheet&&(state.private||state.locked||state.revision!==templateSheet.revision||state.edit!==templateSheet.edit))dismiss();
@@ -229,7 +231,7 @@ function render(){
         bindWindowRows($$('#page [data-action=chooseWindow]'),peers.choices,'pos',true);
         restoreRoute(routeEdit);
     }
-    if(!state.locked&&page==='remote')paintInventory();
+    if(!state.locked&&page==='remote'){paintInventory();paintKeyChanges(true);freezeKeyInputs();}
     if(!state.locked && page==='windows')renderWindows();
     if(!state.locked&&page==='voice'){restoreEditor(previous);if(cleanupRead)paintCleanupCheck();}
 }
@@ -317,7 +319,7 @@ function remote(){
     const p=state.preferences;
     return title('遥控器','轻按图上的位置查看键位。系统原键可能仍有作用。',btn('soundCheck','本地试音','voice','',state.private||!state.monitored?'disabled':'')+btn('rehearse','屏幕演练','remote','',state.private?'disabled':'')+btn('practice','练习按键','play','primary'))+
     '<div class="cols remote-detail"><section class="panel stack"><div class="spread"><h2>'+h(positionNames[chosen])+'</h2>'+badge('前台面板')+'</div>'+
-    keyEditor()+
+    '<div id="keyChanges" class="key-changes" hidden></div>'+keyEditor()+
     '<div class="split"></div><div class="line">'+field('双击间隔（毫秒）',input('double',p.double_ms,'','type="number" min="150" max="500"'))+field('长按阈值（毫秒）',input('hold',p.hold_ms,'','type="number" min="300" max="1500"'))+'</div>'+
     btn('timing','保存按压时长','','',state.private?'disabled':'')+'</section><section class="panel"><div class="spread"><h2>RC003</h2><span id="remoteBadge">'+hardwareBadge()+'</span></div>'+handset()+
     '<div class="keyhelp"><p id="battery" role="status" class="small">'+h(batteryText())+'</p><div class="actions">'+
@@ -442,7 +444,14 @@ const actions={
     },
     dismiss,accept:async b=>{if(!dialogCommit||!b.isConnected||b.disabled||!dom.dialog.open)return;const current=dialogCommit;b.disabled=true;try{await current();if(dialogCommit===current)dismiss();}finally{if(b.isConnected&&dialogCommit===current)b.disabled=false;}},
     tab:b=>{tab=b.dataset.key;render();},
-    key:b=>{chosen=b.dataset.key;if(page==='home')go('remote');else render();$('#page [data-key="'+chosen+'"]')?.focus({preventScroll:true});},
+    key:b=>{
+        if(!b.isConnected||b.disabled||savingKeyForm||!Object.hasOwn(positionNames,b.dataset.key))return;
+        if(page==='remote'&&chosen===b.dataset.key)return;
+        chosen=b.dataset.key;
+        if(page==='home')go('remote');else render();
+        $('#page .handset [data-key="'+chosen+'"]')?.focus({preventScroll:true});
+    },
+    reviewKeysPending:reviewKeyChanges,
     ...keyActions(),...rehearsalActions(),lock:async()=>{locking=true;cover();try{state=await api('lock');}catch(e){notify('未确认停止，请使用托盘急停',true);return;}finally{locking=false;}go('home');},
     unlock:()=>notify('按住 OK 再松开，轻按左键。也可从托盘解除口袋锁。'),
     private:choosePrivacy,
@@ -450,7 +459,10 @@ const actions={
     equipmentSource:()=>audioSettings('general'),equipmentService:()=>audioSettings('service'),equipmentCable:()=>audioSettings('cable'),
     soundCheck:offerSound,guide:inspectGuide,guideNext,help:b=>openSystemSetting(b.dataset.key),launch:openAssistant,reloadApps:apps,
     ...layerActions(),
-    timing:()=>saveKeyPart('timing',()=>update({double_ms:Number($('#double').value),hold_ms:Number($('#hold').value)})),
+    timing:()=>submitKeyChange('timing',()=>{
+        const {double,hold}=keyTimings();
+        return saveKeyPart('timing',()=>update({double_ms:double,hold_ms:hold}));
+    }),
     generalSave:()=>update({theme:$('#theme').value,scale:Number($('#scale').value),microphone:$('#mic').value,reduce_motion:$('#motion').checked}),
     privacySave:()=>{
         const prefs=state.preferences,original=prefStamp();
@@ -502,6 +514,7 @@ document.addEventListener('click',e=>{
     if(typeof action==='function')Promise.resolve().then(()=>action(b)).catch(report);
 });
 document.addEventListener('input',e=>{
+    if(e.target.id==='double'||e.target.id==='hold')rememberKeyChoice(e.target);
     if(e.target.tagName!=='SELECT')routineChange(e.target);
     if(e.target.id==='query')renderWindows();
     if(e.target.id==='editor'){
@@ -550,7 +563,10 @@ document.addEventListener('input',e=>{
 document.addEventListener('change',e=>{
     if(e.target.tagName==='SELECT')routineChange(e.target);
     const id=e.target.id;
-    if(id==='keyScope'){keyScope=e.target.value;render();return;}
+    if(id?.startsWith('bind-'))rememberKeyChoice(e.target);
+    if(id==='keyScope'&&e.target.isConnected&&!e.target.disabled&&page==='remote'&&!savingKeyForm&&Object.hasOwn(scopes(),e.target.value)){
+        keyScope=e.target.value;render();$('#keyScope')?.focus({preventScroll:true});return;
+    }
     if(id==='pointSpeed')pointSpeed=Number(e.target.value);
     if(id==='dictionary'&&e.target.isConnected){paintWords(e.target.value);$('#dictionary')?.focus({preventScroll:true});}
     if(id==='printsAgree'){const b=$('[data-action="peerTrust"]');if(b)b.disabled=!e.target.checked;}
@@ -692,6 +708,7 @@ window.addEventListener('blur',()=>{
     if(dom.dialog.open&&!$('#routineSteps')&&!$('#svcName')&&!$('#taskRef')&&!$('#wordEntry')&&!$('#promptTitle')&&!$('#promptPaused')&&!$('#takeBody'))dismiss();
     const clearProfile=!!keySource||layer!=='base'||keyScope!=='global';
     leaveLayer();keySource=null;keyScope='global';lastBindings=null;sourceChange++;
+    trimKeyChanges();
     if(clearProfile&&page==='remote'&&!state.locked)render();
     deckPress=null;pointPress=null;
     if(page==='pointer'&&dom.dialog.open)dismiss();

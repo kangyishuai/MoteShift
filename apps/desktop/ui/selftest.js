@@ -296,6 +296,7 @@ async function checkLocalView(){
     check(presetHint('Code.exe')==='editor'&&presetHint('Made Up')===undefined,'template-hint');
     keySource=null;state.preferences.bindings={};
     page='remote';render();
+    await checkPendingKeyChanges(check);
     const mark=state.revision,beforePrefs=JSON.stringify(state.preferences),beforeLayer=layer;
     rehearse();check(trialValid()&&$$('#layoutTrial [data-action=trialKey]').length===13,'rehearsal-open');
     checkHandset(check,dom.dialog,'trialKey');
@@ -1169,4 +1170,72 @@ function checkDirectionDefaults(check){
     const b={'global:left:tap':'agents',[targetOS()+':left:hold']:'voice'};
     check(!pressPlan('left',b,'base').factoryTap&&pressPlan('left',b,'base').intent.tap==='agents','direction-scope');
     check(!pressPlan('left',{},'voice').factoryTap,'direction-layer');
+}
+
+async function checkPendingKeyChanges(check){
+    const original={scope:keyScope,chosen,source:keySource,layer,view:activeView,preferences:state.preferences,revision:state.revision};
+    const selectValue=(id,value)=>{
+        const input=$('#'+id);input.value=value;
+        input.dispatchEvent(new Event(input.tagName==='SELECT'?'change':'input',{bubbles:true}));
+    };
+    const show=(scope,key)=>{keyScope=scope;chosen=key;render();};
+    const allScopes=['global',targetOS(),'layer-voice','layer-browse','layer-agents'];
+    const positions=trialPositions.filter(k=>k!=='power');
+    const saved=JSON.stringify(state.preferences);
+    try{
+        check(!keyChanges.size,'key-changes-empty');
+        for(const [i,scope] of allScopes.entries()){
+            for(const [j,key] of positions.entries()){
+                show(scope,key);
+                const choice=['voice','off','agents'][(i+j)%3];
+                selectValue('bind-hold',choice);
+            }
+        }
+        check(keyChanges.size===60&&JSON.stringify(state.preferences)===saved,'key-changes-saved-unchanged');
+        for(const [i,scope] of allScopes.entries()){
+            for(const [j,key] of positions.entries()){
+                show(scope,key);
+                check($('#bind-hold').value===['voice','off','agents'][(i+j)%3],'key-changes-no-bleed');
+            }
+        }
+        show('global','left');
+        const preview=trialSettings();
+        check(preview.positions.length===12&&Object.keys(preview.pending.bindings).length===12&&
+            Object.keys(preview.pending.bindings).every(k=>k.startsWith('global:')),'key-changes-rehearsal-scope');
+        const single=editedKey();
+        check(Object.keys(single).length===1&&Object.keys(single)[0]==='global:left:hold','key-changes-only-selected');
+        selectValue('hold','0713');selectValue('double','');
+        show(targetOS(),'right');
+        check($('#hold').value==='713'&&$('#double').value==='','key-changes-duration-empty');
+        let rejected=false;
+        try{keyTimings();}catch{rejected=true;}
+        check(rejected,'key-changes-invalid-duration');
+        selectValue('double',String(state.preferences.double_ms));
+        state.preferences={...state.preferences,hold_ms:713};render();
+        check(!keyChanges.has(timingKey),'key-changes-timing-equivalence');
+        state.preferences=original.preferences;
+        show('global','left');
+        const c=keyChanges.get(changeKey());
+        state.preferences={...state.preferences,bindings:{'global:left:hold':'settings'}};
+        state.revision+=1;render();
+        check(keyConflict(c)&&$('#bind-hold').value===c.fields.hold.value,'key-changes-conflicting-version');
+        state.preferences=original.preferences;state.revision=original.revision;
+        keySource={id:'sample',name:'sample',activation:'one'};show('app-sample','right');selectValue('bind-tap','agents');
+        keySource={...keySource,activation:'two'};render();
+        check(!keyChanges.has('app-sample:right')&&keyChanges.has('global:right'),'key-changes-new-activation');
+        show('global','left');
+        await saveKeyPart('binding',async()=>{
+            activeView++;render();
+            check($('#bind-tap').disabled&&$('#keyScope').disabled&&$('#hold').disabled,'key-changes-rebuild-while-saving');
+        });
+        check(!$('#bind-tap').disabled&&!$('#keyScope').disabled&&!$('#hold').disabled,'key-changes-unfreeze-current');
+        const copy=state;
+        state={...copy,private:true};trimKeyChanges();state=copy;
+        check(!keyChanges.size,'key-changes-private-drop');
+    }finally{
+        discardKeyEdits();
+        keySource=original.source;layer=original.layer;activeView=original.view;
+        state.preferences=original.preferences;state.revision=original.revision;
+        show(original.scope,original.chosen);
+    }
 }
