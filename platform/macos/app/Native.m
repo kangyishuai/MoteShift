@@ -525,6 +525,19 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     }
     if([cmd isEqual:@"export"]||[cmd isEqual:@"import"])return fileSheet(r,[cmd isEqual:@"export"],check);
     if([cmd isEqual:@"help"]){
+        if([r[@"key"] isEqual:@"show_app"]){
+            // A name or bundle ID search can select a different build.
+            // Never accept a path from the page or send one back to it.
+            NSBundle *identity=NSBundle.mainBundle;
+            NSURL *app=identity.bundleURL;
+            if(!NSApp.active||!NSApp.keyWindow||!app.isFileURL||
+               ![app.pathExtension isEqual:@"app"]||
+               ![identity.bundleIdentifier isEqual:@"io.github.kangyishuai.MoteShift"]||
+               ![app checkResourceIsReachableAndReturnError:NULL])
+                return fail(@"请从轻遥应用包启动并在前台重试");
+            [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[app]];
+            return ok();
+        }
         if([r[@"key"] isEqual:@"pairing"]){
             NSURL *link=[NSURL URLWithString:@"x-apple.systempreferences:com.apple.BluetoothSettings"];
             return [NSWorkspace.sharedWorkspace openURL:link]?ok():fail(@"请在系统设置中手动打开蓝牙");

@@ -72,6 +72,8 @@ async function checkLocalView(){
     check(dom.dialog.open&&$('#dialogTitle').textContent==='离开通用设置'&&$('#mic')===pickedMic,'audio-unsaved');
     dismiss();
     await denied('help',{key:'pairing'});await denied('help',{key:'arbitrary'});
+    await denied('help',{key:'show_app'});
+    check(!!$('#page [data-key=show_app]')===(state.platform==='macos'),'reveal-own-package');
     page='settings';tab='data';render();
     check($('[data-action="updateOnline"]').disabled&&!$('[data-action="updateLocal"]').disabled,'manual-check');
     for(const kind of ['online','local','other']){
@@ -168,17 +170,38 @@ async function checkLocalView(){
     await denied('practice_report',{run:3,epoch:'other',revision:state.revision});
     practice();
     const simulated=checkRun;
-    simulated.generation=inventoryVersion;
-    simulated.waiting={kind:'start'};
+    const sampleDeviceBefore=device;
+    device={...device,matched:true,read:false};
+    refreshPractice();
+    check($('#practiceAccess').hidden===(state.platform!=='macos'),'practice-read-scope');
+    device=sampleDeviceBefore;
+    // A pending start keeps the preceding display. Input begun in that
+    // interval stays outside the new observation until released.
+    const stroke=(key,down,repeat=false)=>observePractice(new KeyboardEvent(down?'keydown':'keyup',{key,code:key,cancelable:true,repeat}),down);
+    stroke('ArrowUp',true);stroke('ArrowUp',false);
+    const previousId=simulated.id;
+    simulated.waiting={kind:'start',run:++checkSerial,generation:inventoryVersion};
+    stroke('ArrowRight',true);stroke('ArrowRight',false);stroke('ArrowDown',true);
+    check(simulated.id===previousId&&simulated.window.up.pairs===1&&!simulated.window.right,'practice-await-keeps-input');
+    $('#modalError').textContent='previous error';
     const sampleWindow={press:0,pairs:0,held:false,repeats:0,orphan:0};
     windowPractice(sampleWindow,true,true);windowPractice(sampleWindow,false,false);
     check(!sampleWindow.pairs&&sampleWindow.orphan===1&&sampleWindow.repeats===1,'window-repeat');
-    const deviceEvent={type:'practice',run:simulated.id,epoch:'test-no-io',sequence:4,active:true,rows:[
+    const deviceEvent={type:'practice',run:simulated.waiting.run,epoch:'test-no-io',sequence:4,active:true,rows:[
         {key:'right',press:1,pairs:0,held:true,orphan:0,repeats:1,hold:0}],
         summary:{pressed:1,paired:0,positions:0,missingDown:0,missingUp:1,repeats:1,long:0}};
+    practiceEvent({...deviceEvent,run:previousId});
+    check(simulated.window.up.pairs===1&&!!simulated.waiting,'practice-reject-old-run');
     practiceEvent(deviceEvent);
+    practiceEvent({...deviceEvent,sequence:0});
+    stroke('ArrowDown',true,true);stroke('ArrowDown',false);
+    check(!simulated.window.up&&!simulated.window.down&&!$('#modalError').textContent&&simulated.hid===deviceEvent,'practice-no-crossing');
+    stroke('ArrowDown',true);stroke('ArrowDown',false);
+    check(simulated.window.down.pairs===1&&!simulated.window.down.orphan,'practice-next-press');
     check(!simulated.waiting&&$('#keyOverview').textContent.includes('等待松开'),'practice-live');
-    simulated.waiting={kind:'stop'};
+    simulated.waiting={kind:'stop',since:performance.now()};
+    stroke('ArrowRight',true);stroke('ArrowRight',false);
+    check(!simulated.window.right,'practice-no-window-after-stop');
     const terminal={...deviceEvent,sequence:5,active:false,reviewable:true};
     practiceEvent(terminal);
     practiceEvent(deviceEvent);
@@ -186,6 +209,10 @@ async function checkLocalView(){
     practiceEvent({...terminal,run:simulated.id+1});
     check(!simulated.waiting&&simulated.hid===terminal&&$('#keyOverview').textContent.includes('缺松开')&&
         !$('#practiceReport').hidden,'practice-monotonic');
+    stroke('ArrowUp',true);
+    check(simulated.navigation?.has('up')&&!simulated.window.up,'practice-post-stop-held');
+    stroke('ArrowUp',false);
+    check(!simulated.navigation?.size&&!simulated.window.up,'practice-post-stop-release');
     simulated.hid=null;closePractice();dismiss();
     const noClientReport=await api('practice_summary',{run:3,epoch:'synthetic'});
     check(noClientReport==null,'window-cannot-export');

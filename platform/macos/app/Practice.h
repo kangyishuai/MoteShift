@@ -56,9 +56,9 @@ static void practiceLost(void *ctx,IOReturn code,void *sender){
 }
 static void practiceValue(void *ctx,IOReturn code,void *sender,IOHIDValueRef value){
     if(!practiceDevice || (uintptr_t)ctx!=practiceCycle || sender!=practiceDevice)return;
-    if(code!=kIOReturnSuccess || !canRead() || !practiceFocus()){
-        practiceEnd(@"权限或前台已变化");return;
-    }
+    if(!canRead()){practiceEnd(@"读键权限已变化，观察已停止");return;}
+    if(!practiceFocus()){practiceEnd(@"已离开前台，观察已停止");return;}
+    if(code!=kIOReturnSuccess){practiceEnd(@"未能读取按键，观察已停止");return;}
     IOHIDElementRef element=IOHIDValueGetElement(value);
     if(IOHIDElementGetDevice(element)!=practiceDevice)return;
     NSString *key=practiceName(IOHIDElementGetUsagePage(element),IOHIDElementGetUsage(element));
@@ -91,9 +91,9 @@ static NSDictionary *practiceStart(NSString *epoch){
     NSTimeInterval until=NSProcessInfo.processInfo.systemUptime+60;
     practiceTimer=[NSTimer timerWithTimeInterval:0.75 repeats:YES block:^(NSTimer *timer){
         if(timer!=practiceTimer||!practiceDevice)return;
-        if(!canRead()||!practiceFocus()||NSProcessInfo.processInfo.systemUptime>=until){
-            practiceEnd(@"观察结束");return;
-        }
+        if(!canRead()){practiceEnd(@"读键权限已变化，观察已停止");return;}
+        if(!practiceFocus()){practiceEnd(@"已离开前台，观察已停止");return;}
+        if(NSProcessInfo.processInfo.systemUptime>=until){practiceEnd(@"一分钟已到，观察已停止");return;}
         NSSet *list=remotes();uint64_t live=0;
         if(list.count!=1||!practiceIdentity((__bridge IOHIDDeviceRef)list.anyObject,&live)||live!=practiceService)
             practiceEnd(@"设备发生变化");

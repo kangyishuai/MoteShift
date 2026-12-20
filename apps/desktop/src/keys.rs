@@ -434,6 +434,31 @@ impl Keys {
             device: counter.device,
         })
     }
+    /// A refused start never becomes a finished observation. A prior
+    /// summary keeps its original deadline only after confirmed cleanup.
+    fn start_result(
+        &mut self,
+        s: &Session,
+        observer: Counter,
+        ready: bool,
+        release: impl FnOnce() -> bool,
+    ) -> Result<Value> {
+        if !ready {
+            self.press = None;
+            self.release_uncertain |= !release();
+            if self.release_uncertain {
+                self.purge_counts();
+                return Err("未确认停止，请退出轻遥");
+            }
+            self.expire_counts(s);
+            return Err("未确认本次验键，已停止观察");
+        }
+        let data = Self::snapshot(&observer, "60 秒只读核对中", true, None);
+        self.purge_counts();
+        self.observer = Some(observer);
+        Ok(data)
+    }
+
     pub fn stop(&mut self, s: &Session, reason: &str) -> Option<Value> {
         let mut data = self.end_observation(s, reason)?;
         self.purge_counts();
@@ -608,17 +633,10 @@ impl Keys {
                     device: s.inventory.stamp(),
                     practice,
                 };
-                let data = Self::snapshot(&observer, "60 秒只读核对中", true, None);
-                self.last = None;
-                self.observer = Some(observer);
-                if !accepted || !permitted() {
-                    self.stop(s, "设备或授权已变化");
-                    if self.release_uncertain {
-                        return Err("未确认停止，请退出轻遥");
-                    }
-                    return Err("未确认本次验键，已停止观察");
-                }
-                data
+                self.start_result(s, observer, accepted && permitted(), || {
+                    s.call(json!({"type":"practiceStop"}))
+                        .is_ok_and(|v| v["ok"] == true)
+                })?
             }
             "practice_forget" => {
                 if self.last.as_ref().is_some_and(|l| {
@@ -740,6 +758,54 @@ mod tests {
             assert_eq!(protected().pair(read(&a)), private);
             assert_eq!(Source::Missing.pair(protected()), private);
         }
+    }
+
+    #[test]
+    fn starting_another_practice_replaces_only_a_confirmed_previous_result() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("mote-practice-{}", local_ref()?));
+        let mut s = Session::new(Store::open(&dir)?, true)?;
+        let mut keys = Keys::default();
+        let another = |s: &Session| -> Result<Counter> {
+            let mut trial = sample_counter(s)?;
+            trial.run = 43;
+            trial.id = 82;
+            trial.practice = Practice::new(82, 500).ok_or("fixture")?;
+            Ok(trial)
+        };
+        let request = json!({"revision":s.revision,"run":42,"epoch":"0000000000000051"});
+        keys.finish(&s, sample_counter(&s)?, "sample", true);
+        let deadline = keys.counts_deadline();
+        assert!(keys.start_result(&s, another(&s)?, false, || true).is_err());
+        assert!(keys.observer.is_none() && !keys.release_uncertain);
+        assert_eq!(keys.counts_deadline(), deadline);
+        assert!(keys.report(&s, &request).is_ok());
+        let stopped = json!({"type":"practice_stop","run":43,"discard":true});
+        keys.handle(&s, &stopped, false, || true)?;
+        assert_eq!(keys.counts_deadline(), deadline);
+        assert!(keys.report(&s, &request).is_ok());
+        s.end_view();
+        assert!(keys.start_result(&s, another(&s)?, false, || true).is_err());
+        assert!(keys.last.is_none());
+
+        keys.finish(&s, sample_counter(&s)?, "sample", true);
+        keys.last.as_mut().ok_or("fixture")?.expires = Instant::now();
+        assert!(keys.start_result(&s, another(&s)?, false, || true).is_err());
+        assert!(keys.last.is_none());
+
+        keys.finish(&s, sample_counter(&s)?, "sample", true);
+        let next = keys.start_result(&s, another(&s)?, true, || panic!("unexpected release"))?;
+        assert!(keys.last.is_none() && keys.matches(43));
+        assert_eq!(next["summary"]["paired"], 0);
+        assert!(keys.report(&s, &request).is_err());
+        let current = keys.observer.take().ok_or("practice")?;
+        keys.finish(&s, current, "sample", true);
+        assert!(
+            keys.start_result(&s, another(&s)?, false, || false)
+                .is_err()
+        );
+        assert!(keys.last.is_none() && keys.release_uncertain && keys.observer.is_none());
+        drop(s);
+        std::fs::remove_dir_all(&dir).map_err(|_| "cleanup")
     }
 
     #[test]

@@ -443,10 +443,14 @@ impl Session {
             "launch" => Err("请在助手页重新核对应用"),
             "help" => {
                 let key = value(r, "key", 30)?;
-                if !matches!(
-                    key,
-                    "pairing" | "read" | "accessibility" | "bluetooth" | "microphone"
-                ) {
+                let show_app =
+                    cfg!(target_os = "macos") && key == "show_app" && !self.private_context();
+                if !show_app
+                    && !matches!(
+                        key,
+                        "pairing" | "read" | "accessibility" | "bluetooth" | "microphone"
+                    )
+                {
                     return Err("未知系统设置入口");
                 }
                 if self.testing || self.call(json!({"type":"foreground"}))?["active"] != true {
