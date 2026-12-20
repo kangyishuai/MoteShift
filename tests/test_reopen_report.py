@@ -30,6 +30,20 @@ def fixture(light):
 
 
 class ReopenReport(unittest.TestCase):
+    def test_full_development_bundle_reports_both_ten_minute_trials(self):
+        root = Path(__file__).resolve().parents[1] / "docs/verification"
+        pair = report.compare_reopens(report.load(root / "reopen-package-regular.jsonl"),
+                                      report.load(root / "reopen-package-light.jsonl"), 600)
+        for name, median, p95, p99, idle, final in [
+            ("regular", 382.909, 389.463, 391.219, 600098.345, 552.689),
+            ("light", 629.179, 669.876, 706.905, 600001.122, 602.575),
+        ]:
+            result = pair[name]["reopen"]
+            self.assertEqual((result["controls"], result["total_closes"]), (29, 31))
+            self.assertEqual((result["control_median_ms"], result["control_p95_ms"], result["control_p99_ms"]),
+                             (median, p95, p99))
+            self.assertEqual((result["actual_idle_ms"], result["post_idle_cycle_ms"]), (idle, final))
+
     def test_published_short_trials_have_exactly_one_reopen_each(self):
         root = Path(__file__).resolve().parents[1] / "docs/verification"
         data = report.compare_reopens(report.load(root / "reopen-regular.jsonl"),
@@ -48,12 +62,24 @@ class ReopenReport(unittest.TestCase):
         for result in results.values():
             self.assertEqual(result["closed"], 30)
             self.assertEqual(result["reopen"], dict(
-                controls=29, total_closes=31, control_min_ms=350, control_median_ms=350, control_max_ms=350,
+                controls=29, total_closes=31, control_min_ms=350, control_median_ms=350,
+                control_p95_ms=350, control_p99_ms=350, control_max_ms=350,
                 actual_idle_ms=5040, post_idle_cycle_ms=600))
         with self.assertRaises(ValueError):
             report.compare(regular, light, 5)
         with self.assertRaises(ValueError):
             report.compare_reopens(light, regular, 5)
+
+    def test_control_percentiles_exclude_startup_and_the_single_post_idle_cycle(self):
+        for light in (True, False):
+            trace = fixture(light)
+            for i, interval in enumerate(trace[-1]["intervals_us"][:-1]):
+                interval[0] += i * 1000
+            # Controls now span 350..322 ms in descending order.
+            values = report.reopen_trial(trace, light=light, seconds=5)["reopen"]
+            self.assertEqual([values["control_" + key + "_ms"] for key in ("min", "median", "p95", "p99", "max")],
+                             [322, 336, 349, 350, 350])
+            self.assertEqual(values["post_idle_cycle_ms"], 600)
 
     def test_refuse_extra_or_missing_cycle_and_untimed_markers(self):
         for light, n in [(True, 2), (False, 3)]:
@@ -85,6 +111,13 @@ class ReopenReport(unittest.TestCase):
         light = [dict(row, metric="private-commit") for row in fixture(True)[:-1]] + fixture(True)[-1:]
         with self.assertRaises(ValueError):
             report.compare_reopens(regular, light, 5)
+
+    def test_a_close_cannot_predate_its_own_open_even_on_the_first_cycle(self):
+        for i in [2, 4, 60]:
+            sample = fixture(False)
+            sample[i]["idle_ms"] = 100
+            with self.subTest(close=i), self.assertRaises(ValueError):
+                report.reopen_trial(sample, light=False, seconds=5)
 
     def test_intervals_must_agree_with_the_observed_closes_and_idle_period(self):
         for i, replacement in [(0, [710000, 1400000]), (0, [1050000, 1405000]),

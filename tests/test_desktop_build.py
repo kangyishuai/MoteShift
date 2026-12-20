@@ -164,6 +164,103 @@ class PackageIntegrityTests(unittest.TestCase):
         self.assertEqual(build_desktop.inventory(self.win), self.original)
         self.assertTrue(self.archive.is_file())
 
+    def test_post_launch_drift_in_the_unpacked_copy_or_zip_stops_delivery(self):
+        for file in ("executable", "extra", "archive"):
+            self.write()
+
+            def change(program, *_):
+                dest = {"executable": program, "extra": program.parent.parent / "note",
+                        "archive": self.archive}[file]
+                dest.write_bytes(b"edited after launch")
+
+            with self.subTest(file=file), patch.object(build_desktop, "smoke", side_effect=change), \
+                    self.assertRaises(ValueError):
+                build_desktop.verify_copy(self.archive, self.win, self.original, True)
+            self.assertEqual(build_desktop.inventory(self.win), self.original)
+
+    def cycle_rows(self, light: bool):
+        name = "light" if light else "regular"
+        fixture = Path(__file__).resolve().parents[1] / f"docs/verification/reopen-{name}.jsonl"
+        # Reuse the checked-in counter shape, not an actual Windows result.
+        return fixture.read_bytes().replace(b"physical-footprint", b"private-commit")
+
+    def test_opt_in_trials_only_launch_the_unpacked_copy_in_an_empty_directory(self):
+        self.write()
+        observed = []
+        def launch(exe, mode, *args, **opts):
+            self.assertEqual(exe.name, self.program.name)
+            self.assertNotEqual(exe, self.program)
+            self.assertEqual(self.program.read_bytes(), exe.read_bytes())
+            self.assertFalse(list(opts["cwd"].iterdir()))
+            self.assertEqual(opts["stdin"], subprocess.DEVNULL)
+            self.assertEqual(opts["stderr"], subprocess.DEVNULL)
+            self.assertEqual(opts["stdout"], subprocess.PIPE)
+            self.assertEqual(opts["timeout"], 1270)
+            self.assertEqual(args, ("10", "--reopen"))
+            observed.append((mode, opts["cwd"], exe))
+            return Mock(stdout=self.cycle_rows(mode == "--split-cycle-test"))
+        with patch.object(build_desktop, "smoke"), patch.object(build_desktop, "checked", side_effect=launch):
+            data = build_desktop.verify_copy(self.archive, self.win, self.original, True, reopen_after=10)
+        self.assertEqual([item[0] for item in observed], ["--cycle-test", "--split-cycle-test"])
+        self.assertNotEqual(observed[0][1], observed[1][1])
+        self.assertEqual(observed[0][2], observed[1][2])
+        self.assertTrue(all(not cwd.exists() and not exe.exists() for _, cwd, exe in observed))
+        self.assertEqual(set(data), {"regular", "light"})
+        self.assertEqual(data["regular"][-1]["views_closed"], 31)
+
+    def test_missing_private_or_wrong_platform_rows_reject_the_pair(self):
+        self.write()
+        good = self.cycle_rows(False)
+        second = self.cycle_rows(True)
+        duplicate = second.replace(b'{"cpu_us"', b'{"cpu_us":2,"cpu_us"', 1)
+        self.assertNotEqual(duplicate, second)
+        for first, last, total in [
+            (b"", second, 1), (b"random", second, 1), (second, good, 1),
+            (good.replace(b"private-commit", b"physical-footprint"), second, 1),
+            (good, duplicate, 2), (good, second.replace(b'{"cpu_us"', b'{"detail":"extra","cpu_us"', 1), 2),
+            (good, second[:50], 2), (good, b"\xff", 2), (good, b" " * (128 * 1024 + 1) + second, 2),
+        ]:
+            with patch.object(build_desktop, "smoke"), patch.object(
+                    build_desktop, "checked", side_effect=[Mock(stdout=first), Mock(stdout=last)]) as run, \
+                    self.assertRaises(ValueError):
+                build_desktop.verify_copy(self.archive, self.win, self.original, True, reopen_after=10)
+            self.assertEqual(run.call_count, total)
+            self.assertFalse((self.root / "reopen").exists())
+
+    def test_machine_change_during_a_trial_prevents_the_next_launch(self):
+        self.write()
+        def change(program, *_args, **_opts):
+            program.write_bytes(b"changed")
+            return Mock(stdout=self.cycle_rows(False))
+
+        with patch.object(build_desktop, "smoke"), patch.object(
+                build_desktop, "checked", side_effect=change) as run, self.assertRaises(ValueError):
+            build_desktop.verify_copy(self.archive, self.win, self.original, True, reopen_after=10)
+        self.assertEqual(run.call_count, 1)
+        self.assertFalse(run.call_args.args[0].exists())
+
+    def test_timeout_or_nonzero_exit_during_reopen_discards_both_results(self):
+        self.write()
+        for error in (subprocess.TimeoutExpired("cycle", 1), subprocess.CalledProcessError(1, "cycle")):
+            with patch.object(build_desktop, "smoke"), patch.object(
+                    build_desktop, "checked", side_effect=[Mock(stdout=self.cycle_rows(False)), error]) as run, \
+                    self.assertRaises(type(error)):
+                build_desktop.verify_copy(self.archive, self.win, self.original, True, reopen_after=10)
+            self.assertEqual(run.call_count, 2)
+            self.assertFalse(run.call_args.args[0].exists())
+            self.assertFalse((self.root / "reopen").exists())
+
+    def test_invalid_wait_fails_before_any_build_or_execution(self):
+        for value in (0, 4, 86401, "60", True, 6.5):
+            with patch.object(build_desktop, "smoke") as launch, self.assertRaises(ValueError):
+                build_desktop.package(self.win, self.archive, True, reopen_after=value)
+            launch.assert_not_called()
+            self.assertFalse(self.archive.exists())
+        with patch.object(sys, "argv", ["build", "--reopen-after", "4"]), \
+                patch.object(build_desktop, "checked") as call_tool, self.assertRaises(ValueError):
+            build_desktop.main()
+        call_tool.assert_not_called()
+
     def test_no_launch_on_zip_drift_even_if_crc_is_valid(self):
         name = "MoteShift/MoteShift.ico"
         link = zipfile.ZipInfo(name)
@@ -278,11 +375,13 @@ class PackageIntegrityTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         self.assertFalse(self.archive.exists())
 
-    def retained(self, before, after):
+    def retained(self, before, after, cycles=False, before_delivery=None):
         expected = before or "local-" + "d" * 12
         def simulate(*cmd, **kwargs):
             if cmd == ("rustc", "-vV"):
                 return Mock(stdout="host: x86_64-pc-windows-msvc\n")
+            if cycles and cmd[1] in ("--cycle-test", "--split-cycle-test"):
+                return Mock(stdout=self.cycle_rows(cmd[1] == "--split-cycle-test"))
             self.assertEqual(cmd[:2], ("cargo", "build"))
             self.assertEqual(kwargs["build_source"], expected)
             record = {"executable": str(self.program), "target": {"name": "moteshift-desktop"}}
@@ -295,9 +394,17 @@ class PackageIntegrityTests(unittest.TestCase):
             # A concurrent build replaces the shared Cargo artifact after copying.
             self.program.write_bytes(b"unrelated")
 
+        def commits():
+            yield before
+            if before_delivery:
+                before_delivery()
+            yield after
+
+        args = ["build_desktop.py", "--debug"]
+        if cycles:
+            args.extend(("--reopen-after", "10"))
         with patch.object(build_desktop, "ROOT", self.root), patch.object(sys, "platform", "win32"), \
-                patch.object(sys, "argv", ["build_desktop.py", "--debug"]), \
-                patch.object(build_desktop, "checkout", side_effect=[before, after]), \
+                patch.object(sys, "argv", args), patch.object(build_desktop, "checkout", side_effect=commits()), \
                 patch.object(build_desktop.secrets, "token_hex", return_value="d" * 12), \
                 patch.object(build_desktop, "notices", side_effect=lambda p, _: p.write_bytes(b"notice")), \
                 patch.object(build_desktop.icon, "windows", return_value=b"icon"), \
@@ -312,6 +419,46 @@ class PackageIntegrityTests(unittest.TestCase):
         self.assertEqual(directory.name, "c" * 12 + "-debug-" + expected)
         self.assertEqual(build_desktop.file_hash(directory / "MoteShift/MoteShift.exe")[:10], expected)
         self.assertNotEqual(build_desktop.file_hash(self.program)[:10], expected)
+
+    def test_retained_cycle_files_are_outside_the_archive_and_recomputed(self):
+        with patch("builtins.print"):
+            self.retained("a" * 40, "a" * 40, cycles=True)
+        folder = next((self.root / "outputs/builds/windows-x64").iterdir())
+        archive = next(folder.glob("*.zip"))
+        build_desktop.check_contents(archive, build_desktop.inventory(folder / "MoteShift"))
+        logs = folder / "reopen"
+        self.assertEqual({f.name for f in logs.iterdir()}, {"regular.jsonl", "light.jsonl"})
+        r = build_desktop.idle_report
+        summary = r.compare_reopens(r.load(logs / "regular.jsonl"), r.load(logs / "light.jsonl"), 10)
+        self.assertEqual(summary["light"]["reopen"]["total_closes"], 31)
+
+    def test_retained_reopen_does_not_collide_with_the_same_build(self):
+        saved = self.program.read_bytes()
+        with patch("builtins.print"):
+            self.retained("a" * 40, "a" * 40)
+            self.program.write_bytes(saved)
+            self.retained("a" * 40, "a" * 40, cycles=True)
+            self.program.write_bytes(saved)
+            self.retained("a" * 40, "a" * 40, cycles=True)
+        folders = list((self.root / "outputs/builds/windows-x64").iterdir())
+        self.assertEqual(len(folders), 3)
+        self.assertEqual(sum((d / "reopen").is_dir() for d in folders), 2)
+
+    def test_changed_zip_or_app_while_reporting_is_never_retained(self):
+        binary = self.program.read_bytes()
+        base = self.root / "outputs/builds/windows-x64"
+        for kind in ("zip", "app", "report", "checksum", "extra"):
+            def alter():
+                archive = next(base.rglob("*.zip"))
+                name = {"zip": archive.name, "app": "MoteShift/MoteShift.exe", "checksum": "SHA256SUMS",
+                        "report": "reopen/light.jsonl", "extra": "note"}[kind]
+                (archive.parent / name).write_bytes(b"not verified")
+
+            self.program.write_bytes(binary)
+            with self.subTest(kind=kind), patch("builtins.print") as status, self.assertRaises(ValueError):
+                self.retained("a" * 40, "a" * 40, cycles=True, before_delivery=alter)
+            status.assert_not_called()
+            self.assertEqual(list(base.iterdir()), [])
 
     def test_retained_edited_source_is_tagged_local_instead_of_a_commit(self):
         self.retained(None, None)
@@ -328,6 +475,9 @@ class PackageIntegrityTests(unittest.TestCase):
         def simulate(*cmd, **kwargs):
             if cmd == ("rustc", "-vV"):
                 return Mock(stdout="host: x86_64-pc-windows-msvc\n")
+            if cmd[1] in ("--cycle-test", "--split-cycle-test"):
+                self.assertTrue(extra)
+                return Mock(stdout=self.cycle_rows(cmd[1] == "--split-cycle-test"))
             self.assertEqual(cmd[:2], ("cargo", "build"))
             self.assertIn("--offline", cmd)
             self.assertIn("--locked", cmd)
@@ -338,7 +488,7 @@ class PackageIntegrityTests(unittest.TestCase):
         def license_file(out, _host):
             out.write_bytes(b"notice")
 
-        for fail in (False, True):
+        for fail, extra in ((False, []), (True, []), (False, ["--reopen-after", "10"])):
             paths = []
             def run(path, debug, source):
                 self.assertTrue(debug)
@@ -347,16 +497,18 @@ class PackageIntegrityTests(unittest.TestCase):
                 if fail and len(paths) == 2:
                     raise subprocess.TimeoutExpired("fixture", 12)
             with patch.object(build_desktop, "ROOT", self.root), patch.object(sys, "platform", "win32"), \
-                    patch.object(sys, "argv", ["build_desktop.py", "--debug", "--verify-only"]), \
+                    patch.object(sys, "argv", ["build_desktop.py", "--debug", "--verify-only", *extra]), \
                     patch.object(build_desktop, "notices", side_effect=license_file), \
                     patch.object(build_desktop.icon, "windows", return_value=b"icon"), \
                     patch.object(build_desktop, "checked", side_effect=simulate), \
-                    patch.object(build_desktop, "smoke", side_effect=run):
+                    patch.object(build_desktop, "smoke", side_effect=run), patch("builtins.print") as status:
                 if fail:
                     with self.assertRaises(subprocess.TimeoutExpired):
                         build_desktop.main()
                 else:
                     self.assertEqual(build_desktop.main(), 0)
+                    summaries = [c for c in status.call_args_list if c.args[0] == "Hidden host cycles only:"]
+                    self.assertEqual(len(summaries), int(bool(extra)))
             self.assertEqual(len(paths), 2)
             self.assertFalse(any(path.exists() for path in paths))
             self.assertFalse((self.root / "outputs").exists())
