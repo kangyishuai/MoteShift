@@ -17,6 +17,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod observation;
+pub(crate) use observation::ObservationGate;
+use observation::{Completion, ObservationEvent, observation_event, stop_matches};
+
 struct Counter {
     run: u64,
     id: u64,
@@ -459,21 +463,44 @@ impl Keys {
         Ok(data)
     }
 
+    pub fn stop_requested(&mut self, s: &Session, gate: &ObservationGate) -> Option<Value> {
+        self.observer.as_ref()?;
+        let (run, discard) = gate.pending();
+        if !self.matches(run) {
+            return None;
+        }
+        self.close(s, "练习已经结束", !discard)
+    }
     pub fn stop(&mut self, s: &Session, reason: &str) -> Option<Value> {
-        let mut data = self.end_observation(s, reason)?;
-        self.purge_counts();
-        data["reviewable"] = json!(false);
-        Some(data)
+        self.close(s, reason, false)
     }
     pub fn end_observation(&mut self, s: &Session, reason: &str) -> Option<Value> {
+        self.close(s, reason, true)
+    }
+    fn close(&mut self, s: &Session, reason: &str, review: bool) -> Option<Value> {
         self.press = None;
         let current = self.observer.take()?;
-        let ok = s
-            .call(json!({"type":"practiceStop"}))
-            .is_ok_and(|v| v["ok"] == true);
-        Some(self.finish(s, current, reason, ok))
+        let mut request = json!({"type":"practiceStop"});
+        if review && !s.private_context() && s.inventory.unchanged(current.device) {
+            request["epoch"] = json!(format!("{:016x}", current.id));
+        }
+        let receipt = s.call(request).unwrap_or(Value::Null);
+        let outcome = Completion::from_receipt(review, &receipt);
+        let message = if review && outcome == Completion::Interrupted {
+            "观察条件已变化，已停止。本轮不能导出。"
+        } else {
+            reason
+        };
+        Some(self.finish(s, current, message, outcome))
     }
-    fn finish(&mut self, s: &Session, mut current: Counter, reason: &str, ok: bool) -> Value {
+    fn finish(
+        &mut self,
+        s: &Session,
+        mut current: Counter,
+        reason: &str,
+        outcome: Completion,
+    ) -> Value {
+        let ok = outcome != Completion::Uncertain;
         let ordered = current.practice.active();
         current.practice.stop();
         self.release_uncertain |= !ok;
@@ -488,7 +515,8 @@ impl Keys {
             None,
         );
         result["uncertain"] = json!(self.release_uncertain);
-        let eligible = ordered
+        let eligible = outcome == Completion::Verified
+            && ordered
             && !self.release_uncertain
             && !s.private_context()
             && s.inventory.unchanged(current.device);
@@ -511,17 +539,21 @@ impl Keys {
         {
             return None;
         }
-        if current.since.elapsed() >= Duration::from_secs(60) && foreground(s).is_ok() {
-            return self.end_observation(s, "一分钟已到，观察已停止");
-        }
-        if r["type"] == "practiceEnd" || foreground(s).is_err() {
-            return self.stop(
-                s,
-                r["reason"].as_str().unwrap_or("观察结束，请检查前台和设备"),
-            );
-        }
-        if r["type"] != "practiceInput" {
-            return None;
+        let front = foreground(s).is_ok();
+        let event = observation_event(
+            r["type"].as_str()?,
+            s.inventory.unchanged(current.device),
+            front,
+            current.since.elapsed(),
+        );
+        match event {
+            ObservationEvent::Lost => return self.stop(s, "前台或设备已变化，已停止观察"),
+            ObservationEvent::NativeEnd => {
+                return self.end_observation(s, r["reason"].as_str().unwrap_or("观察已停止"));
+            }
+            ObservationEvent::Timeout => return self.end_observation(s, "一分钟已到，观察已停止"),
+            ObservationEvent::Ignore => return None,
+            ObservationEvent::Input => {}
         }
         let current = self.observer.as_mut()?;
         let key = r["key"].as_str()?;
@@ -536,7 +568,11 @@ impl Keys {
                 self.stop(s, "设备事件顺序或时限异常，本次已停止")
             };
         }
-        Some(Self::snapshot(current, "只读核对中", true, Some(key)))
+        let report = Self::snapshot(current, "只读核对中", true, Some(key));
+        if !s.inventory.unchanged(current.device) {
+            return self.stop(s, "设备已变化，已停止观察");
+        }
+        Some(report)
     }
 
     fn snapshot(counter: &Counter, label: &str, on: bool, last: Option<&str>) -> Value {
@@ -648,12 +684,17 @@ impl Keys {
                 Value::Null
             }
             "practice_stop" => {
-                let same = r["run"].as_u64().is_some_and(|id| self.matches(id));
+                let same = self
+                    .observer
+                    .as_ref()
+                    .is_some_and(|c| stop_matches(r, c.run, &format!("{:016x}", c.id)));
                 if r["discard"] == true {
                     if same {
                         self.stop(s, "已停止观察");
                     }
-                    if self.last.as_ref().is_some_and(|p| r["run"] == p.counts.run) {
+                    if self.last.as_ref().is_some_and(|p| {
+                        stop_matches(r, p.counts.run, &format!("{:016x}", p.counts.id))
+                    }) {
                         self.purge_counts();
                     }
                     json!({"uncertain":self.release_uncertain})
@@ -713,7 +754,12 @@ fn sample_counter(s: &Session) -> Result<Counter> {
 #[cfg(test)]
 pub(crate) fn sample_report(s: &Session) -> Result<KeyReport> {
     let mut keys = Keys::default();
-    keys.finish(s, sample_counter(s)?, "sensitive title", true);
+    keys.finish(
+        s,
+        sample_counter(s)?,
+        "sensitive title",
+        Completion::Verified,
+    );
     keys.report(
         s,
         &json!({"revision":s.revision,"run":42,"epoch":"0000000000000051"}),
@@ -723,6 +769,86 @@ pub(crate) fn sample_report(s: &Session) -> Result<KeyReport> {
 mod tests {
     use super::*;
     use moteshift::storage::Store;
+    #[test]
+    fn delayed_interruption_cannot_be_promoted_to_expiry() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("mote-stops-{}", local_ref()?));
+        let s = Session::new(Store::open(&path)?, true)?;
+        let done = json!({"ok":true,"reviewable":true});
+        for (requested, receipt, expected) in [
+            (true, done.clone(), Completion::Verified),
+            (false, done, Completion::Interrupted),
+            (
+                true,
+                json!({"ok":true,"reviewable":false}),
+                Completion::Interrupted,
+            ),
+            (true, json!({"ok":true}), Completion::Interrupted),
+            (
+                true,
+                json!({"ok":true,"reviewable":"true"}),
+                Completion::Interrupted,
+            ),
+            (
+                true,
+                json!({"ok":false,"reviewable":true}),
+                Completion::Uncertain,
+            ),
+            (true, Value::Null, Completion::Uncertain),
+        ] {
+            let mut keys = Keys::default();
+            let mut c = sample_counter(&s)?;
+            c.since = Instant::now() - Duration::from_millis(60010);
+            let result = Completion::from_receipt(requested, &receipt);
+            assert_eq!(result, expected);
+            let reply = keys.finish(&s, c, "test", result);
+            assert_eq!(reply["reviewable"], expected == Completion::Verified);
+            assert_eq!(reply["uncertain"], expected == Completion::Uncertain);
+            assert_eq!(keys.last.is_some(), expected == Completion::Verified);
+        }
+        drop(s);
+        std::fs::remove_dir_all(path).map_err(|_| "fixture")
+    }
+    #[test]
+    fn same_run_different_epoch_cannot_stop_or_forget_a_sample() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("mote-epoch-{}", local_ref()?));
+        let s = Session::new(Store::open(&path)?, true)?;
+        let mut keys = Keys {
+            observer: Some(sample_counter(&s)?),
+            ..Keys::default()
+        };
+        for discard in [true, false] {
+            let old = json!({"type":"practice_stop","run":42,"epoch":"0000000000000050","discard":discard});
+            keys.handle(&s, &old, false, || true)?;
+            assert!(keys.matches(42));
+        }
+        s.inventory.changes.announce();
+        let edge = json!({"type":"practiceInput","epoch":"0000000000000051","key":"left","down":false,"ms":840});
+        let result = keys.native(&s, &edge).ok_or("missing stop")?;
+        assert_eq!(result["active"], false);
+        assert_eq!(result["reviewable"], false);
+        assert_eq!(result["summary"]["paired"], 1);
+        assert!(keys.last.is_none() && !keys.matches(42));
+        drop(keys);
+        let mut s = s;
+        s.inventory.pending();
+        let mut keys = Keys::default();
+        keys.finish(&s, sample_counter(&s)?, "done", Completion::Verified);
+        for discard in [true, false] {
+            let old = json!({"type":"practice_stop","run":42,"epoch":"0000000000000050","discard":discard});
+            let reply = keys.handle(&s, &old, false, || true)?.ok_or("reply")?;
+            assert!(reply.get("rows").is_none() && keys.last.is_some());
+        }
+        keys.handle(
+            &s,
+            &json!({"type":"practice_stop","run":42,"epoch":"0000000000000051","discard":true}),
+            false,
+            || true,
+        )?;
+        assert!(keys.last.is_none());
+        drop(s);
+        std::fs::remove_dir_all(path).map_err(|_| "fixture")
+    }
+
     #[test]
     fn source_requires_both_edges_and_privacy_overrides_identity() {
         let app =
@@ -773,7 +899,7 @@ mod tests {
             Ok(trial)
         };
         let request = json!({"revision":s.revision,"run":42,"epoch":"0000000000000051"});
-        keys.finish(&s, sample_counter(&s)?, "sample", true);
+        keys.finish(&s, sample_counter(&s)?, "sample", Completion::Verified);
         let deadline = keys.counts_deadline();
         assert!(keys.start_result(&s, another(&s)?, false, || true).is_err());
         assert!(keys.observer.is_none() && !keys.release_uncertain);
@@ -787,18 +913,18 @@ mod tests {
         assert!(keys.start_result(&s, another(&s)?, false, || true).is_err());
         assert!(keys.last.is_none());
 
-        keys.finish(&s, sample_counter(&s)?, "sample", true);
+        keys.finish(&s, sample_counter(&s)?, "sample", Completion::Verified);
         keys.last.as_mut().ok_or("fixture")?.expires = Instant::now();
         assert!(keys.start_result(&s, another(&s)?, false, || true).is_err());
         assert!(keys.last.is_none());
 
-        keys.finish(&s, sample_counter(&s)?, "sample", true);
+        keys.finish(&s, sample_counter(&s)?, "sample", Completion::Verified);
         let next = keys.start_result(&s, another(&s)?, true, || panic!("unexpected release"))?;
         assert!(keys.last.is_none() && keys.matches(43));
         assert_eq!(next["summary"]["paired"], 0);
         assert!(keys.report(&s, &request).is_err());
         let current = keys.observer.take().ok_or("practice")?;
-        keys.finish(&s, current, "sample", true);
+        keys.finish(&s, current, "sample", Completion::Verified);
         assert!(
             keys.start_result(&s, another(&s)?, false, || false)
                 .is_err()
@@ -845,7 +971,7 @@ mod tests {
         let current = sample_counter(&s)?;
         let start = Keys::snapshot(&current, "input device", true, Some("left"));
         assert!(keys.report(&s, &req).is_err());
-        let end = keys.finish(&s, current, "machine-private-name", true);
+        let end = keys.finish(&s, current, "machine-private-name", Completion::Verified);
         assert_eq!(end["summary"]["missingDown"], 1);
         assert_eq!(end["summary"]["missingUp"], 1);
         assert_eq!(end["summary"]["paired"], 1);
@@ -881,19 +1007,24 @@ mod tests {
         keys.last.as_mut().ok_or("result")?.expires = Instant::now();
         keys.expire_counts(&s);
         assert!(keys.report(&s, &req).is_err());
-        keys.finish(&s, sample_counter(&s)?, "stopped", true);
+        keys.finish(&s, sample_counter(&s)?, "stopped", Completion::Verified);
         s.inventory.changes.announce();
         assert!(keys.report(&s, &req).is_err());
         s.inventory.pending();
         keys.expire_counts(&s);
-        keys.finish(&s, sample_counter(&s)?, "stopped", true);
+        keys.finish(&s, sample_counter(&s)?, "stopped", Completion::Verified);
         s.end_view();
         assert!(keys.report(&s, &req).is_err());
-        keys.finish(&s, sample_counter(&s)?, "stopped", true);
+        keys.finish(&s, sample_counter(&s)?, "stopped", Completion::Verified);
         s.sensitive = true;
         assert!(keys.report(&s, &req).is_err());
         s.sensitive = false;
-        let bad = keys.finish(&s, sample_counter(&s)?, "unconfirmed", false);
+        let bad = keys.finish(
+            &s,
+            sample_counter(&s)?,
+            "unconfirmed",
+            Completion::Uncertain,
+        );
         assert!(bad["reviewable"] == false && keys.report(&s, &req).is_err());
         drop(s);
         std::fs::remove_dir_all(dir).map_err(|_| "cleanup")
@@ -1011,7 +1142,7 @@ mod tests {
         let ended = keys
             .handle(
                 &session,
-                &json!({"type":"practice_stop","run":1}),
+                &json!({"type":"practice_stop","run":1,"epoch":"000000000000000a"}),
                 false,
                 || true,
             )?

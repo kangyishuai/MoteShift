@@ -214,6 +214,8 @@ async function checkLocalView(){
     check(display()==='up'&&practiceDisplay(simulated).count===1&&
         $('#practiceSource').textContent.includes('窗口'),'practice-window-highlight');
     checkPracticeDisplay(check);
+    const interrupted=practiceDisplay({hid:{active:false,reviewable:false,rows:[]},last:'left',window:{}});
+    check(interrupted.interrupted&&!interrupted.key&&!interrupted.held&&interrupted.count===null,'practice-interrupted');
     const previousId=simulated.id;
     simulated.waiting={kind:'start',run:++checkSerial,generation:inventoryVersion};
     stroke('ArrowRight',true);stroke('ArrowRight',false);stroke('ArrowDown',true);

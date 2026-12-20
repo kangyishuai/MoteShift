@@ -5,6 +5,9 @@ static uint64_t practiceService;
 static BOOL practiceUnreleased;
 static NSTimeInterval practiceBegan;
 static NSString *practiceEpoch;
+// A native interruption may be waiting on the host queue when Stop wins.
+// Only a clean timer expiry may still vouch for that retired observation.
+static NSString *practiceExpired;
 static uintptr_t practiceCycle;
 static NSTimer *practiceTimer;
 
@@ -34,7 +37,17 @@ static BOOL practiceIdentity(IOHIDDeviceRef device,uint64_t *out){
     return service && [product isKindOfClass:NSString.class] && [product containsString:@"小米"]
         && [product containsString:@"遥控器"] && IORegistryEntryGetRegistryEntryID(service,out)==KERN_SUCCESS && *out;
 }
-static BOOL practiceEnd(NSString *reason){
+static BOOL practiceConfirmed(NSUInteger count,BOOL identified,uint64_t expected,uint64_t current){
+    return count==1 && identified && expected!=0 && expected==current;
+}
+static BOOL practiceSame(uint64_t expected){
+    if(!expected||!practiceFocus()||!canRead())return NO;
+    NSSet *list=remotes();
+    uint64_t live=0;
+    BOOL identified=list.count==1 && practiceIdentity((__bridge IOHIDDeviceRef)list.anyObject,&live);
+    return practiceConfirmed(list.count,identified,expected,live);
+}
+static BOOL practiceClose(NSString *reason,BOOL timedOut){
     [practiceTimer invalidate];practiceTimer=nil;
     IOHIDDeviceRef device=practiceDevice;
     NSString *epoch=practiceEpoch;
@@ -46,9 +59,22 @@ static BOOL practiceEnd(NSString *reason){
     IOReturn result=IOHIDDeviceClose(device,kIOHIDOptionsTypeNone);
     CFRelease(device);
     if(result!=kIOReturnSuccess)practiceUnreleased=YES;
+    practiceExpired=timedOut&&!practiceUnreleased?epoch:nil;
     if(reason||result!=kIOReturnSuccess)
         emitEvent(@{@"type":@"practiceEnd",@"epoch":epoch,@"reason":result==kIOReturnSuccess?reason:@"未确认已停止，请退出轻遥"});
     return !practiceUnreleased;
+}
+static BOOL practiceEnd(NSString *reason){return practiceClose(reason,NO);}
+static NSDictionary *practiceFinish(NSString *epoch){
+    BOOL active=practiceDevice!=NULL;
+    uint64_t original=practiceService;
+    NSString *candidate=active?practiceEpoch:practiceExpired;
+    BOOL released=practiceEnd(nil);
+    practiceExpired=nil;
+    if(!released)return fail(@"未确认释放，请退出轻遥");
+    BOOL valid=[epoch isKindOfClass:NSString.class] && [candidate isEqualToString:epoch] &&
+        (active?practiceSame(original):practiceFocus()&&canRead());
+    return @{@"ok":@YES,@"reviewable":msFlag(valid)};
 }
 static void practiceLost(void *ctx,IOReturn code,void *sender){
     (void)code;
@@ -64,7 +90,11 @@ static void practiceValue(void *ctx,IOReturn code,void *sender,IOHIDValueRef val
     NSString *key=practiceName(IOHIDElementGetUsagePage(element),IOHIDElementGetUsage(element));
     if(!key)return;
     const NSTimeInterval elapsed=NSProcessInfo.processInfo.systemUptime-practiceBegan;
-    if(elapsed>=60||elapsed<0){practiceEnd(@"观察结束");return;}
+    if(elapsed<0){practiceEnd(@"计时异常，观察已停止");return;}
+    if(elapsed>=60){
+        BOOL same=practiceSame(practiceService);
+        practiceClose(same?@"一分钟已到，观察已停止":@"设备发生变化",same);return;
+    }
     emitEvent(@{@"ms":@((uint64_t)(elapsed*1000)),@"type":@"practiceInput",@"epoch":practiceEpoch,@"key":key,@"down":msFlag(IOHIDValueGetIntegerValue(value)!=0)});
 }
 static NSDictionary *practiceStart(NSString *epoch){
@@ -78,6 +108,7 @@ static NSDictionary *practiceStart(NSString *epoch){
         return fail(@"无法核对只读设备");
     practiceService=serial;
     practiceDevice=(IOHIDDeviceRef)CFRetain(device);
+    practiceExpired=nil;
     practiceEpoch=[epoch copy];practiceCycle++;
     practiceBegan=NSProcessInfo.processInfo.systemUptime;
     NSMutableArray *allowed=[NSMutableArray array];
@@ -88,15 +119,13 @@ static NSDictionary *practiceStart(NSString *epoch){
     IOHIDDeviceRegisterInputValueCallback(device,practiceValue,(void*)practiceCycle);
     IOHIDDeviceRegisterRemovalCallback(device,practiceLost,(void*)practiceCycle);
     IOHIDDeviceScheduleWithRunLoop(device,CFRunLoopGetMain(),kCFRunLoopCommonModes);
-    NSTimeInterval until=NSProcessInfo.processInfo.systemUptime+60;
+    NSTimeInterval until=practiceBegan+60;
     practiceTimer=[NSTimer timerWithTimeInterval:0.75 repeats:YES block:^(NSTimer *timer){
         if(timer!=practiceTimer||!practiceDevice)return;
         if(!canRead()){practiceEnd(@"读键权限已变化，观察已停止");return;}
         if(!practiceFocus()){practiceEnd(@"已离开前台，观察已停止");return;}
-        if(NSProcessInfo.processInfo.systemUptime>=until){practiceEnd(@"一分钟已到，观察已停止");return;}
-        NSSet *list=remotes();uint64_t live=0;
-        if(list.count!=1||!practiceIdentity((__bridge IOHIDDeviceRef)list.anyObject,&live)||live!=practiceService)
-            practiceEnd(@"设备发生变化");
+        if(!practiceSame(practiceService)){practiceEnd(@"设备发生变化");return;}
+        if(NSProcessInfo.processInfo.systemUptime>=until)practiceClose(@"一分钟已到，观察已停止",YES);
     }];
     [[NSRunLoop mainRunLoop] addTimer:practiceTimer forMode:NSRunLoopCommonModes];
     return ok();

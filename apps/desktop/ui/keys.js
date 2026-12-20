@@ -38,6 +38,8 @@ function checkRows(highlight){
 function practiceOverview(){
     const hid=checkRun.hid,t=hid?.summary;
     if(releaseBlocked||hid?.uncertain)return '<p class="badtext">未确认停止，请退出轻遥再检查。此轮不可导出。</p>';
+    if(hid&&!hid.active&&hid.reviewable===false)
+        return '<p class="small">本轮已中断，保留的计数仅供参考。请重新核对前台、连接与读键权限。</p>';
     if(!t)return '<p class="small">只统计窗口事件，未核对来源。普通键盘也会计入。</p>';
     const first=keyOrder.slice(0,5);
     const needed=first.filter(k=>!hid.rows.some(n=>n.key===k&&n.pairs>0));
@@ -76,6 +78,8 @@ function practiceAvailability(run){
 function practiceDisplay(run){
     const remote=!!run.hid;
     if(releaseBlocked||run.hid?.uncertain)return {source:'未确认停止',key:null,count:null,held:false};
+    if(remote&&!run.hid.active&&run.hid.reviewable===false)
+        return {source:'遥控器 · 已中断',key:null,count:null,held:false,interrupted:true};
     const get=k=>remote?run.hid.rows?.find(v=>v.key===k):run.window[k];
     const count=keyOrder.slice(0,5).filter(k=>get(k)?.pairs>0).length;
     const key=keyOrder.includes(run.last)&&get(run.last)?run.last:null;
@@ -95,7 +99,7 @@ function paintPracticeFace(run){
     $('#practiceFive').textContent=info.count==null?'暂不可用':info.count+' / 5';
     $('#practiceFive').setAttribute('aria-label',info.count==null?'计数待核对':
         info.source+'，四个方向和中间确认中有 '+info.count+' 个位置收到了完整按放');
-    $('#practiceKey').textContent=info.count==null?'请退出轻遥':info.key?positionNames[info.key]+(info.held?' · 按住中':''):
+    $('#practiceKey').textContent=info.interrupted?'本轮已中断':info.count==null?'请退出轻遥':info.key?positionNames[info.key]+(info.held?' · 按住中':''):
         run.hid&&!run.hid.active?'本轮已停止':run.waiting?.kind==='start'?'正在准备':'请轻按方向键';
     return info.key;
 }
@@ -189,7 +193,7 @@ function practiceEvent(data){
     if(!data.active){
         if(data.uncertain){run.hint='未确认停止，请从托盘或菜单栏退出轻遥。';refreshPractice();return;}
         closeWindowPresses(run);
-        run.hint='已停止计数。两列只比较完整按放。';
+        run.hint=data.reviewable===false?'已停止计数。本轮不能导出。':'已停止计数。两列只比较完整按放。';
         clearTimeout(run.expiry);
         run.expiry=setTimeout(()=>{
             if(checkRun!==run||run.hid!==data)return;
