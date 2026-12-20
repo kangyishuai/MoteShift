@@ -23,6 +23,7 @@ mod providers;
 mod realtime;
 mod recovery;
 pub use realtime::StreamEvent;
+mod soundcheck;
 mod speaker;
 pub use narration::Generated;
 mod updates;
@@ -179,6 +180,8 @@ pub struct Media {
     phase: String,
     level: u64,
     meter: battery::Meter,
+    sound: Option<soundcheck::Trial>,
+    sound_stop: Option<soundcheck::Stop>,
     workers: BTreeMap<(String, u32), Arc<Permit>>,
     pub gate: Gate,
     pub entered: u64,
@@ -278,6 +281,7 @@ impl Media {
             .chain(self.computer.as_ref().map(computer::Panel::deadline))
             .chain(self.mics.as_ref().map(|v| v.until))
             .chain(self.meter.deadline())
+            .chain(self.sound.as_ref().map(soundcheck::Trial::deadline))
             .min()
     }
     pub fn expire(&mut self, session: &Session) {
@@ -387,7 +391,7 @@ impl Media {
     }
     #[cfg(any(target_os = "macos", windows))]
     pub fn command_ready(&self) -> bool {
-        !self.battery_busy() && self.media_idle()
+        !self.battery_busy() && !self.sound_busy() && self.media_idle()
     }
     fn media_idle(&self) -> bool {
         !self.editor_busy()
@@ -464,7 +468,8 @@ impl Media {
         self.inspection.deadline().is_some() || self.working_foreground()
     }
     fn working_foreground(&self) -> bool {
-        self.battery_busy()
+        self.sound_busy()
+            || self.battery_busy()
             || self.launch.is_some()
             || self.editor_busy()
             || self.capture.is_some()
@@ -509,6 +514,7 @@ impl Media {
         }
     }
     pub fn stop(&mut self, session: &Session, clear: bool) {
+        self.stop_sound(session);
         self.cancel_stream(session, "实时听写已停止");
         self.live.retire();
         self.editor.stop();

@@ -60,6 +60,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/battery.js"),
     "\n",
+    include_str!("../ui/soundcheck.js"),
+    "\n",
     include_str!("../ui/inventory.js"),
     "\n",
     include_str!("../ui/command.js"),
@@ -495,6 +497,7 @@ fn open_view(
                                 | "switch_drop"
                                 | "equipment_drop"
                                 | "battery_drop"
+                                | "soundcheck_drop"
                                 | "voice_unlist"
                                 | "ime_drop"
                                 | "diagnostic_drop"
@@ -651,7 +654,51 @@ fn tell(view: &Option<View>, event: Value) {
     }
 }
 
+fn sound_compatible(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "voice_state"
+            | "snapshot"
+            | "device"
+            | "key_profile"
+            | "shortcut_state"
+            | "peer_state"
+            | "task_list"
+            | "task_hints"
+            | "mounted"
+            | "practice_forget"
+            | "practice_summary"
+            | "lock"
+            | "private"
+            | "private_clear"
+            | "emergency"
+            | "desktop_quit"
+            | "voice_cancel"
+            | "voice_discard"
+            | "voice_unlist"
+            | "speech_stop"
+            | "service_stop"
+            | "cable_stop"
+            | "pointer_stop"
+            | "player_stop"
+            | "routine_stop"
+            | "practice_stop"
+            | "task_abort"
+            | "task_watch_cancel"
+            | "task_watch_stop"
+            | "task_watch_end"
+            | "peer_stop"
+            | "destination_cancel"
+            | "peer_cancel_review"
+            | "tts_unlist"
+            | "close_hint"
+    ) || cmd.ends_with("_drop")
+}
+
 fn verify_bridge() -> Result<()> {
+    if crate::session::native(json!({"type":"soundcheckTest"}))?["ok"] != true {
+        return Err("遥控器试音计量检查未通过");
+    }
     if crate::session::native(json!({"type":"batteryTest"}))?["ok"] != true {
         return Err("电量与设备标识解码自测未通过");
     }
@@ -1040,6 +1087,7 @@ pub fn launch() -> Result<()> {
         let complete = move |result| {
             let _ = task_proxy.send_event(Message::Media(result));
         };
+        if let Some(event)=media.expire_sound(session)&&!session.private_context(){tell(&view,event);}
         if let Some(event)=media.stream_pulse(session)&&!session.private_context(){tell(&view,event);}
         if media.keep_playing(session)&&!session.private_context(){tell(&view,media.state());}
         if let Some(event)=media.check_history(session){tell(&view,event);}
@@ -1498,6 +1546,36 @@ pub fn launch() -> Result<()> {
                     };
                     tell(&view,reply);
                     return;
+                }
+                // No dictation segment, service or cross-machine participant
+                // may be active for a local aggregate-only microphone check.
+                if cmd=="soundcheck_drop"{
+                    let result=media.sound_drop(session,&request);
+                    tell(&view,json!({"seq":seq,"data":result}));
+                    return;
+                }
+                if cmd!="soundcheck_confirm"&&!sound_compatible(cmd)&&
+                    let Some(closed)=media.retire_sound_preview(session)&&!session.private_context(){
+                    tell(&view,closed);
+                }
+                if matches!(cmd,"soundcheck_prepare"|"soundcheck_confirm"){
+                    let result=if entered!=barrier.current()||closing==Some(epoch)||service_epoch!=service_gate.epoch()||
+                        before||keys.deadline().is_some()||inbox.busy()||cable.deadline().is_some()||
+                        pointer.deadline().is_some()||players.deadline().is_some()||actions.deadline().is_some(){
+                        Err("请先结束验键、双机和其他操作")
+                    }else{
+                        media.entered=service_epoch;
+                        media.sound_request(session,&request)
+                    };
+                    if result.is_err()&&cmd=="soundcheck_confirm"{media.reject_sound_preview(session,&request);}
+                    tell(&view,match result{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
+                    if let Some(next)=media.deadline(){*flow=ControlFlow::WaitUntil(next);}
+                    return;
+                }
+                // A late token-scoped cleanup belongs to its original job.
+                // It cannot cancel this check or authorize any new task.
+                if media.sound_busy()&&!sound_compatible(cmd){
+                    tell(&view,json!({"seq":seq,"error":"请先关闭遥控器试音"}));return;
                 }
                 if cmd=="peer_decline"{
                     peer.decline_draft(&request);
@@ -2083,6 +2161,13 @@ pub fn launch() -> Result<()> {
             }
             Event::UserEvent(Message::Native(raw,received)) => {
                 if let Ok(msg) = serde_json::from_str::<Value>(&raw) {
+                    if msg["type"]=="soundcheck"||msg["job"].as_str().is_some_and(|id|id.starts_with("meter-")){
+                        if let Some(update)=media.sound_event(session,&msg,received)&&!session.private_context(){
+                            tell(&view,update);
+                        }
+                        if let Some(next)=media.deadline(){*flow=ControlFlow::WaitUntil(next);}
+                        return;
+                    }
                     if let Some(report)=cable.native(session,&msg){tell(&view,report);}
                     if let Some(report)=pointer.native(session,&msg){tell(&view,report);}
                     if let Some(report)=players.native(session,&msg){tell(&view,report);}
@@ -2128,6 +2213,34 @@ pub fn launch() -> Result<()> {
 #[cfg(test)]
 mod local_settings_tests {
     use super::*;
+    #[test]
+    fn retired_jobs_do_not_interrupt_a_check_or_start_audio() {
+        for old in [
+            "inventory_drop",
+            "battery_drop",
+            "live_drop",
+            "equipment_drop",
+            "practice_forget",
+            "editor_drop",
+            "voice_offer_drop",
+        ] {
+            assert!(sound_compatible(old));
+        }
+        for command in [
+            "voice_start",
+            "voice_begin",
+            "battery_prepare",
+            "editor_send",
+            "peer_preview",
+            "practice_start",
+            "cable_start",
+            "speaker",
+            "unknown",
+        ] {
+            assert!(!sound_compatible(command));
+        }
+    }
+
     #[test]
     fn a_preview_never_claims_the_active_control_path_and_defaults_wait_for_idle() {
         for (cmd, operation, kind) in [

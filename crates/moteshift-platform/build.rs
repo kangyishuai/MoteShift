@@ -1,6 +1,7 @@
 //! Link only native code for the current target.
 fn main() {
     println!("cargo:rerun-if-changed=../../platform/Battery.h");
+    println!("cargo:rerun-if-changed=../../platform/SoundCheck.h");
     println!("cargo:rerun-if-changed=../../platform/macos/app");
     println!("cargo:rerun-if-changed=../../platform/macos/m0/Signal.h");
     println!("cargo:rerun-if-changed=../../platform/windows/app");

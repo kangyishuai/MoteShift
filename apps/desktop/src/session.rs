@@ -385,7 +385,7 @@ impl Session {
         if self.private_context()
             && matches!(
                 op["type"].as_str(),
-                Some("export" | "copy" | "speak" | "voice_start")
+                Some("export" | "copy" | "speak" | "voice_start" | "soundcheck_start")
             )
         {
             return Err("隐私模式禁止交付内容");

@@ -1,5 +1,6 @@
 // In-memory desktop capture. This header belongs to Native.m exclusively.
 #import "../m0/Signal.h"
+#import "../../SoundCheck.h"
 #import "../../Battery.h"
 #import <stdatomic.h>
 #import <IOKit/IOKitLib.h>
@@ -46,6 +47,8 @@ static NSDictionary *inputInventory(void) {
 - (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice feed:(BOOL)passthrough wait:(int)seconds;
 - (BOOL)owns:(NSString*)token;
 - (BOOL)ownsBattery:(NSString*)token;
+- (BOOL)ownsCheck:(NSString*)token;
+- (void)finishCheck;
 - (void)discard:(NSString*)message;
 - (void)finishComputer;
 @end
@@ -70,7 +73,8 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     __weak NSWindow *origin;
     MSStage stage;
     int holdSeconds;
-    BOOL computer,model,manufacturer,pnp,feedOnly,batteryOnly;
+    BOOL computer,model,manufacturer,pnp,feedOnly,batteryOnly,checking,permissionOnly;
+    MSLevelMeter meter;
     CBService *batteryService,*infoService;
     NSMutableDictionary<NSString*,CBCharacteristic*> *identity;
     CBCharacteristic *batteryValue;
@@ -103,34 +107,42 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
         current==bindingEntry;
 }
 - (void)state:(NSString*)phase label:(NSString*)label level:(double)level {
+    if(checking){
+        emitEvent(@{@"type":@"soundcheck",@"phase":phase,@"job":job,@"level":@(level)});
+        return;
+    }
     emitEvent(@{@"type":@"capture",@"phase":phase,@"job":job,@"label":label,@"level":@(level)});
 }
-- (void)expire:(MSStage)when seconds:(int)seconds {
+- (void)expire:(MSStage)when seconds:(CFTimeInterval)seconds {
     __weak MSRecorder *weak=self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)seconds*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(seconds*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
         MSRecorder *owner=weak;
-        if(owner && owner->stage==when && !(when==Streaming && owner->computer && owner->stopping))
+        if(owner && owner->stage==when && !(when==Streaming && owner->computer && owner->stopping) &&
+           !(when==Streaming && owner->checking && owner->draining))
             [owner discard:@"收音超时，未发送本段"];
     });
 }
-- (BOOL)owns:(NSString*)token { return !batteryOnly && [job isEqual:token]; }
+- (BOOL)owns:(NSString*)token { return !batteryOnly && !checking && [job isEqual:token]; }
+- (BOOL)ownsCheck:(NSString*)token { return checking && [job isEqual:token]; }
 - (BOOL)ownsBattery:(NSString*)token { return batteryOnly && [job isEqual:token]; }
 - (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice feed:(BOOL)passthrough wait:(int)seconds {
     job=token;
     origin=NSApp.keyWindow;
     input=choice?inputChoices[choice]:nil;
-    if(![source isEqual:@"battery"])inputChoices=nil;
+    if([source isEqual:@"computer"]||[source isEqual:@"remote"])inputChoices=nil;
     computer=[source isEqual:@"computer"];
     batteryOnly=[source isEqual:@"battery"];
-    feedOnly=passthrough && !computer && !batteryOnly;
+    permissionOnly=[source isEqual:@"soundcheck_permission"];
+    checking=permissionOnly || [source isEqual:@"soundcheck"];
+    feedOnly=passthrough && !computer && !batteryOnly && !checking;
     holdSeconds=!feedOnly&&!computer&&(seconds==900||seconds==3600||seconds==90000)?seconds:45;
-    if(!batteryOnly)pcm=[NSMutableData data];
+    if(!batteryOnly&&!checking)pcm=[NSMutableData data];
     stage=Linking;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(inactive:)
         name:NSApplicationDidResignActiveNotification object:NSApp];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(inactive:)
         name:NSApplicationWillTerminateNotification object:NSApp];
-    if(!batteryOnly)[self state:@"connecting" label:@"正在准备收音" level:0];
+    if(!batteryOnly&&!checking)[self state:@"connecting" label:@"正在准备收音" level:0];
     [self expire:Linking seconds:batteryOnly?10:45];
     if(computer){
         if(!input||!input.connected){[self discard:@"麦克风已变化，请重新选择"];return;}
@@ -306,6 +318,9 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
 - (void)centralManagerDidUpdateState:(CBCentralManager*)manager {
     if(stage==Closed || (stage==Linking && manager.state==CBManagerStateUnknown))return;
     if(![self live] || ![self authorized]){[self discard:@"蓝牙不可用。授权后请重新开始"];return;}
+    // First-time system consent is never consent to start the trial.
+    // Retire this request even if authorization changes without a blur.
+    if(permissionOnly){[self discard:@"请重新确认蓝牙和试音"];return;}
     if(stage!=Linking)return;
     if(batteryOnly){
         // Other paired peripherals may also expose Battery Service. Select
@@ -421,7 +436,7 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
        !(ctl.properties&CBCharacteristicPropertyNotify) || !(audio.properties&CBCharacteristicPropertyNotify)){
         [self discard:@"当前设备身份或语音特征不匹配"];return;
     }
-    if(batteryService)[remote discoverCharacteristics:@[[CBUUID UUIDWithString:@"2A19"]] forService:batteryService];
+    if(batteryService&&!checking)[remote discoverCharacteristics:@[[CBUUID UUIDWithString:@"2A19"]] forService:batteryService];
     if(batteryOnly)return;
     stage=Enabling;
     [self expire:Enabling seconds:10];
@@ -446,6 +461,8 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     }
 }
 - (void)peripheral:(CBPeripheral*)p didUpdateValueForCharacteristic:(CBCharacteristic*)c error:(NSError*)err {
+    // Timestamp receipt before identity checks or reading characteristic data.
+    CFTimeInterval received=NSProcessInfo.processInfo.systemUptime;
     if(stage==Closed || p!=remote)return;
     if(![self live] || ![self authorized] || ![binding isEqual:p.identifier]) {
         [self discard:@"身份、权限或窗口变化，本段已作废"];return;
@@ -460,7 +477,7 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
             if(!valid||stage!=ReadingBattery){[self discard:@"未收到可用电量"];return;}
             NSDictionary *reply=@{@"type":@"battery_result",@"job":job,@"value":@(b[0])};
             [self close];emitEvent(reply);
-        }else if(valid)emitEvent(@{@"type":@"battery",@"job":job,@"value":@(b[0])});
+        }else if(valid&&!checking)emitEvent(@{@"type":@"battery",@"job":job,@"value":@(b[0])});
         return;
     }
     if(err || !n){[self discard:@"蓝牙数据不完整"];return;}
@@ -489,26 +506,37 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
             if(stage!=Waiting||NSProcessInfo.processInfo.systemUptime>=holdUntil||n<4||b[1]!=3||b[2]!=2||!b[3]||b[3]>128||![self bound]){
                 [self discard:@"起流信息异常，本段已停止"];return;
             }
-            streamID=b[3];stage=Streaming;started=NSProcessInfo.processInfo.systemUptime;
-            [self expire:Streaming seconds:65];
+            streamID=b[3];stage=Streaming;
+            started=checking?received:NSProcessInfo.processInfo.systemUptime;
+            CFTimeInterval remaining=checking?6-(NSProcessInfo.processInfo.systemUptime-started):65;
+            if(remaining<=0){[self discard:@"试音已超时"];return;}
+            [self expire:Streaming seconds:remaining];
             [self state:@"starting" label:@"按键已收到，等待首帧" level:0];
         }else if(b[0]==10 && stage==Streaming){
             if(n<7||b[1]!=2||(b[2]*256u+b[3])!=frameCount||!syncSignal(&decoder,(int16_t)(b[4]*256+b[5]),b[6]))
                 [self discard:@"蓝牙音频不同步，请重说"];
         }else if(b[0]==0 && stage==Streaming){
-            if(n!=2 || b[1]!=2 || ![self bound] || NSProcessInfo.processInfo.systemUptime-started>=65){
+            if(![self bound]){[self discard:@"设备已变化"];return;}
+            CFTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+            if(checking){
+                int edge=received>=started?ms_meter_release(b,n,draining,
+                    (uint64_t)((received-started)*1000000.0),(uint64_t)((now-started)*1000000.0)):-1;
+                if(edge<0){[self discard:@"未确认正常松键"];return;}
+                if(!edge)return;
+            }else if(n!=2 || b[1]!=2 || now-started>=65){
                 [self discard:@"未确认正常松手，不提交音频"];return;
             }
             if(draining)return;
             streamID=0;
             draining=YES;
-            stopAt=NSProcessInfo.processInfo.systemUptime;
+            stopAt=checking?received:now;
             // Briefly drain only the same live connection. Cancel always wins.
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                 if(self->stage!=Streaming || !self->draining)return;
-                if(!self->decoder.peak || ![self bound] || ![self live]){
+                if(![self bound] || ![self live] || (!self->checking&&!self->decoder.peak)){
                     [self discard:@"未收到可确认的同段声音"]; return;
                 }
+                if(self->checking){[self finishCheck];return;}
                 [self deliver];
             });
         }else if(b[0]==12)[self discard:@"设备未能启动声音"];
@@ -516,6 +544,17 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     }
     if(c!=audio||stage!=Streaming)return;
     if(draining && NSProcessInfo.processInfo.systemUptime-stopAt>=0.080)return;
+    if(checking){
+        CFTimeInterval elapsed=received-started;
+        CFTimeInterval handled=NSProcessInfo.processInfo.systemUptime-started;
+        if(draining&&handled>=6)return;
+        int level=(elapsed>=0&&elapsed<=handled&&handled<6)?
+            ms_meter_packet(&meter,&decoder,b,n,(uint64_t)(elapsed*1000000.0)):-1;
+        if(level<0){[self discard:@"超时或数据无效"];return;}
+        frameCount=meter.packets;
+        if(frameCount%6==1)[self state:@"listening" label:@"" level:level];
+        return;
+    }
     if(n!=120 || decoder.samples+240>65*16000 || NSProcessInfo.processInfo.systemUptime-started>=65) {
         [self discard:@"音频超时或包长变化，本段已停止"];return;
     }
@@ -526,7 +565,22 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     }
     [self append:decoded count:240];
 }
+- (void)finishCheck {
+    CFTimeInterval held=stopAt-started;
+    uint64_t us=held>=0&&held<6?(uint64_t)(held*1000000.0):6000000;
+    if(!checking||!draining||!ms_meter_end(&meter,&decoder,us,streamID==0)||
+       ![self live]||![self bound]||remote.state!=CBPeripheralStateConnected){
+        [self discard:@"未确认试音结束"];return;
+    }
+    NSDictionary *result=@{@"type":@"soundcheck",@"phase":@"end",@"job":job,
+        @"packets":@(meter.packets),@"samples":@(decoder.samples),@"peak":@(decoder.peak),
+        @"clipped":@(decoder.clipped),@"first_us":meter.packets?@(meter.first_us):NSNull.null,
+        @"held_us":@(us),@"released":@YES};
+    [self close];
+    emitEvent(result);
+}
 - (void)deliver {
+    if(checking){[self discard:@"试音不交付声音"];return;}
     CFTimeInterval now=NSProcessInfo.processInfo.systemUptime;
     if(![self live] || stage!=Streaming || (!feedOnly&&!pcm.length) ||
         (computer?(!stopping||stopAt-started>=90||now-stopAt>=8):now-started>=90)){
@@ -538,6 +592,10 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
 }
 - (void)discard:(NSString*)message {
     if(stage==Closed)return;
+    if(checking){
+        NSDictionary *result=@{@"type":@"soundcheck",@"phase":@"cancelled",@"job":job};
+        [self close];emitEvent(result);return;
+    }
     if(batteryOnly){
         NSDictionary *result=@{@"type":@"battery_result",@"job":job};
         [self close];emitEvent(result);return;
@@ -571,7 +629,7 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
         if(audio.isNotifying)[remote setNotifyValue:NO forCharacteristic:audio];
     }
     if(central && remote)[central cancelPeripheralConnection:remote];
-    decoder=(Signal){0};pcm=nil;
+    decoder=(Signal){0};meter=(MSLevelMeter){0};pcm=nil;
     if(currentRecording==self)currentRecording=nil;
 }
 @end
@@ -609,6 +667,20 @@ static NSDictionary *voiceAction(NSDictionary *r) {
         AVSpeechUtterance *speech=[AVSpeechUtterance speechUtteranceWithString:text];
         speech.voice=[AVSpeechSynthesisVoice voiceWithLanguage:@"zh-CN"];
         [speaker speakUtterance:speech];return ok();
+    }
+    if([cmd isEqual:@"soundcheck_stop"]){
+        if([currentRecording ownsCheck:r[@"job"]])[currentRecording discard:@"取消试音"];
+        return ok();
+    }
+    if([cmd isEqual:@"soundcheck_start"]){
+        if(currentRecording||!NSApp.active||!NSApp.keyWindow||speaker.isSpeaking||speaker.isPaused)
+            return fail(@"请回到前台并结束其他声音操作");
+        BOOL request=[r[@"permission"] isEqual:@YES];
+        if(CBManager.authorization!=(request?CBManagerAuthorizationNotDetermined:CBManagerAuthorizationAllowedAlways))
+            return fail(@"需要重新核对蓝牙权限");
+        currentRecording=[MSRecorder new];
+        [currentRecording begin:request?@"soundcheck_permission":@"soundcheck" job:r[@"job"] input:nil feed:NO wait:0];
+        return ok();
     }
     if([cmd isEqual:@"battery_stop"]){
         if([currentRecording ownsBattery:r[@"job"]])[currentRecording discard:@"已取消电量核对"];

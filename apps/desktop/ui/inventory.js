@@ -117,6 +117,7 @@ function inventoryChanged(change,ready=false){
     if(!device.watching)endInventory();
     if(page==='windows')endWindowList('设备已变化，请重新读取本机窗口。');
     closeEquipment();onHintInventoryChange();
+    if(soundPanel){closeSound();if($('#soundPanel'))dismiss();}
     if(rehearsal||$('#keyReportPreview')){dropReport();dismiss();}
     if(taskWindow)rejectWindowTask(taskWindow);
     cancelGestures();endPicker();pointPress=null;deckPress=null;

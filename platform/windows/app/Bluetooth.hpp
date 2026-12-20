@@ -80,6 +80,7 @@ struct StreamState {
     Clock::time_point readyUntil{};
     std::shared_ptr<Recording> recording;
     Signal decoder{};
+    MSLevelMeter meter{};
     unsigned serial=0;
     Clock::time_point started{},stopped{};
     bool failed=false;
@@ -88,7 +89,7 @@ struct StreamState {
     bool valid() const {
         return !recording->cancelled && !recording->finished && recording->active() && !failed;
     }
-    void notification(bool control,const IBuffer& packet) noexcept {
+    void notification(bool control,const IBuffer& packet,Clock::time_point received) noexcept {
         try {
             if(!packet || packet.Length()>512 || !packet.Length()) {recording->revoke();return;}
             com_array<uint8_t> b;CryptographicBuffer::CopyToByteArray(packet,b);
@@ -106,20 +107,38 @@ struct StreamState {
                     if(stage!=Stage::Ready || now>=readyUntil || b.size()<4 || b[1]!=3 || b[2]!=2 || !b[3] || b[3]>128){
                         reject();return;
                     }
-                    serial=b[3];started=now;stage=Stage::Active;
+                    serial=b[3];started=recording->checking?received:now;stage=Stage::Active;
                     wake.notify_one();
                     recording->state(L"starting",L"按键已收到，等待首帧");
                 }else if(b[0]==10 && (stage==Stage::Active||stage==Stage::Ending)) {
                     if(b.size()<7 || b[1]!=2 || b[2]*256u+b[3]!=decoder.samples/240 ||
                        !syncSignal(&decoder,static_cast<int16_t>(b[4]*256+b[5]),b[6]))reject();
-                }else if(b[0]==0 && stage==Stage::Active){
-                    if(b.size()!=2 || b[1]!=2) {reject();return;}
-                    serial=0;stopped=now;stage=Stage::Ending;
+                }else if(b[0]==0 && (stage==Stage::Active||(recording->checking&&stage==Stage::Ending))){
+                    if(recording->checking){
+                        using namespace std::chrono;
+                        int edge=ms_meter_release(b.data(),b.size(),stage==Stage::Ending,
+                            static_cast<uint64_t>(duration_cast<microseconds>(received-started).count()),
+                            static_cast<uint64_t>(duration_cast<microseconds>(now-started).count()));
+                        if(edge<0){reject();return;}
+                        if(!edge)return;
+                    }else if(b.size()!=2 || b[1]!=2){reject();return;}
+                    serial=0;stopped=recording->checking?received:now;stage=Stage::Ending;
                 }else if(b[0]==12)reject();
                 return;
             }
             if(stage!=Stage::Active && stage!=Stage::Ending)return;
             if(stage==Stage::Ending && now-stopped>=std::chrono::milliseconds(80))return;
+            if(recording->checking){
+                auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(received-started).count();
+                if(now-started>=std::chrono::seconds(6)){
+                    if(stage!=Stage::Ending)reject();
+                    return;
+                }
+                int level=ms_meter_packet(&meter,&decoder,b.data(),b.size(),static_cast<uint64_t>(elapsed));
+                if(level<0){reject();return;}
+                if(meter.packets%6==1)recording->state(L"listening",L"",level);
+                return;
+            }
             if(b.size()!=120 || decoder.samples+240>65*16000 || now-started>=std::chrono::seconds(65)){
                 reject();return;
             }
@@ -198,13 +217,37 @@ struct HidWatch {
     }
 };
 
+// The callback guard has retired this stream before reading the aggregate.
+// Nothing from a checking job goes through Recording::deliver or emitBlock.
+inline void finishCheck(const StreamState& state){
+    using namespace std::chrono;
+    const auto& op=state.recording;
+    const auto& m=state.meter;
+    const auto& d=state.decoder;
+    auto us=static_cast<uint64_t>(duration_cast<microseconds>(state.stopped-state.started).count());
+    if(!op->checking||!ms_meter_end(&m,&d,us,state.serial==0)||op->cancelled||!op->active()){
+        op->abort(L"未确认正常松键");return;
+    }
+    JsonObject data;put(data,L"type",L"soundcheck");put(data,L"phase",L"end");put(data,L"job",op->job);
+    data.SetNamedValue(L"packets",JsonValue::CreateNumberValue(m.packets));
+    data.SetNamedValue(L"samples",JsonValue::CreateNumberValue(d.samples));
+    data.SetNamedValue(L"peak",JsonValue::CreateNumberValue(d.peak));
+    data.SetNamedValue(L"clipped",JsonValue::CreateNumberValue(d.clipped));
+    data.SetNamedValue(L"held_us",JsonValue::CreateNumberValue(static_cast<double>(us)));
+    data.SetNamedValue(L"first_us",m.packets?JsonValue::CreateNumberValue(static_cast<double>(m.first_us)):JsonValue::CreateNullValue());
+    data.SetNamedValue(L"released",JsonValue::CreateBooleanValue(true));
+    if(op->cancelled||!op->active()){op->abort(L"试音已中止");return;}
+    if(!op->checkDecision.finish()){op->abort(L"试音已取消");return;}
+    if(!op->finished.exchange(true))op->send(data);
+}
+
 inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID container) {
     using namespace std::chrono;
     auto state=std::make_shared<StreamState>(op);
     GattCharacteristic control{nullptr},audio{nullptr},tx{nullptr};
     event_token ack{},frames{},accessToken{},linkToken{};
     DeviceAccessInformation access{nullptr};
-    auto setupDeadline=op->batteryOnly?op->armedAt+seconds(30):Clock::now()+seconds(36);
+    auto setupDeadline=(op->batteryOnly||op->checking)?op->armedAt+seconds(30):Clock::now()+seconds(36);
     bool ok=false;
     auto same=[&](){
         GUID current{};
@@ -225,7 +268,7 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
     };
     HidWatch watcher;
     try{
-        if(!op->batteryOnly&&!watcher.begin(op))throw std::runtime_error("device notifications");
+        if(!op->batteryOnly&&!op->checking&&!watcher.begin(op))throw std::runtime_error("device notifications");
         check();
         access=device.DeviceAccessInformation();
         accessToken=access.AccessChanged([op](const DeviceAccessInformation&, const DeviceAccessChangedEventArgs& args){
@@ -249,20 +292,22 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
           || !ms_rc003_pnp(reinterpret_cast<const uint8_t*>(pnp.data()),pnp.size()))throw std::runtime_error("profile");
         check();
         int level=-1;
-        try{
-            auto battery=service(device,standard(0x180f),setupDeadline);
-            check();
-            auto power=channel(battery,standard(0x2a19),setupDeadline);
-            check();
-            auto reply=bounded(power.ReadValueAsync(BluetoothCacheMode::Uncached),setupDeadline);
-            if(reply.Status()==GattCommunicationStatus::Success&&reply.Value().Length()==1){
-                com_array<uint8_t> bytes;
-                CryptographicBuffer::CopyToByteArray(reply.Value(),bytes);
-                level=ms_battery_level(bytes.data(),bytes.size());
+        if(!op->checking){
+            try{
+                auto battery=service(device,standard(0x180f),setupDeadline);
+                check();
+                auto power=channel(battery,standard(0x2a19),setupDeadline);
+                check();
+                auto reply=bounded(power.ReadValueAsync(BluetoothCacheMode::Uncached),setupDeadline);
+                if(reply.Status()==GattCommunicationStatus::Success&&reply.Value().Length()==1){
+                    com_array<uint8_t> bytes;
+                    CryptographicBuffer::CopyToByteArray(reply.Value(),bytes);
+                    level=ms_battery_level(bytes.data(),bytes.size());
+                }
+            }catch(...){
+                if(op->cancelled)throw;
+                // An absent optional characteristic does not disable voice.
             }
-        }catch(...){
-            if(op->cancelled)throw;
-            // An absent optional characteristic does not disable voice.
         }
         check();
         if(op->batteryOnly){
@@ -282,7 +327,8 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
         check();tx=channel(voice,voiceId(2));check();audio=channel(voice,voiceId(3));check();control=channel(voice,voiceId(4));
         if(!same())throw std::runtime_error("disconnected");
         ack=control.ValueChanged([state](const GattCharacteristic&,const GattValueChangedEventArgs& a){
-            state->notification(true,a.CharacteristicValue());
+            auto received=Clock::now();
+            state->notification(true,a.CharacteristicValue(),received);
         });
         if(!notify(control,true) || !same())throw std::runtime_error("subscribe");
         const std::array<uint8_t,6> offer{10,1,0,0,3,3};
@@ -298,17 +344,18 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
                 if(!state->valid())break;
                 auto now=Clock::now();
                 if(state->stage==StreamState::Stage::Ending){
-                    if(state->stopped-state->started>=seconds(65))break;
-                    if(now-state->stopped>=milliseconds(80)){ok=state->decoder.peak>0;break;}
+                    if(state->stopped-state->started>=seconds(op->checking?6:65))break;
+                    if(now-state->stopped>=milliseconds(80)){ok=op->checking||state->decoder.peak>0;break;}
                 }else if(state->stage==StreamState::Stage::Active){
-                    if(now-state->started>=seconds(65))break;
+                    if(now-state->started>=seconds(op->checking?6:65))break;
                 }else if(now>=deadline)break;
                 if(state->stage==StreamState::Stage::Offer) enable=true;
             }
             if(enable){
                 if(!same())break;
                 frames=audio.ValueChanged([state](const GattCharacteristic&,const GattValueChangedEventArgs& a){
-                    state->notification(false,a.CharacteristicValue());
+                    auto received=Clock::now();
+                    state->notification(false,a.CharacteristicValue(),received);
                 });
                 if(!notify(audio,true)||!same())break;
                 std::lock_guard<std::mutex> lock(state->guard);
@@ -357,8 +404,10 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
     try{
         if(access&&accessToken.value)access.AccessChanged(accessToken);
         if(linkToken.value)device.ConnectionStatusChanged(linkToken);
-        if(ok && same())op->deliver();
-        else op->abort(L"已取消或未确认遥控器的身份、权限和音频格式");
+        if(ok && same()){
+            if(op->checking)finishCheck(*state);
+            else op->deliver();
+        }else op->abort(L"已取消或未确认遥控器的身份、权限和音频格式");
     }catch(...){op->abort(L"无法确认蓝牙收尾，未提交");}
 }
 
@@ -372,11 +421,11 @@ inline fire_and_forget start(std::shared_ptr<Recording> op){
         // stopped battery job cannot re-enter voice or release a later job.
         apartment_context ui;
         HidWatch watch;
-        if(op->batteryOnly&&!watch.begin(op))throw std::runtime_error("no watcher");
+        if((op->batteryOnly||op->checking)&&!watch.begin(op))throw std::runtime_error("no watcher");
         auto until=op->armedAt+std::chrono::seconds(30);
         auto discovery=DeviceInformation::FindAllAsync(query,props,DeviceInformationKind::AssociationEndpoint);
         DeviceInformationCollection list{nullptr};
-        if(op->batteryOnly){
+        if(op->batteryOnly||op->checking){
             co_await resume_background();
             list=bounded(discovery,until);
             co_await ui;
@@ -399,7 +448,7 @@ inline fire_and_forget start(std::shared_ptr<Recording> op){
             selected=candidate.Id();
         }
         if(selected.empty()||!op->active()||op->cancelled)throw std::runtime_error("not found");
-        if(op->batteryOnly){
+        if(op->batteryOnly||op->checking){
             GUID current{};
             if(!uniqueKeyboard(current)||!IsEqualGUID(container,current)||
                Clock::now()>=op->armedAt+std::chrono::seconds(30)||
@@ -410,7 +459,7 @@ inline fire_and_forget start(std::shared_ptr<Recording> op){
         if(!op->active()||op->cancelled)throw std::runtime_error("cancelled");
         auto opening=BluetoothLEDevice::FromIdAsync(selected);
         BluetoothLEDevice remote{nullptr};
-        if(op->batteryOnly){
+        if(op->batteryOnly||op->checking){
             co_await resume_background();
             remote=bounded(opening,until);
         }else{
@@ -419,7 +468,7 @@ inline fire_and_forget start(std::shared_ptr<Recording> op){
         }
         if(!remote)throw std::runtime_error("not connected");
         if(!op->active()||op->cancelled||remote.DeviceId()!=selected||
-           (op->batteryOnly&&Clock::now()>=until)){
+           ((op->batteryOnly||op->checking)&&Clock::now()>=until)){
             remote.Close();throw std::runtime_error("changed");
         }
         run(remote,op,container);
