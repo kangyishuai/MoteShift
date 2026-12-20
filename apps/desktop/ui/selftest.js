@@ -294,6 +294,10 @@ async function checkLocalView(){
     board=list;page='agents';render();
     check(!$('.task-list b b')&&$('.task-list b')?.textContent===item.title,'escape');
     const key=taskKey(list.items[0]);
+    const sampleDsh={id:'a',provider:'dsh',dsh:{until:performance.now()+3000,info:{updated:null}}};
+    check(dshLine(sampleDsh).includes('运行状态未知')&&dshLine(sampleDsh,true).includes('更新时间 未知'),'dsh-saved');
+    sampleDsh.dsh.until=0;check(!dshLine(sampleDsh),'dsh-expired');
+    check(!validateDshPreview({cwd:'path'})&&!dshReview({cwd:'<img src=x>'}).includes('<img'),'dsh-path');
     const sampleClaude={id:'one',provider:'claude',claude:{info:{host:'interactive',state:'approval'},until:performance.now()+5000}};
     check(claudeLine(sampleClaude).includes('等待权限决定')&&!claudeLine({...sampleClaude,provider:'codex'}),'claude-label');
     sampleClaude.claude.until=0;check(!claudeLine(sampleClaude),'claude-expiry');
@@ -309,7 +313,7 @@ async function checkLocalView(){
     check(acceptedTwice===1&&!dom.dialog.open,'dialog-only-once');
     for(const keyName of ['task_view_forms','task_answer','task_approve'])await denied(keyName,{...key,identity:'old',confirmed:true});
     await denied('task_interrupt',{...key,confirmed:true,token:'old'});
-    for(const action of ['status','probe','queue','check','turn','forms','claude_status'])await denied('task_prepare',{...key,action});
+    for(const action of ['status','probe','queue','check','turn','forms','claude_status','dsh_list'])await denied('task_prepare',{...key,action});
     const seen={provider:'codex',runtime:{info:{state:'both'},until:performance.now()+1000}};
     check(runtimeText(seen).includes('答复和审批'),'runtime-summary');
     seen.runtime.until=0;

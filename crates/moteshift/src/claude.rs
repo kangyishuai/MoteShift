@@ -8,11 +8,9 @@ use crate::{
 };
 pub use status::Status;
 use std::{
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-    process::{Child, ChildStdout, Command, Stdio},
-    time::{Duration, Instant, SystemTime},
+    path::PathBuf,
+    process::{ChildStdout, Command, Stdio},
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
@@ -59,27 +57,7 @@ pub fn supported(t: &Task) -> bool {
     valid_reference(t).is_ok()
 }
 
-fn local_path(path: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        if !matches!(path.components().next(),Some(Component::Prefix(v)) if matches!(v.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_)))
-        {
-            return false;
-        }
-    }
-    path.is_absolute()&&path.to_str().is_some_and(|p|!p.starts_with("//")&&p.len()<=4096&&
-      !p.chars().any(|c|c.is_control()||matches!(c,'\u{ad}'|'\u{61c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}')))
-}
-
-#[derive(Eq, PartialEq)]
-struct Program {
-    requested: PathBuf,
-    resolved: PathBuf,
-    identity: same_file::Handle,
-    length: u64,
-    modified: SystemTime,
-}
+use crate::local_cli::{Owner, Program};
 impl Program {
     fn configured() -> Result<Self> {
         let path = std::env::var_os("MOTESHIFT_CLAUDE_BINARY")
@@ -94,103 +72,23 @@ impl Program {
         } else {
             "claude"
         };
-        if !local_path(&path)
-            || !path
-                .file_name()
-                .is_some_and(|v| v.eq_ignore_ascii_case(std::ffi::OsStr::new(name)))
-        {
-            return Err(PATH_ERROR);
-        }
-        let real = fs::canonicalize(&path).map_err(|_| PATH_ERROR)?;
-        if !local_path(&real) || !real.is_file() {
-            return Err(PATH_ERROR);
-        }
-        #[cfg(windows)]
-        if !real
-            .extension()
-            .is_some_and(|v| v.eq_ignore_ascii_case(std::ffi::OsStr::new("exe")))
-        {
-            return Err(PATH_ERROR);
-        }
-        let mut options = fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK);
-        }
-        let mut file = options.open(&real).map_err(|_| PATH_ERROR)?;
-        let meta = file.metadata().map_err(|_| PATH_ERROR)?;
-        if !meta.is_file() {
-            return Err(PATH_ERROR);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if meta.permissions().mode() & 0o111 == 0 || meta.permissions().mode() & 0o002 != 0 {
-                return Err(PATH_ERROR);
-            }
-        }
-        // This filter excludes shell shims. It does not certify the publisher.
-        let mut header = [0; 4];
-        file.read_exact(&mut header).map_err(|_| PATH_ERROR)?;
-        if !native_header(header) {
-            return Err(PATH_ERROR);
-        }
-        Ok(Self {
-            requested: path,
-            resolved: real,
-            identity: same_file::Handle::from_file(file).map_err(|_| PATH_ERROR)?,
-            length: meta.len(),
-            modified: meta.modified().map_err(|_| PATH_ERROR)?,
-        })
+        Self::open_named(path, name, PATH_ERROR)
     }
     fn command(&self) -> Result<Command> {
-        let mut c = Command::new(&self.resolved);
+        let mut c = self.base();
         c.args(["agents", "--json"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .current_dir(self.resolved.parent().ok_or(PATH_ERROR)?)
-            .env_clear();
-        for key in [
-            "HOME",
-            "USERPROFILE",
-            "LOCALAPPDATA",
-            "APPDATA",
-            "SystemRoot",
-            "TEMP",
-            "TMP",
-            "TMPDIR",
-            "CLAUDE_CONFIG_DIR",
-        ] {
-            if let Some(v) = std::env::var_os(key) {
-                c.env(key, v);
-            }
+            .current_dir(self.resolved.parent().ok_or(PATH_ERROR)?);
+        if let Some(v) = std::env::var_os("CLAUDE_CONFIG_DIR") {
+            c.env("CLAUDE_CONFIG_DIR", v);
         }
         c.env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
             .env("CLAUDE_CODE_SIMPLE", "1")
             .env("DISABLE_AUTOUPDATER", "1")
             .env("NO_COLOR", "1");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            c.creation_flags(0x08000000);
-        }
         Ok(c)
-    }
-}
-
-fn native_header(bytes: [u8; 4]) -> bool {
-    if cfg!(windows) {
-        bytes.starts_with(b"MZ")
-    } else if cfg!(target_os = "macos") {
-        matches!(
-            u32::from_be_bytes(bytes),
-            0xcffaedfe | 0xcafebabe | 0xcafebabf | 0xbebafeca | 0xbfbafeca
-        )
-    } else {
-        bytes == *b"\x7fELF"
     }
 }
 
@@ -261,15 +159,6 @@ impl Query {
     }
 }
 
-struct Owner(Child);
-impl Drop for Owner {
-    fn drop(&mut self) {
-        if !matches!(self.0.try_wait(), Ok(Some(_))) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-}
 fn collect(
     mut command: Command,
     gate: &Gate,
@@ -322,8 +211,10 @@ fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local_cli::local_path;
     use crate::{storage::local_ref, tasks::Entry};
     use moteshift_platform::read_pipe;
+    use std::{fs, path::Path};
     struct Sandbox(PathBuf);
     impl Drop for Sandbox {
         fn drop(&mut self) {

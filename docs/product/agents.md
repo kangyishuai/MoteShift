@@ -62,6 +62,8 @@
 
 ### 4. DeepSeek Harness，桌面草稿和自动化分开
 
+轻遥在[明确配置的本机 ACP 环境](../decisions/0018-dsh-list.md)支持单次核对指定目录中的已保存主会话。工作目录和编号必须同时匹配。列表可见性、当前运行状态与桌面会话定位分别验证。
+
 [官方语音子系统](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/docs/subsystems/voice-input.zh.md)还说明，原生界面会核对输入选区版本，插入失败可保留文字。自动顺序可优先使用已具备凭据的 DeepSeek 云服务，本地 SenseVoice 另选。敏感任务须在宿主确认识别地点，无法确认就停用该入口。仅有 URL scheme 不能推出可以给任意窗口发消息。
 
 [官方 CLI](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/docs/cli-help.md)有 headless、SDK 和 ACP 等不同入口。[ACP 说明](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/acp/acp/README.md#L55-L84)和[实现](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/acp/acp/src/index.ts)支持列表、非活动根会话恢复、发消息、更新、取消、单次授权、配置选择。同一会话只有一个 prompt 在途。它不提供通用交互表单、`session/load` 或旧消息重放。不能把 Ask User 卡片都画成可远程点选。该 ACP 面向可信的本地程序，限定私有标准输入输出，不暴露到局域网。

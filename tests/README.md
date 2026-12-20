@@ -12,6 +12,8 @@
 
 针对 Claude Code 的进程测试用固定 Rust 编译器在独立临时目录构建[自有测试程序](../crates/moteshift/tests/support/agent_listing.rs)。只启动该程序，不读取真实助手的配置、会话或程序。覆盖完整列表、异常退出、超限、超时、取消、程序替换和后代进程仍持有输出管道。
 
+[模拟 ACP 宿主](../crates/moteshift/tests/support/session_list.js)由隔离进程运行，测试目录含虚构的包、配置和会话。只核对请求种类、页序、终止和任务账目，不运行真实 DeepSeek Harness。
+
 ## 怎么核对反例
 
 - [工具规则](../tools/contract_rules.py)独立规定必需的案例、场景、事件顺序和预期计数。更新语义时先改设计与反例，观察旧规则报错，再审查规则本身。工具测试会逐个翻转计数，并故意改错场景或时序。
