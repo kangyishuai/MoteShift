@@ -5,6 +5,8 @@
 mod actions;
 #[cfg(any(target_os = "macos", windows, test))]
 mod audio_inventory;
+#[cfg(any(target_os = "macos", windows, test))]
+mod build_info;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod cable;
 #[cfg(any(target_os = "macos", target_os = "windows"))]

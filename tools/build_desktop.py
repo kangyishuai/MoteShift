@@ -8,6 +8,7 @@ import os
 import plistlib
 from pathlib import Path
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -22,12 +23,31 @@ from release import file_hash
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def checked(*cmd, **kwargs):
+def checked(*cmd, build_source=None, **kwargs):
     environment = dev.environment()
+    environment.pop("MOTESHIFT_BUILD_SOURCE", None)
+    if build_source is not None:
+        if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{12}", build_source):
+            raise ValueError("Expected a source commit or local build number")
+        environment["MOTESHIFT_BUILD_SOURCE"] = build_source
     environment["CARGO_NET_OFFLINE"] = "true"
     if sys.platform == "darwin":
         environment["MACOSX_DEPLOYMENT_TARGET"] = "14.0"
     return subprocess.run(cmd, env=environment, check=True, **kwargs)
+
+
+def checkout() -> str | None:
+    """Label only a clean project checkout, never a containing repository."""
+    if not (ROOT / ".git").exists():
+        return None
+    def git(*args):
+        return checked("git", *args, cwd=ROOT, stdout=subprocess.PIPE).stdout
+    if git("rev-parse", "--show-prefix").strip() or git("status", "--porcelain", "--untracked-files=normal"):
+        return None
+    commit = git("rev-parse", "--verify", "HEAD").strip()
+    if not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit):
+        raise ValueError("Expected a full source commit")
+    return commit.decode("ascii")
 
 
 def notices(destination: Path, host: str) -> None:
@@ -48,11 +68,28 @@ def notices(destination: Path, host: str) -> None:
     destination.write_text("\n\n".join(groups) + "\n", encoding="utf-8")
 
 
-def smoke(program: Path) -> None:
-    """Require the built program, resources and child launch path to agree."""
+def smoke(program: Path, debug: bool, source: str | None) -> None:
+    """Check the running binary's own label, resources and child launch path."""
+    apple = program.name == "MoteShift"
+    identity = {"source": source, "profile": "debug" if debug else "release",
+                "platform": "macos" if apple else "windows", "arch": "aarch64" if apple else "x86_64"}
+    # Older executables ignored extra arguments to --native-test. Reject
+    # them even if they otherwise pass every launch test.
+    wrong = {**identity, "source": None if source else "0" * 40}
+    with tempfile.TemporaryDirectory(prefix="mote smoke ") as cwd:
+        try:
+            checked(program.resolve(strict=True), "--native-test", json.dumps(wrong),
+                    timeout=45, cwd=Path(cwd), stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode != 65:
+                raise
+        else:
+            raise ValueError("Desktop accepted a mismatched development build identity")
+    stamp = json.dumps(identity)
     for mode, seconds in [("--native-test", 45), ("--self-test", 60), ("--resident-test", 90)]:
         with tempfile.TemporaryDirectory(prefix="mote smoke ") as cwd:
-            checked(program.resolve(strict=True), mode, timeout=seconds, cwd=Path(cwd))
+            extra = [stamp] if mode == "--native-test" else []
+            checked(program.resolve(strict=True), mode, *extra, timeout=seconds, cwd=Path(cwd))
 
 
 def mac(root: Path, binary: Path, host: str) -> Path:
@@ -186,7 +223,8 @@ def check_contents(archive: Path, expected: dict[str, tuple[int, str]]) -> None:
             raise ValueError("Package CRC mismatch")
 
 
-def verify_copy(archive: Path, app: Path, expected: dict[str, tuple[int, str]], debug: bool) -> None:
+def verify_copy(archive: Path, app: Path, expected: dict[str, tuple[int, str]], debug: bool,
+                source: str | None = None) -> None:
     """Unpack into a new path. Never run a changed or unverified copy."""
     check_contents(archive, expected)
     with tempfile.TemporaryDirectory(prefix="mote check ", dir=archive.parent.parent) as raw:
@@ -200,13 +238,13 @@ def verify_copy(archive: Path, app: Path, expected: dict[str, tuple[int, str]], 
         if list(root.iterdir()) != [copy] or inventory(copy) != expected:
             raise ValueError("Unpacked files differ from the verified development bundle")
         check_binary(copy, debug)
-        smoke(copy / PROGRAMS[app.name])
+        smoke(copy / PROGRAMS[app.name], debug, source)
 
 
-def package(app: Path, archive: Path, debug: bool) -> None:
+def package(app: Path, archive: Path, debug: bool, source: str | None = None) -> None:
     expected = inventory(app)
     check_binary(app, debug)
-    smoke(app / PROGRAMS[app.name])
+    smoke(app / PROGRAMS[app.name], debug, source)
     if inventory(app) != expected:
         raise ValueError("Program changed during launch verification")
     # Explicit regular files avoid copying arbitrary Finder metadata or extended
@@ -214,7 +252,7 @@ def package(app: Path, archive: Path, debug: bool) -> None:
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as stream:
         for name in sorted(expected):
             stream.write(app.parent / name, name)
-    verify_copy(archive, app, expected, debug)
+    verify_copy(archive, app, expected, debug, source)
     if inventory(app) != expected:
         raise ValueError("Program changed while packaging")
     print(f"Verified {len(expected)} files, architecture and all launch checks after extraction.")
@@ -237,7 +275,11 @@ def main() -> int:
                "--message-format=json-render-diagnostics"]
     if not args.debug:
         command.append("--release")
-    result = checked(*command, cwd=ROOT, stdout=subprocess.PIPE)
+    commit = None if args.verify_only else checkout()
+    # A retained local build needs its own visible number too. Never give
+    # it a revision label, nor force a new ID for disposable CI builds.
+    source = None if args.verify_only else commit or "local-" + secrets.token_hex(6)
+    result = checked(*command, cwd=ROOT, stdout=subprocess.PIPE, build_source=source)
     records = (json.loads(line) for line in result.stdout.splitlines())
     binaries = [Path(r["executable"]) for r in records
                 if r.get("executable") and r.get("target", {}).get("name") == "moteshift-desktop"]
@@ -245,10 +287,9 @@ def main() -> int:
         raise ValueError("Expected one desktop executable")
     binary = binaries[0]
     name = "macos-arm64" if apple else "windows-x64"
-    sha = "check"
+    label = commit[:12] if commit else source or "check"
     base = None
     if not args.verify_only:
-        sha = checked("git", "rev-parse", "--short=12", "HEAD", cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()
         base = ROOT / "outputs" / "builds" / name
         base.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="mote-build-", dir=base) as directory:
@@ -257,13 +298,15 @@ def main() -> int:
         staged = scratch / "bundle"
         staged.mkdir()
         app = app.rename(staged / app.name)
-        archive = staged / f"MoteShift-{name}-{sha}.zip"
-        package(app, archive, args.debug)
+        archive = staged / f"MoteShift-{name}-{label}.zip"
+        package(app, archive, args.debug, source)
         (staged / "SHA256SUMS").write_text(f"{file_hash(archive)}  {archive.name}\n", encoding="utf-8")
         if base is None:
             print("Temporary ZIP verified. No bundle saved or published.")
             return 0
-        final = base / f"{sha}-{profile}-{file_hash(binary)[:10]}"
+        if commit and checkout() != commit:
+            raise ValueError("Source checkout changed during packaging. Build again from the intended revision.")
+        final = base / f"{label}-{profile}-{file_hash(app / PROGRAMS[app.name])[:10]}"
         if final.exists() or final.is_symlink():
             raise ValueError(f"Already built. Kept the previous folder intact: {final}")
         staged.rename(final)

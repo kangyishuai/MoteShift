@@ -23,17 +23,28 @@ class DesktopBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             program = Path(raw).resolve() / "MoteShift"
             program.write_bytes(b"synthetic")
-            def record(executable, mode, timeout, cwd):
+            def record(executable, mode, *extra, timeout, cwd, **options):
+                negative = not seen
+                if mode == "--native-test":
+                    self.assertEqual(len(extra), 1)
+                    self.assertEqual(json.loads(extra[0]), {"platform": "macos", "arch": "aarch64",
+                                                            "profile": "release",
+                                                            "source": None if negative else "b" * 40})
+                else:
+                    self.assertFalse(extra)
                 self.assertEqual(executable, program)
                 self.assertFalse(list(cwd.iterdir()))
                 self.assertNotEqual(cwd, build_desktop.ROOT)
                 self.assertNotEqual(cwd, program.parent)
                 seen.append((mode, timeout, cwd))
+                if negative:
+                    self.assertEqual(options, {"stderr": subprocess.PIPE})
+                    raise subprocess.CalledProcessError(65, "fixture")
             with patch.object(build_desktop, "checked", side_effect=record):
-                build_desktop.smoke(program)
+                build_desktop.smoke(program, False, "b" * 40)
         self.assertEqual([s[:2] for s in seen],
-                         [("--native-test", 45), ("--self-test", 60), ("--resident-test", 90)])
-        self.assertEqual(len({s[2] for s in seen}), 3)
+                         [("--native-test", 45), ("--native-test", 45), ("--self-test", 60), ("--resident-test", 90)])
+        self.assertEqual(len({s[2] for s in seen}), 4)
         self.assertFalse(any(s[2].exists() for s in seen))
 
     def test_both_packagers_prepare_the_copy_without_premature_launch(self):
@@ -52,12 +63,58 @@ class DesktopBuildTests(unittest.TestCase):
             for target in targets:
                 self.assertEqual(target.read_bytes(), original.read_bytes())
 
+    def test_stamp_rejects_uncertain_or_edited_sources(self):
+        with tempfile.TemporaryDirectory() as raw, patch.object(build_desktop, "ROOT", Path(raw)):
+            with patch.object(build_desktop, "checked") as git:
+                self.assertIsNone(build_desktop.checkout())
+                git.assert_not_called()
+            (Path(raw) / ".git").mkdir()
+            for prefix, status in [(b"nested/\n", b""), (b"\n", b" M app"), (b"\n", b"M  app"), (b"", b"?? file")]:
+                with patch.object(build_desktop, "checked", side_effect=[Mock(stdout=prefix), Mock(stdout=status)]):
+                    self.assertIsNone(build_desktop.checkout())
+            for oid in [b"a" * 40, b"1" * 64, b"b" * 12, b"x" * 40, b"C" * 40, b"a" * 40 + b"\nother"]:
+                results = [Mock(stdout=b""), Mock(stdout=b""), Mock(stdout=oid + b"\n")]
+                with patch.object(build_desktop, "checked", side_effect=results):
+                    if oid in (b"a" * 40, b"1" * 64):
+                        self.assertEqual(build_desktop.checkout(), oid.decode())
+                    else:
+                        with self.assertRaises(ValueError):
+                            build_desktop.checkout()
+
+    def test_build_environment_never_inherits_a_commit(self):
+        key = "MOTESHIFT_BUILD_SOURCE"
+        with patch.object(build_desktop.dev, "environment", side_effect=lambda: {key: "a" * 40}), \
+                patch.object(subprocess, "run") as run:
+            build_desktop.checked("cargo", "build")
+            self.assertNotIn(key, run.call_args.kwargs["env"])
+            build_desktop.checked("cargo", "build", build_source="b" * 40)
+            self.assertEqual(run.call_args.kwargs["env"][key], "b" * 40)
+            with self.assertRaises(ValueError):
+                build_desktop.checked("cargo", "build", build_source="path")
+            self.assertEqual(run.call_count, 2)
+
+    def test_windows_stamps_do_not_depend_on_console_output(self):
+        with patch.object(build_desktop, "checked", side_effect=[
+                subprocess.CalledProcessError(65, "fixture"), None, None, None]) as run:
+            build_desktop.smoke(Path(__file__), True, None)
+            self.assertEqual(json.loads(run.call_args_list[0].args[2])["source"], "0" * 40)
+            self.assertEqual(json.loads(run.call_args_list[1].args[2]), {
+                "platform": "windows", "arch": "x86_64", "profile": "debug", "source": None})
+
+    def test_old_hosts_ignoring_the_build_stamp_and_generic_errors_are_rejected(self):
+        for result, failure in [(None, ValueError), (subprocess.CalledProcessError(1, "fixture"), subprocess.CalledProcessError),
+                                (subprocess.TimeoutExpired("fixture", 3), subprocess.TimeoutExpired)]:
+            with patch.object(build_desktop, "checked", side_effect=[result]) as run:
+                with self.assertRaises(failure):
+                    build_desktop.smoke(Path(__file__), True, "a" * 40)
+                self.assertEqual(run.call_count, 1)
+
     def test_failure_or_timeout_is_not_silently_skipped(self):
         for problem in (subprocess.CalledProcessError(1, "sample"), subprocess.TimeoutExpired("sample", 60)):
             with self.subTest(problem=type(problem)), patch.object(build_desktop, "checked",
-                                                                   side_effect=[None, problem]) as run:
+                                                                   side_effect=[subprocess.CalledProcessError(65, "fixture"), problem]) as run:
                 with self.assertRaises(type(problem)):
-                    build_desktop.smoke(Path(__file__))
+                    build_desktop.smoke(Path(__file__), True, None)
                 self.assertEqual(run.call_count, 2)
 
 
@@ -89,7 +146,9 @@ class PackageIntegrityTests(unittest.TestCase):
 
     def test_verified_archive_checks_both_copies_and_cleans_up(self):
         found = []
-        def inspect(program):
+        def inspect(program, debug, source):
+            self.assertTrue(debug)
+            self.assertEqual(source, "e" * 40)
             if not found:
                 self.assertEqual(program, self.program)
                 found.append(program)
@@ -99,7 +158,7 @@ class PackageIntegrityTests(unittest.TestCase):
             self.assertIn(" ", program.parent.parent.name)
             found.append(program)
         with patch.object(build_desktop, "smoke", side_effect=inspect):
-            build_desktop.package(self.win, self.archive, True)
+            build_desktop.package(self.win, self.archive, True, "e" * 40)
         self.assertEqual(len(found), 2)
         self.assertFalse(found[1].parent.parent.exists())
         self.assertEqual(build_desktop.inventory(self.win), self.original)
@@ -125,7 +184,7 @@ class PackageIntegrityTests(unittest.TestCase):
         self.assertFalse((self.root / "other").exists())
 
     def test_browser_cache_in_the_portable_directory_is_never_packaged(self):
-        def run(_):
+        def run(_, *unused):
             (self.win / "MoteShift.exe.WebView2").mkdir()
         with patch.object(build_desktop, "smoke", side_effect=run):
             with self.assertRaisesRegex(ValueError, "WebView2"):
@@ -213,11 +272,57 @@ class PackageIntegrityTests(unittest.TestCase):
         self.assertEqual(env["MACOSX_DEPLOYMENT_TARGET"], "14.0")
 
     def test_changed_program_during_smoke_keeps_archive_closed(self):
-        with patch.object(build_desktop, "smoke", side_effect=lambda p: p.write_bytes(b"changed")) as run:
+        with patch.object(build_desktop, "smoke", side_effect=lambda p, *_: p.write_bytes(b"changed")) as run:
             with self.assertRaises(ValueError):
                 build_desktop.package(self.win, self.archive, True)
         self.assertEqual(run.call_count, 1)
         self.assertFalse(self.archive.exists())
+
+    def retained(self, before, after):
+        expected = before or "local-" + "d" * 12
+        def simulate(*cmd, **kwargs):
+            if cmd == ("rustc", "-vV"):
+                return Mock(stdout="host: x86_64-pc-windows-msvc\n")
+            self.assertEqual(cmd[:2], ("cargo", "build"))
+            self.assertEqual(kwargs["build_source"], expected)
+            record = {"executable": str(self.program), "target": {"name": "moteshift-desktop"}}
+            return Mock(stdout=json.dumps(record).encode())
+
+        def smoke(path, debug, source):
+            self.assertEqual(source, expected)
+            self.assertTrue(debug)
+            self.assertNotEqual(path, self.program)
+            # A concurrent build replaces the shared Cargo artifact after copying.
+            self.program.write_bytes(b"unrelated")
+
+        with patch.object(build_desktop, "ROOT", self.root), patch.object(sys, "platform", "win32"), \
+                patch.object(sys, "argv", ["build_desktop.py", "--debug"]), \
+                patch.object(build_desktop, "checkout", side_effect=[before, after]), \
+                patch.object(build_desktop.secrets, "token_hex", return_value="d" * 12), \
+                patch.object(build_desktop, "notices", side_effect=lambda p, _: p.write_bytes(b"notice")), \
+                patch.object(build_desktop.icon, "windows", return_value=b"icon"), \
+                patch.object(build_desktop, "checked", side_effect=simulate), \
+                patch.object(build_desktop, "smoke", side_effect=smoke):
+            self.assertEqual(build_desktop.main(), 0)
+
+    def test_retained_package_uses_the_sealed_copy_for_its_directory_digest(self):
+        expected = build_desktop.file_hash(self.program)[:10]
+        self.retained("c" * 40, "c" * 40)
+        directory = next((self.root / "outputs/builds/windows-x64").iterdir())
+        self.assertEqual(directory.name, "c" * 12 + "-debug-" + expected)
+        self.assertEqual(build_desktop.file_hash(directory / "MoteShift/MoteShift.exe")[:10], expected)
+        self.assertNotEqual(build_desktop.file_hash(self.program)[:10], expected)
+
+    def test_retained_edited_source_is_tagged_local_instead_of_a_commit(self):
+        self.retained(None, None)
+        directory = next((self.root / "outputs/builds/windows-x64").iterdir())
+        self.assertTrue(directory.name.startswith("local-" + "d" * 12 + "-debug-"))
+        self.assertTrue((directory / ("MoteShift-windows-x64-local-" + "d" * 12 + ".zip")).is_file())
+
+    def test_change_of_revision_during_build_discards_the_stamped_copy(self):
+        with self.assertRaisesRegex(ValueError, "checkout changed"):
+            self.retained("a" * 40, "b" * 40)
+        self.assertFalse(list((self.root / "outputs").rglob("*.zip")))
 
     def test_temporary_command_never_persists_or_invokes_git(self):
         def simulate(*cmd, **kwargs):
@@ -226,6 +331,7 @@ class PackageIntegrityTests(unittest.TestCase):
             self.assertEqual(cmd[:2], ("cargo", "build"))
             self.assertIn("--offline", cmd)
             self.assertIn("--locked", cmd)
+            self.assertIsNone(kwargs["build_source"])
             record = {"executable": str(self.program), "target": {"name": "moteshift-desktop"}}
             return Mock(stdout=json.dumps(record).encode())
 
@@ -234,7 +340,9 @@ class PackageIntegrityTests(unittest.TestCase):
 
         for fail in (False, True):
             paths = []
-            def run(path):
+            def run(path, debug, source):
+                self.assertTrue(debug)
+                self.assertIsNone(source)
                 paths.append(path)
                 if fail and len(paths) == 2:
                     raise subprocess.TimeoutExpired("fixture", 12)

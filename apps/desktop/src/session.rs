@@ -339,6 +339,7 @@ impl Session {
             "restoredSelection":if masked_view||self.no_retention(){Value::Null}else{self.restored_selection()},
             "blocked":pending,"edit":if masked_view{"0".into()}else{self.edit.to_string()},"undo":self.undo.is_some()&&!masked_view&&!self.no_retention(),"draft":if masked_view {""}else{&self.scratch},
             "inventory":self.inventory.generation().to_string(),"locked":masked_view,"private":self.no_retention(),"enforced":self.listed(),"platform":std::env::consts::OS,
+            "build":if masked_view || self.no_retention() { Value::Null } else { crate::build_info::current() },
             "version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"light":self.lightweight,"nextLight":self.light_pref,"capture":!self.testing,"readAloud":!self.testing}),
         )
     }
@@ -842,7 +843,9 @@ mod tests {
         )?;
         s.replace_draft("retained".into(), true)?;
         let mut before = s.snapshot()?;
+        assert_eq!(before["build"], crate::build_info::current());
         let hidden = s.handle(&json!({"type":"lock"}))?;
+        assert_eq!(hidden["build"], Value::Null);
         assert_eq!(hidden["editorView"], "0");
         assert!(
             hidden["draft"] == ""
@@ -871,6 +874,7 @@ mod tests {
         ));
         let mut s = Session::new(Store::open(&path)?, true)?;
         s.handle(&json!({"type":"private","enabled":true}))?;
+        assert!(s.snapshot()?["build"].is_null());
         s.replace_draft("one".into(), false)?;
         let mut clear = json!({"type":"private_erase","confirmed":true,"revision":s.revision,
             "editorView":s.view.to_string(),"wipe":s.cleared.to_string(),"edit":s.edit.to_string()});
