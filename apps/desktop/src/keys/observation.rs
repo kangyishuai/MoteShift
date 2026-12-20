@@ -80,23 +80,12 @@ impl ObservationGate {
     }
 }
 
-// Releasing the observer and retaining its results are distinct decisions.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Completion {
-    Verified,
-    Interrupted,
-    Uncertain,
-}
-impl Completion {
-    pub(super) fn from_receipt(review: bool, receipt: &Value) -> Self {
-        if receipt["ok"] != true {
-            Self::Uncertain
-        } else if review && receipt["reviewable"] == true {
-            Self::Verified
-        } else {
-            Self::Interrupted
-        }
-    }
+pub(super) fn completion(review: bool, receipt: &Value) -> moteshift_core::practice::Completion {
+    moteshift_core::practice::Completion::from_evidence(
+        review,
+        receipt["ok"] == true,
+        receipt["reviewable"] == true,
+    )
 }
 
 #[derive(Debug, Eq, PartialEq)]

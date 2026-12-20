@@ -7,7 +7,7 @@ use global_hotkey::{
 };
 use moteshift::storage::{Result, local_ref};
 use moteshift_core::input::{Opening, Origin, opening};
-use moteshift_core::practice::Practice;
+use moteshift_core::practice::{Completion, Practice};
 use serde_json::{Value, json};
 use std::{
     sync::{
@@ -19,7 +19,7 @@ use std::{
 
 mod observation;
 pub(crate) use observation::ObservationGate;
-use observation::{Completion, ObservationEvent, observation_event, stop_matches};
+use observation::{ObservationEvent, completion, observation_event, stop_matches};
 
 struct Counter {
     run: u64,
@@ -485,7 +485,7 @@ impl Keys {
             request["epoch"] = json!(format!("{:016x}", current.id));
         }
         let receipt = s.call(request).unwrap_or(Value::Null);
-        let outcome = Completion::from_receipt(review, &receipt);
+        let outcome = completion(review, &receipt);
         let message = if review && outcome == Completion::Interrupted {
             "观察条件已变化，已停止。本轮不能导出。"
         } else {
@@ -501,9 +501,13 @@ impl Keys {
         outcome: Completion,
     ) -> Value {
         let ok = outcome != Completion::Uncertain;
-        let ordered = current.practice.active();
-        current.practice.stop();
         self.release_uncertain |= !ok;
+        let eligible = current.practice.finish(
+            outcome,
+            !self.release_uncertain
+                && !s.private_context()
+                && s.inventory.unchanged(current.device),
+        );
         let mut result = Self::snapshot(
             &current,
             if ok {
@@ -515,11 +519,7 @@ impl Keys {
             None,
         );
         result["uncertain"] = json!(self.release_uncertain);
-        let eligible = outcome == Completion::Verified
-            && ordered
-            && !self.release_uncertain
-            && !s.private_context()
-            && s.inventory.unchanged(current.device);
+        let eligible = eligible && s.inventory.unchanged(current.device);
         result["reviewable"] = json!(eligible);
         self.last = eligible.then(|| Finished {
             counts: current,
@@ -798,7 +798,7 @@ mod tests {
             let mut keys = Keys::default();
             let mut c = sample_counter(&s)?;
             c.since = Instant::now() - Duration::from_millis(60010);
-            let result = Completion::from_receipt(requested, &receipt);
+            let result = completion(requested, &receipt);
             assert_eq!(result, expected);
             let reply = keys.finish(&s, c, "test", result);
             assert_eq!(reply["reviewable"], expected == Completion::Verified);

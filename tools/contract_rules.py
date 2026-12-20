@@ -18,6 +18,20 @@ NO_REPLAY = dict(retries=0, wake=0, append=0)
 FROZEN = dict(blocked_sessions=1, new_submit=0, **NO_REPLAY)
 RESOLVED = dict(blocked_sessions=0, new_submit=1, **NO_REPLAY)
 REQUIRED = {
+    "practice-confirmed": case("panel", "T03", "press press old_release release end end", setup="practice",
+                               paired=1, missing_up=0, repeats=1, reviews=1, unconfirmed=0),
+    "practice-discard": case("panel", "T03", "press discard release end", setup="practice",
+                             paired=0, missing_up=1, repeats=0, reviews=0, unconfirmed=0),
+    "practice-replaced": case("panel", "T29", "press replaced release end end", setup="practice",
+                              paired=0, missing_up=1, repeats=0, reviews=0, unconfirmed=0),
+    "practice-release-lost": case("panel", "T35", "press release lost end", setup="practice",
+                                  paired=1, missing_up=0, repeats=0, reviews=0, unconfirmed=1),
+    "practice-interrupted": case("panel", "T35", "press release interrupted end", setup="practice",
+                                 paired=1, missing_up=0, repeats=0, reviews=0, unconfirmed=0),
+    "practice-cutoff": case("panel", "T01", "press clock_expired end", setup="practice",
+                            paired=0, missing_up=1, repeats=0, reviews=0, unconfirmed=0),
+    "practice-orphan": case("panel", "T01", "press old_release end release", setup="practice",
+                            paired=0, missing_up=1, repeats=0, reviews=1, unconfirmed=0),
     "shortcut-same": case("panel", "T04", "down_a up_a up_a", setup="private_list",
                              named=1, generic=0, private=0, suppressed=0),
     "shortcut-other": case("panel", "T04", "down_a up_b", setup="source",

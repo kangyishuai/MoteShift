@@ -2110,6 +2110,148 @@
         "wrong_window": 0,
         "requested": 0
       }
+    },
+    {
+      "id": "practice-confirmed",
+      "rule": "panel",
+      "scenario": "T03",
+      "context": "同一按住连发一次，旧设备松开无效。正常停止后再收到一次停止",
+      "setup": "practice",
+      "events": [
+        "press",
+        "press",
+        "old_release",
+        "release",
+        "end",
+        "end"
+      ],
+      "expect": {
+        "paired": 1,
+        "missing_up": 0,
+        "repeats": 1,
+        "reviews": 1,
+        "unconfirmed": 0
+      }
+    },
+    {
+      "id": "practice-discard",
+      "rule": "panel",
+      "scenario": "T03",
+      "context": "按住时放弃观察，松开和成功回执迟到",
+      "setup": "practice",
+      "events": [
+        "press",
+        "discard",
+        "release",
+        "end"
+      ],
+      "expect": {
+        "paired": 0,
+        "missing_up": 1,
+        "repeats": 0,
+        "reviews": 0,
+        "unconfirmed": 0
+      }
+    },
+    {
+      "id": "practice-replaced",
+      "rule": "panel",
+      "scenario": "T29",
+      "context": "按下后换同型号设备，收到新设备松开并重复停止",
+      "setup": "practice",
+      "events": [
+        "press",
+        "replaced",
+        "release",
+        "end",
+        "end"
+      ],
+      "expect": {
+        "paired": 0,
+        "missing_up": 1,
+        "repeats": 0,
+        "reviews": 0,
+        "unconfirmed": 0
+      }
+    },
+    {
+      "id": "practice-release-lost",
+      "rule": "panel",
+      "scenario": "T35",
+      "context": "完整按放后无法确定释放，后续停止不能补出复查资格",
+      "setup": "practice",
+      "events": [
+        "press",
+        "release",
+        "lost",
+        "end"
+      ],
+      "expect": {
+        "paired": 1,
+        "missing_up": 0,
+        "repeats": 0,
+        "reviews": 0,
+        "unconfirmed": 1
+      }
+    },
+    {
+      "id": "practice-interrupted",
+      "rule": "panel",
+      "scenario": "T35",
+      "context": "完整按放后撤权，原生已释放，随后才处理正常到期",
+      "setup": "practice",
+      "events": [
+        "press",
+        "release",
+        "interrupted",
+        "end"
+      ],
+      "expect": {
+        "paired": 1,
+        "missing_up": 0,
+        "repeats": 0,
+        "reviews": 0,
+        "unconfirmed": 0
+      }
+    },
+    {
+      "id": "practice-cutoff",
+      "rule": "panel",
+      "scenario": "T01",
+      "context": "按下后第一分钟结束时才收到松开，计数期已过",
+      "setup": "practice",
+      "events": [
+        "press",
+        "clock_expired",
+        "end"
+      ],
+      "expect": {
+        "paired": 0,
+        "missing_up": 1,
+        "repeats": 0,
+        "reviews": 0,
+        "unconfirmed": 0
+      }
+    },
+    {
+      "id": "practice-orphan",
+      "rule": "panel",
+      "scenario": "T01",
+      "context": "正常结束可以复查缺松开的计数，不能以下一轮的松开补齐",
+      "setup": "practice",
+      "events": [
+        "press",
+        "old_release",
+        "end",
+        "release"
+      ],
+      "expect": {
+        "paired": 0,
+        "missing_up": 1,
+        "repeats": 0,
+        "reviews": 1,
+        "unconfirmed": 0
+      }
     }
   ]
 }
