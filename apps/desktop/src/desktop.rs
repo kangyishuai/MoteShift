@@ -2075,8 +2075,8 @@ pub fn launch() -> Result<()> {
                         if cmd=="routine_start"{media.close_group();}
                         return Ok(value);
                     }
-                    if request["type"]=="practice_start"&&!view.as_ref().is_some_and(|v|
-                        v.observations.begin(request["run"].as_u64().unwrap_or(0),keys.deadline().is_none())){
+                    if request["type"]=="practice_start"&&(msg.len()>1024 || !view.as_ref().is_some_and(|v|
+                        v.observations.admit(&request,keys.deadline().is_none()))){
                         return Err("练习已关闭");
                     }
                     if request["type"]=="practice_start" && before{return Err("请先停止双机连接，再核对按键");}

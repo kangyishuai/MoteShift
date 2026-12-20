@@ -21,27 +21,34 @@ impl ObservationGate {
     fn state(&self) -> std::sync::MutexGuard<'_, Gate> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
-    // Never let a rejected or malformed queued start displace a valid
-    // request. A matching stop still bypasses ordinary queue capacity.
-    pub(crate) fn incoming(&self, request: &Value, admitted: bool) -> bool {
+    // Validate on both sides of the queue. An invalid message might have
+    // the same run as a later valid one by the time it is dispatched.
+    fn start_run(request: &Value) -> Option<u64> {
         const MAX_JS_INTEGER: u64 = 9_007_199_254_740_991;
-        if request["type"] == "practice_start"
-            && (!admitted
-                || !["seq", "run"].iter().all(|k| {
-                    request[*k]
-                        .as_u64()
-                        .is_some_and(|v| (1..=MAX_JS_INTEGER).contains(&v))
-                })
-                || request["inventory"]
-                    .as_str()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .is_none())
+        if request["type"] != "practice_start"
+            || request["confirmed"] != true
+            || !["seq", "run"].iter().all(|k| {
+                request[*k]
+                    .as_u64()
+                    .is_some_and(|v| (1..=MAX_JS_INTEGER).contains(&v))
+            })
+        {
+            return None;
+        }
+        let inventory = request["inventory"].as_str()?;
+        if inventory.parse::<u64>().ok()?.to_string() != inventory {
+            return None;
+        }
+        request["run"].as_u64()
+    }
+    pub(crate) fn incoming(&self, request: &Value, admitted: bool) -> bool {
+        if request["type"] == "practice_start" && (!admitted || Self::start_run(request).is_none())
         {
             return false;
         }
         self.request(request)
     }
-    pub(super) fn request(&self, request: &Value) -> bool {
+    fn request(&self, request: &Value) -> bool {
         let Some(run) = request["run"].as_u64() else {
             return false;
         };
@@ -65,7 +72,10 @@ impl ObservationGate {
         };
         self.state().request_stop(run, epoch, action)
     }
-    pub(crate) fn begin(&self, run: u64, free: bool) -> bool {
+    pub(crate) fn admit(&self, request: &Value, free: bool) -> bool {
+        Self::start_run(request).is_some_and(|run| self.begin(run, free))
+    }
+    fn begin(&self, run: u64, free: bool) -> bool {
         self.state().begin(run, free)
     }
     pub(super) fn publish(&self, start: &Value) -> bool {
@@ -126,6 +136,32 @@ pub(super) fn observation_event(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn a_malformed_earlier_start_cannot_claim_the_same_number() {
+        let valid =
+            json!({"type":"practice_start","run":7,"seq":12,"inventory":"3","confirmed":true});
+        for (field, bad) in [
+            ("seq", json!(0)),
+            ("seq", json!(null)),
+            ("seq", json!(u64::MAX)),
+            ("inventory", json!("invalid")),
+            ("inventory", json!("03")),
+            ("confirmed", json!(false)),
+            ("confirmed", json!(1)),
+        ] {
+            let gate = ObservationGate::default();
+            let mut earlier = valid.clone();
+            earlier[field] = bad;
+            assert!(!gate.incoming(&earlier, true));
+            assert!(!gate.incoming(&valid, true));
+            assert!(
+                !gate.admit(&earlier, true),
+                "invalid {field} consumed the valid attempt"
+            );
+            assert!(gate.admit(&valid, true));
+            assert!(!gate.admit(&valid, true));
+        }
+    }
     #[test]
     fn rejected_starts_never_displace_a_waiting_attempt() {
         let gate = ObservationGate::default();

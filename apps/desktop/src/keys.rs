@@ -780,10 +780,15 @@ mod tests {
         for released in [true, false] {
             let mut keys = Keys::default();
             let gate = ObservationGate::default();
-            gate.request(&json!({"type":"practice_start","run":42,"confirmed":true}));
-            assert!(gate.begin(42, true));
+            let start =
+                json!({"type":"practice_start","run":42,"confirmed":true,"inventory":"1","seq":1});
+            gate.incoming(&start, true);
+            assert!(gate.admit(&start, true));
             let ready = gate.live(42);
-            assert!(gate.request(&json!({"type":"practice_stop","run":42,"discard":true})));
+            assert!(gate.incoming(
+                &json!({"type":"practice_stop","run":42,"discard":true}),
+                false
+            ));
             let mut calls = 0;
             let result = keys.start_result(&s, sample_counter(&s)?, ready, Some(&gate), || {
                 calls += 1;
@@ -961,8 +966,10 @@ mod tests {
 
         keys.finish(&s, sample_counter(&s)?, "sample", Completion::Verified);
         let gate = ObservationGate::default();
-        gate.request(&json!({"type":"practice_start","run":43,"confirmed":true}));
-        assert!(gate.begin(43, true));
+        let start =
+            json!({"type":"practice_start","run":43,"confirmed":true,"inventory":"1","seq":1});
+        gate.incoming(&start, true);
+        assert!(gate.admit(&start, true));
         let next = keys.start_result(&s, another(&s)?, true, Some(&gate), || {
             panic!("unexpected release")
         })?;

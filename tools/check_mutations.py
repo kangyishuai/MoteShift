@@ -30,7 +30,8 @@ CASES = (
           "            if edge == Edge::Repeat && route == Route::Suppress { return Route::Panel; }\n"
           "            return route;", "duplicate decision or transferred physical owner"),
     Fault("practice/gate", "practice::observation_stops_stay_with_their_run",
-          "                self.withdrawn = true;", "                self.withdrawn = true; self.stop = None;",
+          "self.withdrawn = true;\n                return true;",
+          "self.withdrawn = true; self.stop = None;\n                return true;",
           "active stop was lost or transferred"),
     Fault("audio", "voice::receiver_cut_is_local",
           "if self.lease.release(id.epoch, id.segment) {\n"
