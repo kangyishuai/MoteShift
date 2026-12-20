@@ -5,6 +5,7 @@ pub mod dsh;
 pub mod storage;
 pub mod text;
 pub mod updates;
+pub mod workflow;
 
 pub mod claude;
 pub mod codex;

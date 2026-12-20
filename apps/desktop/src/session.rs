@@ -530,6 +530,17 @@ impl Session {
                 self.sensitive = next;
                 self.snapshot()
             }
+            "workflow_preview" => {
+                if self.private_context()
+                    || r["revision"] != self.revision
+                    || self.store.settings()?.0 != self.revision
+                    || (!self.testing && self.call(json!({"type":"foreground"}))?["active"] != true)
+                {
+                    return Err("请回到前台重新核对流程");
+                }
+                let id = value(r, "workflow", 3)?;
+                moteshift::workflow::preview(id, &self.preferences)
+            }
             "command_preview" => {
                 if self.private_context() {
                     return Err("请先核对草稿和隐私设置");
@@ -568,7 +579,7 @@ impl Session {
                     .dictionaries
                     .get(&self.preferences.dictionary)
                     .ok_or("请检查当前词表")?;
-                let proposed = text::replace(original, terms)?;
+                let proposed = scope.correct(self, terms)?;
                 if cmd == "correct_apply" {
                     if r["confirmed"] != true || r["proposed"] != proposed {
                         return Err("请重新核对变化");

@@ -29,6 +29,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/review.js"),
     "\n",
+    include_str!("../ui/workflows.js"),
+    "\n",
     include_str!("../ui/selection.js"),
     "\n",
     include_str!("../ui/navigation.js"),
@@ -114,6 +116,44 @@ struct Interrupts {
     peer_stop: crate::peer::Interlock,
     status_stop: moteshift::activity::Shutoff,
     assistant_stop: crate::inbox::Abort,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LocalSettings {
+    Example,
+    Workflow,
+    Remember,
+    Restore,
+    Equipment,
+}
+impl LocalSettings {
+    fn parse(cmd: &str, request: &Value) -> Option<Self> {
+        match cmd {
+            "workflow_preview" => Some(Self::Example),
+            "workflow_default" => Some(Self::Workflow),
+            "recognizer_point" if request["operation"] == "restore" => Some(Self::Restore),
+            "recognizer_point" => Some(Self::Remember),
+            "equipment_prepare" | "equipment_check" => Some(Self::Equipment),
+            _ => None,
+        }
+    }
+    fn changes_defaults(self) -> bool {
+        matches!(self, Self::Workflow | Self::Restore)
+    }
+    fn admit(
+        self,
+        stale: bool,
+        busy: bool,
+        watching: bool,
+    ) -> std::result::Result<(), &'static str> {
+        if stale {
+            return Err("本次选择已取消");
+        }
+        if self != Self::Example && (busy || self.changes_defaults() && watching) {
+            return Err("请先结束当前操作、状态接收或双机连接，再继续");
+        }
+        Ok(())
+    }
 }
 
 enum Message {
@@ -1393,6 +1433,32 @@ pub fn launch() -> Result<()> {
                     tell(&view,reply);
                     return;
                 }
+                // These local requests must see existing work before the
+                // generic input router retires an incompatible mode.
+                if let Some(action)=LocalSettings::parse(cmd,&request){
+                    let stale=cancelled||service_epoch!=service_gate.epoch()||closing==Some(epoch);
+                    let busy=before||keys.deadline().is_some()||inbox.busy()||
+                        actions.deadline().is_some()||pointer.deadline().is_some()||players.deadline().is_some()||
+                        cable.deadline().is_some()||media.battery_busy();
+                    let result=(||{
+                        action.admit(stale,busy,!inbox.can_retire())?;
+                        if action==LocalSettings::Example{return session.handle(&request);}
+                        media.entered=service_epoch;
+                        if action==LocalSettings::Equipment{
+                            let notify=proxy.clone();
+                            return media.inspect_audio(session,&request,move|reply|{let _=notify.send_event(Message::Equipment(reply));});
+                        }
+                        let result=if action==LocalSettings::Workflow{media.workflow_default(session,&request)?}
+                            else{media.recognizer_point(session,&request)?};
+                        if action.changes_defaults(){
+                            inbox.end();session.inventory.end();
+                            tell(&view,media.state());
+                        }
+                        Ok(result)
+                    })();
+                    tell(&view,match result{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
+                    return;
+                }
                 if inbox.choosing_window()&&!matches!(cmd,"task_window_review"|"task_window_focus"|"task_window_begin"|"task_window_list"|"task_list"|"voice_state"|"snapshot"|"key_profile"|"shortcut_state"){
                     inbox.forget_windows();
                 }
@@ -1509,28 +1575,6 @@ pub fn launch() -> Result<()> {
                     }
                     media.entered=service_epoch;
                     media.speech_entered=speech_epoch;
-                    if cmd=="recognizer_point"{
-                        let switching=request["operation"]=="restore";
-                        if before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch()||
-                            actions.deadline().is_some()||pointer.deadline().is_some()||players.deadline().is_some()||
-                            cable.deadline().is_some()||switching&&!inbox.can_retire(){
-                            return Err("请先停止连接、状态接收或当前操作，再核对识别服务");
-                        }
-                        let result=media.recognizer_point(session,&request)?;
-                        if switching{
-                            inbox.end();
-                            session.inventory.end();
-                            tell(&view,media.state());
-                        }
-                        return Ok(result);
-                    }
-                    if matches!(cmd,"equipment_prepare"|"equipment_check"){
-                        if before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch(){
-                            return Err("请先结束双机连接、按键观察或助手任务");
-                        }
-                        let notify=proxy.clone();
-                        return media.inspect_audio(session,&request,move|reply|{let _=notify.send_event(Message::Equipment(reply));});
-                    }
                     if matches!(cmd,"battery_prepare"|"battery_read"){
                         if before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch(){
                             return Err("请先结束双机、验键或助手任务");
@@ -1736,4 +1780,43 @@ pub fn launch() -> Result<()> {
             *flow = ControlFlow::WaitUntil(until);
         }
     })
+}
+
+#[cfg(test)]
+mod local_settings_tests {
+    use super::*;
+    #[test]
+    fn a_preview_never_claims_the_active_control_path_and_defaults_wait_for_idle() {
+        for (cmd, operation, kind) in [
+            ("workflow_preview", "", LocalSettings::Example),
+            ("workflow_default", "", LocalSettings::Workflow),
+            ("equipment_prepare", "", LocalSettings::Equipment),
+            ("equipment_check", "", LocalSettings::Equipment),
+            ("recognizer_point", "restore", LocalSettings::Restore),
+            ("recognizer_point", "remember", LocalSettings::Remember),
+            ("recognizer_point", "forget", LocalSettings::Remember),
+        ] {
+            assert_eq!(
+                LocalSettings::parse(cmd, &json!({"operation":operation})),
+                Some(kind)
+            );
+            for busy in [false, true] {
+                for watching in [false, true] {
+                    assert!(kind.admit(true, busy, watching).is_err());
+                    let result = kind.admit(false, busy, watching);
+                    let active_ok = kind == LocalSettings::Example
+                        || !busy
+                            && (!watching
+                                || matches!(
+                                    kind,
+                                    LocalSettings::Equipment | LocalSettings::Remember
+                                ));
+                    assert_eq!(result.is_ok(), active_ok);
+                }
+            }
+        }
+        for other in ["voice_start", "rewrite", "save", "task_confirm", "unknown"] {
+            assert!(LocalSettings::parse(other, &Value::Null).is_none());
+        }
+    }
 }

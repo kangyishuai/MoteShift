@@ -133,7 +133,7 @@ function dismiss(){dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)for
 dom.dialog.addEventListener('cancel',()=>{dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
-    dropEquipment();
+    forgetFlowSheet();dropEquipment();
     if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();
     if(commandPanel)closeCommand();
     if(livePrompt)closeLivePrompt();
@@ -174,6 +174,7 @@ function cover(){
 }
 function render(){
     if(equipment&&!equipmentCurrent(equipment))closeEquipment();
+    if(flowLibrary&&!workflowValid(flowLibrary))dismiss();
     if(rehearsal&&!trialValid())dismiss();
     endPicker();
     const oldField=$('#editor'),previous=oldField?{value:oldField.value,start:oldField.selectionStart,end:oldField.selectionEnd}:null;
@@ -191,7 +192,7 @@ function go(key){
     leaveTaskLink(key);
     endInventory();
     if(inputSession)endInput();
-    if(page==='voice'){rememberRange();leaveLive();}
+    if(page==='voice'){rememberRange();leaveFlowPage();leaveLive();}
     if(page==='cable')leaveCable();
     if(page==='pointer')leavePointer();
     if(page==='players')leavePlayers();
@@ -333,7 +334,7 @@ function agents(){
 }
 function voice(){
     const p=state.preferences;
-    const editable=['W01','W02','W05'].includes(p.workflow),live=liveControls(),excerpt=liveView();
+    const live=liveControls(),excerpt=liveView();
     return title('语音草稿','确认内容后再复制或改投。听写不会执行命令。',jump('cable','声音转接')+btn('history','历史','history')+btn('services','服务','settings'))+
         '<div class="stack"><section class="panel stack"><div class="voicebar">'+tile('wave')+'<div class="body"><h2 id="captureState">'+
         h(voiceStatus.label||'等待开始')+'</h2><div class="small" id="captureRoute">'+h(audioRoute())+'</div><div class="level"><i id="level" style="width:0"></i></div></div>'+
@@ -342,13 +343,13 @@ function voice(){
         '<div id="liveExcerpt" '+(excerpt?'':'hidden')+'>'+excerpt+'</div>'+
         '<div id="returnTarget">'+destinationTile()+'</div>'+
         '<div id="grouping">'+grouping()+'</div>'+
-        '<div class="cols">'+field('本次工作流',select('flowSelect',workflowOptions,p.workflow))+field('处理范围',select('boundary',modeNames,p.boundary))+'</div>'+
+        '<div class="cols">'+workflowPicker()+field('处理范围',select('boundary',modeNames,p.boundary))+'</div>'+
         (state.private?'<div class="alert">隐私模式已打开。暂停收音、外发、复制和历史记录。</div>':'')+'</section>'+
         '<div id="segments" '+(hasSegments()?'':'hidden')+'>'+mediaRows()+'</div>'+
         '<section class="panel stack"><div class="spread"><h2>编辑草稿</h2><div class="actions"><span id="charCount" class="small">'+[...state.draft].length+' 字</span>'+btn('startInput','用已有输入法','edit','chip',state.private?'disabled':'')+'</div></div>'+
         area('editor',state.draft,'可以在这里手动输入，或接收听写结果…','class="editor" aria-label="编辑草稿" maxlength="16000"')+
         '<p class="small" id="selectionSize"></p>'+
-        '<div class="actions">'+(editable?btn('correct','词表纠错','star'):btn('rewrite',workflowOptions[p.workflow],'star','',state.private?'disabled':''))+
+        '<div class="actions">'+workflowControl()+
         btn('remember','保存历史','history','quiet',state.private?'disabled':'')+
         '<span class="grow"></span>'+btn('commandOnce','作为口令','bolt','quiet',state.private?'disabled':'')+btn('undoDraft','撤回采用','back','quiet','id="undoDraft"'+(state.undo?'':' hidden disabled'))+btn('clear','清空','','quiet')+btn('copy','复制文字','copy','primary',state.private?'disabled':'')+'</div>'+
         '<div id="narration">'+narrationControls()+'</div>'+
@@ -483,7 +484,7 @@ const actions={
     }),
     workflowSave:()=>update({custom_prompt:$('#customPrompt').value}),
     services:()=>{tab='service';go('settings');},
-    ...serviceActions(),addLive:()=>registerRealtime(),chooseLive,
+    ...flowActions(),...serviceActions(),addLive:()=>registerRealtime(),chooseLive,
     backup:()=>confirmDialog('保存备份','<p>备份内有你编写的词表和提示词。请保存在受信任的位置。</p>','选择位置',async()=>{if(!(await api('backup')).cancelled)notify('配置已导出');}),
     import:async()=>{
         const info=await api('import_preview');if(info.cancelled)return;
@@ -575,7 +576,6 @@ document.addEventListener('change',e=>{
     const id=e.target.id;
     if(id==='keyScope'){keyScope=e.target.value;render();return;}
     if(id==='pointSpeed')pointSpeed=Number(e.target.value);
-    if(id==='flowSelect')update({workflow:e.target.value}).catch(report);
     if(id==='dictionary')update({dictionary:e.target.value}).catch(report);
     if(id==='printsAgree'){const b=$('[data-action="peerTrust"]');if(b)b.disabled=!e.target.checked;}
     if(id==='boundary'){
@@ -701,7 +701,7 @@ document.addEventListener('keyup',e=>{
 
 });
 window.addEventListener('blur',()=>{
-    forgetAttemptProofs();closeEquipment();stopTaskLink();endInventory();closeBattery();hideBattery();
+    leaveFlowPage();forgetAttemptProofs();closeEquipment();stopTaskLink();endInventory();closeBattery();hideBattery();
     leaveLive();revokePageReception();dropSpeech();
     if(computerPanel||micSheet)closeComputer();
     if(inputSession)stopInput('临时输入已清空。请在输入法中单独停录');

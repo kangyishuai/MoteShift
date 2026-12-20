@@ -287,11 +287,11 @@ kbd{white-space:nowrap}
 .routine-path span{border-radius:8px;background:var(--wash);padding:.35rem .6rem;font-size:.9rem;color:var(--accent2)}
 @media(max-width:46rem){.stepEditor .line{flex-wrap:wrap}.stepEditor .line>select{flex:1 1 8rem}}
 
-dialog:has(#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
-dialog:has(#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
-dialog:has(#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
-dialog:has(#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
-@media(max-height:30rem){dialog:has(#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:block;max-height:none}}
+dialog:has(#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:flex;flex-direction:column;max-height:85vh;padding:0}
+dialog:has(#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.spread{margin:0;padding:1.1rem 1.4rem}
+dialog:has(#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.stack{overflow-y:auto;min-height:0;padding:.5rem 1.45rem 1rem;scroll-padding:1rem;grid-auto-rows:max-content}
+dialog:has(#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body>.actions{margin:0;padding:1rem 1.4rem;border-top:1px solid var(--line);background:var(--surface)}
+@media(max-height:30rem){dialog:has(#workflowSheet,#flowDefault,#rewriteReview,#pointReview,#equipment,#permissionScope,#rosterSheet,#routineSteps,#hookArgs,#markState,#reportPreview,#guide,#modelChangePreview,#questionSheet,#temporaryInput,#temporaryReview,#speechText,#tapMic,#textReview,#queueReview,#chooseLayout,#editorShare,#dshScope,#claudeScope,#taskWindowRows,#layoutTrial,#practice,#keyReportPreview) .dialog-body{display:block;max-height:none}}
 
 #deckKeys{cursor:pointer}
 #deckKeys:focus{outline:3px solid var(--ring);background:var(--wash)}
@@ -499,3 +499,34 @@ dialog:has(#equipment){max-width:min(94vw,38rem)}
 dialog:has(#pointReview .cols){max-width:min(94vw,48rem)}
 .point-review .tip{height:100%}
 .point-review{grid-template-rows:auto 1fr}
+
+.flow-picker{min-width:0;display:flex;flex-direction:column;gap:.4rem;font-weight:540;font-size:.93rem}
+.flow-picker button{justify-content:flex-start;padding:.62rem .75rem;min-height:2.55rem;background:var(--input);width:100%;flex-wrap:wrap}
+.flow-picker button small{margin-left:auto}
+dialog:has(#workflowSheet){max-width:min(94vw,55rem);width:55rem}
+#workflowSheet{display:grid;gap:.75rem;min-width:0;container:workflow / inline-size}
+#workflowSheet .spread{flex-wrap:wrap}
+.workflow-browser{display:grid;grid-template-columns:minmax(10.8rem,14rem) minmax(0,1fr);gap:1.4rem}
+.workflow-menu{display:flex;flex-direction:column;gap:.25rem;max-height:min(29rem,50vh);overflow:auto;scrollbar-width:thin;padding:.24rem .55rem .32rem .24rem}
+.workflow-menu h3{font-size:.82rem;color:var(--muted);padding:.3rem .65rem}
+.workflow-menu button{justify-content:flex-start;text-align:left;flex-wrap:wrap;padding:.45rem .6rem;background:transparent;min-height:2.24rem;border:1px solid transparent;font-size:.92rem;gap:.4rem}
+.workflow-menu button:hover{background:var(--highlight)}
+.workflow-menu button[aria-pressed=true]{background:var(--soft);color:var(--accent2);border-color:var(--accent);font-weight:640}
+.workflow-menu button small{font-size:.78rem;color:inherit}
+.workflow-menu button span+small{margin-left:auto}
+#flowDetails{min-width:0;align-content:start;gap:.8rem;max-height:min(29rem,50vh);overflow:auto;padding:.25rem .55rem .35rem .25rem;overflow-wrap:anywhere}
+#flowDetails .tip small{display:block}
+#flowDetails summary{cursor:pointer;color:var(--accent2);padding:.2rem .1rem;font-size:.91rem}
+.flow-sample{background:var(--rail);padding:.8rem 1rem;border-radius:10px}
+.flow-sample.processed{background:var(--wash);border-left:3px solid var(--accent)}
+.flow-sample p{margin-top:.3rem;color:var(--ink);white-space:pre-wrap}
+#flowDetails .sample-note{white-space:pre-wrap;max-height:none;margin-top:.45rem}
+#flowScope{flex:1 1 11rem}
+#compactFlowPicker{display:none}
+@container workflow (max-width:38em){
+ .workflow-browser{grid-template-columns:minmax(0,1fr);gap:.7rem}
+ .workflow-menu{display:none}
+ #compactFlowPicker{display:block}
+ #flowDetails{max-height:none;overflow:visible}
+}
+@media(forced-colors:active){.workflow-menu button[aria-pressed=true]{border:2px solid Highlight}}

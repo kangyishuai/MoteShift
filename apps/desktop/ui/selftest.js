@@ -14,6 +14,7 @@ async function checkLocalView(){
     }
     check(state.asrStatus==='configured','guide-config');
     testRecognizerPoint(check);
+    await checkFlows(check,denied);
     await denied('recognizer_point',{operation:'remember',confirmed:true,revision:state.revision});
     check(deviceKind(device)==='absent'&&deviceKind({})==='uncertain'&&deviceKind({matched:true,count:2})==='multiple','guide-device');
     const found={matched:true,count:1};
@@ -604,4 +605,28 @@ function testRecognizerPoint(check){
     state.private=true;
     check(!savePointButton(row)&&!servicePoint(),'recognizer-private');
     state=saved;
+}
+
+async function checkFlows(check,denied){
+    const prior=page,rev=state.revision,edit=state.edit;
+    const defaults=state.preferences.workflow;
+    let count=0;
+    for(const workflow of Object.keys(workflowOptions)){
+        const sample=await api('workflow_preview',{revision:rev,workflow});
+        check(sample.id===workflow&&flowDetails(sample).includes('内置例句'),'workflow-preview');
+        if(sample.kind==='model')check(!sample.result,'model-no-fabricated-output');
+        if(workflow==='W05')check(sample.result.includes('src/rust/main.rs')&&sample.result.includes('在 Rust 里'),'workflow-terms');
+        count++;
+    }
+    check(count===12&&state.preferences.workflow===defaults,'workflow-twelve');
+    for(const request of [{workflow:'W88',revision:rev},{workflow:'W03',revision:rev+1}])await denied('workflow_preview',request);
+    await denied('workflow_default',{previous:defaults,workflow:'W03',revision:rev,confirmed:true});
+    page='voice';render();
+    const input=$('#editor');
+    pageFlow={view:activeView,id:'W08',rev};
+    paintWorkflow();
+    check(activeFlow()==='W08'&&$('#flowAction').dataset.action==='rewrite'&&$('#editor')===input,'flow-temporary');
+    leaveFlowPage();
+    check(activeFlow()===defaults&&$('#editor')===input&&state.edit===edit&&state.revision===rev,'flow-exit');
+    page=prior;render();
 }

@@ -84,6 +84,7 @@ struct PriorSample {
     reason: Option<&'static str>,
 }
 struct Review {
+    workflow: String,
     token: String,
     span: Scope,
     expires: Instant,
@@ -363,6 +364,53 @@ impl Media {
             && self.preview.is_none()
             && self.workers.is_empty()
     }
+    fn can_change_defaults(&self) -> bool {
+        self.media_idle()
+            && !self.needs_foreground()
+            && self.mics.is_none()
+            && self.slots.iter().all(|v| v.adopted)
+    }
+
+    fn retire_defaults(&mut self, s: &mut Session) {
+        self.gate.revoke();
+        self.stop_probe(None);
+        self.versions.stop();
+        self.reports = diagnostics::Reports::default();
+        s.invalidate_import();
+    }
+
+    pub fn workflow_default(&mut self, s: &mut Session, r: &Value) -> Result<Value> {
+        Self::require_front(s)?;
+        self.save_workflow(s, r)
+    }
+    fn save_workflow(&mut self, s: &mut Session, r: &Value) -> Result<Value> {
+        if !self.can_change_defaults() {
+            return Err("请先处理当前录音、重试或待采用片段。也可以先选「本页使用」");
+        }
+        let next = r["workflow"].as_str().ok_or("请选择工作流")?;
+        if self.gate.epoch() != self.entered
+            || s.private_context()
+            || !s.monitored
+            || r["confirmed"] != true
+            || s.revision != r["revision"]
+            || s.preferences.workflow != r["previous"]
+            || next == s.preferences.workflow
+            || !moteshift::workflow::selectable(next, &s.preferences)
+        {
+            return Err("工作流或设置已变化，请重新核对");
+        }
+        let mut prefs = s.preferences.clone();
+        prefs.workflow = next.to_string();
+        let rev = s.store.save(s.revision, &prefs)?;
+        self.retire_defaults(s);
+        let fresh = s.snapshot()?;
+        self.expire(s);
+        if fresh["revision"] != rev || s.preferences != prefs || s.private_context() {
+            return Err("请重新检查工作流是否已保存");
+        }
+        Ok(fresh)
+    }
+
     pub fn has_local_work(&self) -> bool {
         self.needs_foreground() || !self.slots.is_empty() || self.group.is_some()
     }
@@ -804,19 +852,23 @@ impl Media {
         {
             return Err("请重新核对文字和处理位置");
         }
-        let preview = self.preview.take().ok_or("请先预览要发送的文字")?;
+        let preview = self
+            .preview
+            .take_if(|p| p.token == r["token"])
+            .ok_or("请先预览要发送的文字")?;
         if preview.expires <= Instant::now()
             || preview.token != r["token"]
+            || r["workflow"] != preview.workflow
             || Scope::read(session, &r["span"])? != preview.span
         {
             return Err("确认已失效，请重新核对选区");
         }
         let service = selected(session, "llm")?;
-        let prompt = text::instruction(
-            &session.preferences.workflow,
-            &session.preferences.custom_prompt,
-        )
-        .ok_or("请先选择需要整理的工作流")?;
+        let prompt = text::instruction(&preview.workflow, &session.preferences.custom_prompt)
+            .ok_or("请先选择需要整理的工作流")?;
+        if r["service"] != json!(service) || r["instruction"] != prompt {
+            return Err("本次流程、要求或服务已变化，请重新预览");
+        }
         let original = preview.span.fragment(session)?.to_string();
         if original.trim().is_empty() || original.len() > 16384 {
             return Err("请选择有效的短文本");
@@ -1228,15 +1280,14 @@ impl Media {
                 self.preview = None;
                 let service = selected(session, "llm")?;
                 let span = Scope::read(session, &r["span"])?;
-                let prompt = text::instruction(
-                    &session.preferences.workflow,
-                    &session.preferences.custom_prompt,
-                )
-                .ok_or("请先选择需要整理的工作流")?;
+                let workflow = r["workflow"].as_str().ok_or("请先选择需要整理的工作流")?;
+                let prompt = text::instruction(workflow, &session.preferences.custom_prompt)
+                    .ok_or("请先选择需要整理的工作流")?;
                 let original = span.fragment(session)?;
                 let token = format!("{:016x}{:016x}", local_ref()?, local_ref()?);
-                let reply = json!({"token":token,"span":span.summary(),"original":original,"prompt":prompt,"service":service});
+                let reply = json!({"token":token,"workflow":workflow,"span":span.summary(),"original":original,"prompt":prompt,"service":service});
                 self.preview = Some(Review {
+                    workflow: workflow.to_string(),
                     token,
                     span,
                     expires: Instant::now() + Duration::from_secs(60),
@@ -1309,6 +1360,8 @@ impl Media {
     }
 }
 
+#[cfg(test)]
+mod workflow_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1925,13 +1978,13 @@ mod rewrite_tests {
         let preview = m
             .handle(
                 &mut s,
-                &json!({"type":"rewrite_preview","span":span}),
+                &json!({"type":"rewrite_preview","span":span,"workflow":"W03"}),
                 |_| {},
             )?
             .ok_or("missing preview")?;
         assert_eq!(preview["original"], original);
-        let request =
-            json!({"token":preview["token"],"confirmed":true,"revision":s.revision,"span":span});
+        let request = json!({"token":preview["token"],"confirmed":true,"revision":s.revision,"span":span,
+                "workflow":preview["workflow"],"instruction":preview["prompt"],"service":preview["service"]});
         let (service, range, slice, prompt) = m.consume_rewrite(&s, &request)?;
         assert!(m.consume_rewrite(&s, &request).is_err());
         let server = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {

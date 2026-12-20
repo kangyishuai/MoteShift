@@ -329,18 +329,24 @@ impl Transfer<'_> {
 
     /// Like rewrite, with separate measured and provider-reported durations.
     pub fn rewrite_timed(&self, source: &str, instruction: &str) -> Result<(String, Measurement)> {
-        if self.service.kind != "llm" || self.service.model.trim().is_empty() {
-            return Err("请配置文字服务与模型");
-        }
-        if source.is_empty() || source.len() > 16384 || instruction.len() > 8192 {
-            return Err("正文为空或过长");
-        }
-        let body = json!({"model":self.service.model,"stream":false,
-            "messages":[{"role":"system","content":instruction},{"role":"user","content":source}]})
-        .to_string();
+        let body = rewrite_body(self.service, source, instruction)?;
         let (bytes, metrics) = self.request("application/json", body.as_bytes(), 1024 * 1024)?;
         Ok((extract_result(self.service, &bytes)?, metrics))
     }
+}
+
+// Planning and actual transfers share the same serializer. No client,
+// credential or connection is constructed when formatting a sample.
+pub(crate) fn rewrite_body(service: &Service, source: &str, instruction: &str) -> Result<String> {
+    if service.kind != "llm" || service.model.trim().is_empty() {
+        return Err("请配置文字服务与模型");
+    }
+    if source.is_empty() || source.len() > 16384 || instruction.len() > 8192 {
+        return Err("正文为空或过长");
+    }
+    Ok(json!({"model":service.model,"stream":false,
+            "messages":[{"role":"system","content":instruction},{"role":"user","content":source}]})
+    .to_string())
 }
 
 /// Apply exactly the same parser to an offline sample and to a live reply.
