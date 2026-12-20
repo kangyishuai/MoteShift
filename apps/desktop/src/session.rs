@@ -110,8 +110,14 @@ struct Correction {
     until: std::time::Instant,
 }
 pub(crate) fn blocked(value: &str, private: &[String]) -> bool {
+    use moteshift::text::labels::comparison;
+    if private.is_empty() {
+        return false;
+    }
+    let value = comparison(value);
     private.iter().any(|s| {
-        let lower = s.trim().trim_end_matches(['\\', '/']).to_lowercase();
+        let normalized = comparison(s);
+        let lower = normalized.trim_end_matches(['\\', '/']);
         let basename = lower.rsplit(['\\', '/']).next().unwrap_or_default();
         let stem = basename
             .strip_suffix(".exe")

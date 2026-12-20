@@ -44,14 +44,17 @@ async function chooseDestination(){
     const info=await call('list',{confirmed:true});
     const mark={list:info.list};
     if(!valid()||dom.dialog.open){await api('destination_cancel',mark);return;}
+    const candidates=distinctWindows(info.items);
+    if(!candidates.length){await api('destination_cancel',mark);throw Error('没有可区分的普通窗口，请先调整重名标题');}
     destinationReview=mark;
-    const labels=Object.fromEntries(info.items.map(w=>[w.id,w.app+' · '+w.title]));
+    const labels=Object.fromEntries(candidates.map(w=>[w.id,w.app+' · '+w.title]));
     confirmDialog('选择返回窗口',
         field('本机普通窗口',select('returnWindow',{'':'请选择',...labels},''))+
         '<p class="tip">现在只记住去向。收音和整理始终先进入轻遥，最后再决定是否复制。</p>'+
         '<p class="small">两分钟内有效。失焦、变更设置、核验不符或离开语音页时解除。窗口名和标题会随片段在本机临时显示。当前批次会封存，旧片段要逐段确认。</p>',
         '记住这个窗口',async()=>{
-            const target=info.items.find(w=>w.id===$('#returnWindow').value);
+            const target=candidates.find(w=>w.id===$('#returnWindow').value);
+            if(target&&!matchesWindowOption($('#returnWindow'),labels))throw Error('窗口名称已发生变化，请重新核对');
             if(!target||destinationReview!==mark)throw Error('请选择一个仍在清单中的窗口');
             try{
                 const result=await call('bind',{...mark,...target,confirmed:true});
@@ -68,9 +71,14 @@ async function chooseDestination(){
 async function useDestination(copy){
     const {valid,call}=destinationRequest();
     const span=copy?editorSpan():null;
+    let focus=focusCycle;
+    const original=voiceStatus.destination.bound;
+    if(!original)throw Error('请先选择返回窗口');
     const preview=await call('preview',{copy,span});
     const mark={token:preview.token};
-    if(!valid()||dom.dialog.open||(copy&&!sameSpan(span))){
+    const stillBound=()=>valid()&&focusCycle===focus&&!document.hidden&&['app','title'].every(k=>
+        typeof original[k]==='string'&&original[k]===preview.destination?.[k]&&original[k]===voiceStatus.destination?.bound?.[k]);
+    if(!stillBound()||!mark.token||dom.dialog.open||(copy&&(!sameSpan(span)||preview.text?.replace(/\r\n?/g,'\n')!==span.text))){
         await api('destination_cancel',mark);return;
     }
     destinationReview=mark;
@@ -79,14 +87,20 @@ async function useDestination(copy){
     const body=copy?'<b>'+(span.selected?'只复制选区':'复制全文')+'</b><p class="limit">'+h(preview.text)+'</p>'+
         '<p class="alert">将替换系统剪贴板，其他应用可能读取。然后请求置顶上面的窗口。即使切窗失败，复制也可能已完成。请自行核对后粘贴。</p>':
         '<p>只向系统请求置顶这个窗口，不复制、不输入文字。系统可能拒绝。</p>';
-    confirmDialog(copy?'核对复制内容和去向':'只切回原窗口',summary+body,copy?'复制并返回':'请求切窗',async()=>{
-        if(destinationReview!==mark||!valid()||(span&&!sameSpan(span)))throw Error('内容或去向已改变，请重新核对');
+    confirmDialog(copy?'核对复制内容和去向':'只切回原窗口','<div id="returnReview" class="stack">'+summary+body+'</div>',copy?'复制并返回':'请求切窗',async()=>{
+        if(destinationReview!==mark||!stillBound()||(span&&!sameSpan(span))||$('#returnReview')?.innerHTML!==shown){
+            if(destinationReview===mark){clearDestinationReview();dismiss();}
+            throw Error('内容或去向已改变，请重新核对');
+        }
         try{
             const result=await call('return',{...mark,copy,span,confirmed:true});
-            if(destinationReview===mark)destinationReview=null;
-            if(!state.locked&&!state.private){voiceEvent(result.state);notify(result.message);}
-        }catch(e){dismiss();throw e;}
+            if(destinationReview!==mark||!valid())return;
+            destinationReview=null;
+            voiceEvent(result.state);notify(result.message);
+        }catch(e){if(destinationReview===mark)dismiss();throw e;}
     },copy);
+    focus=focusCycle;
+    const shown=$('#returnReview').innerHTML;
 }
 function destinationActions(){return {
     destinationList:chooseDestination,

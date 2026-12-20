@@ -1605,6 +1605,8 @@ version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.4",
+ "icu_normalizer",
+ "icu_properties",
  "if-addrs",
  "libc",
  "mdns-sd",

@@ -18,6 +18,15 @@
 
 若先去掉两个完全同名的项，第三项仅重音编码不同，可能会被误当作唯一窗口。应用名和标题先用 [ICU4X 的 NFKC](https://docs.rs/icu_normalizer/2.4.0/icu_normalizer/struct.ComposingNormalizer.html#method.new_nfkc) 统一比较。规范化仅用于发现冲突，展示和原生复查仍用原字符串。为此在桌面目标显式声明 [icu_normalizer 2.4.0](https://docs.rs/crate/icu_normalizer/2.4.0)，许可为 Unicode-3.0。复用现有依赖树的 `compiled_data` 功能。[锁文件](../../Cargo.lock)只增加一条直接依赖关系。比较工作与清单长度相关，最多接受 149 项。不能据此推断增量编译、二进制大小或实际窗口扫描耗时不变。
 
+## 整份清单和每次选择
+
+2026-12-20 补充，适用于 C11、H03、I10、F04 和 T06、T09、T20、T25、T27。草稿返回、指针、任务定位和两端共享都用[同一个宿主检查](../../apps/desktop/src/targets.rs)。在平台交给轻遥的清单内先验证原生引用唯一，再比较应用与标题组成的可见名称。候选排序、用途和过滤先后都不得使冲突项重新出现。平台预先排除的窗口不在可比较范围内。
+
+- [名称比较](../../crates/moteshift/src/text/labels.rs)在 NFKC 前忽略控制、格式和默认不可见字符，再收拢空白、转小写。含这些不可见字符的行不能选。私密名称另比较路径末端和应用扩展名。普通窗口和对外短名仍按原值传给原用途。相同的项目短名可以对应多项待办。传输字段和格式不变，旧设备给出的冲突短名会被拒绝。
+- 手列字符范围漏掉了音乐和速记格式控制符。工作区库直接使用已锁定的 icu_normalizer 和 icu_properties 2.4.0，沿用 Unicode-3.0 和 compiled_data。字符属性使用 [DefaultIgnorableCodePoint](https://docs.rs/icu_properties/latest/icu_properties/props/struct.DefaultIgnorableCodePoint.html) 和 [GeneralCategory](https://docs.rs/icu_properties/latest/icu_properties/props/enum.GeneralCategory.html)。未增加包或服务。可能多隐藏部分带修饰符的名称。未量化程序大小与扫描耗时的变化。
+- 控件持有原候选与显示内容。选项标签、短名输入框、原登记、切窗和返回预览发生替换时不发出请求。窗口和待办采用各自的授权。该检查覆盖界面错配，不能保证所有字形都可辨，也不能替代原生复核。
+- 合成清单包含两项同名、一项等价拼写和一个无关窗口。六组各 24 种顺序只保留无关项。另测分隔符、不可选的同名项、应用别名、具名按钮、已变更的选项和预览。两端拒绝有冲突的短名。未核实真实系统字体、窗口可见性或双机前台行为。
+
 ## 指针的独立处理
 
 [指针控制](../../apps/desktop/src/pointer.rs)单独选择窗口。确认前按清单、标题、应用、权限及版本核对。取得及时成功回执前不给移动权限。选中后仍须复核原来的存活对象与标题。按钮预览未命中且原对象仍可核对时可以继续定位。窗口失效或结果不明时结束本轮。迟到、跨模式或过期的预览不能成为点击许可。手势仍以松开为界，未实现跨应用文件拖放。

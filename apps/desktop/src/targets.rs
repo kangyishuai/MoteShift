@@ -30,8 +30,50 @@ pub(super) const RECHECK: Duration = Duration::from_millis(280);
 
 fn eligible(record: &Value, private: &[String]) -> bool {
     let title = record["title"].as_str().unwrap_or_default();
-    crate::pointer::eligible(record,private)&&!title.trim().is_empty()&&title.len()<=480
-        &&!title.chars().any(|c|c.is_control()||matches!(c,'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+    crate::pointer::eligible(record, private) && !title.trim().is_empty() && title.len() <= 480
+}
+
+fn display_key(row: &Value) -> (String, String) {
+    let key =
+        |field: &str| moteshift::text::labels::comparison(row[field].as_str().unwrap_or_default());
+    (key("app"), key("title"))
+}
+
+/// Compare *all* rows before removing hidden or unavailable candidates.
+/// Some controls show two columns, others join the two labels. A collision
+/// in either presentation disqualifies every affected reference.
+pub(crate) fn checked_rows(list: &Value) -> Result<Vec<(&Value, bool)>> {
+    use moteshift::text::labels::hidden;
+    let rows = list["items"]
+        .as_array()
+        .filter(|v| v.len() < 150)
+        .ok_or("窗口过多或清单不完整")?;
+    let mut ids = BTreeSet::new();
+    let mut names = BTreeMap::new();
+    let mut keys = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = row["id"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty() && id.len() <= 128 && !id.chars().any(hidden))
+            .ok_or(CHANGED)?;
+        if !ids.insert(id) {
+            return Err(CHANGED);
+        }
+        let (app, title) = display_key(row);
+        let visible = format!("{app} · {title}");
+        *names.entry(visible.clone()).or_insert(0usize) += 1;
+        keys.push(visible);
+    }
+    Ok(rows
+        .iter()
+        .zip(keys)
+        .map(|(row, k)| {
+            let printable = ["app", "title", "bundle"]
+                .iter()
+                .all(|field| row[*field].as_str().is_some_and(|v| !v.chars().any(hidden)));
+            (row, printable && names.get(&k) == Some(&1))
+        })
+        .collect())
 }
 
 type Permit = Box<dyn FnOnce() -> bool>;
@@ -95,33 +137,22 @@ impl Inventory {
             .map(|v| v.trim())
             .collect();
         let list = s.call(json!({"type":"peerWindows","private":blocked}))?;
-        Self::from_rows(&list, &s.preferences.private_apps, true)
+        let inventory = Self::from_rows(&list, &s.preferences.private_apps, true)?;
+        if !foreground(s) || s.store.settings()?.0 != s.revision {
+            return Err(CHANGED);
+        }
+        Ok(inventory)
     }
     fn from_rows(list: &Value, private: &[String], native: bool) -> Result<Self> {
         Self::filtered(list, native, |row| eligible(row, private))
     }
     fn filtered(list: &Value, native: bool, allowed: impl Fn(&Value) -> bool) -> Result<Self> {
         let handles = HostHandles(native);
-        let rows = list["items"]
-            .as_array()
-            .filter(|v| v.len() < 150)
-            .ok_or("窗口过多或清单不完整")?;
-        let mut unique = BTreeMap::new();
-        for row in rows.iter().filter(|r| allowed(r)) {
-            let key = (normalized(&row["app"]), normalized(&row["title"]));
-            unique
-                .entry(key)
-                .and_modify(|slot| *slot = None)
-                .or_insert(Some(row));
-        }
         let mut candidates = BTreeMap::new();
-        let mut ids = BTreeSet::new();
-        for row in unique.values().flatten() {
-            let id = row["id"].as_str().ok_or(CHANGED)?;
-            if !ids.insert(id) {
-                return Err(CHANGED);
+        for (row, unique) in checked_rows(list)? {
+            if unique && allowed(row) {
+                candidates.insert(token()?, row.clone());
             }
-            candidates.insert(token()?, (*row).clone());
         }
         if candidates.is_empty() {
             return Err("没有能准确核对的普通窗口。请检查窗口权限、窗口标题和私密清单。");
@@ -203,6 +234,9 @@ pub struct Local {
 }
 impl Inventory {
     pub fn bind(self, s: &Session, r: &Value) -> Result<Local> {
+        self.bind_if(r, |row| check(s, row, None))
+    }
+    fn bind_if(self, r: &Value, verify: impl FnOnce(&Value) -> bool) -> Result<Local> {
         if !self.matches(&r["list"]) || self.until <= Instant::now() {
             return Err(CHANGED);
         }
@@ -210,7 +244,11 @@ impl Inventory {
             .candidates
             .get(r["id"].as_str().ok_or(CHANGED)?)
             .ok_or(CHANGED)?;
-        if r["app"] != row["app"] || r["title"] != row["title"] || !check(s, row, None) {
+        if r["app"] != row["app"]
+            || r["title"] != row["title"]
+            || !verify(row)
+            || self.until <= Instant::now()
+        {
             return Err(CHANGED);
         }
         Ok(Local {
@@ -327,6 +365,90 @@ mod tests {
     fn offer(list: &Inventory) -> Value {
         let ids: Vec<_> = list.candidates.keys().collect();
         json!({"list":list.stamp,"windows":[{"id":ids[0],"label":"屏幕 A"},{"id":ids[1],"label":"演示"}]})
+    }
+    fn candidate(index: usize, app: &str, title: &str) -> Value {
+        json!({"id":format!("internal-{index}"),"app":app,"title":title,
+            "bundle":"org.example.demo","exact":true,"hidden":false})
+    }
+
+    #[test]
+    fn return_and_shared_choices_discard_the_entire_collision_in_every_order() -> Result<()> {
+        let cases = [
+            ["Café", "Café", "Cafe\u{301}"],
+            ["文档 A", "文档 Ａ", "文档 A \u{feff}"],
+            ["Plan", "PLAN", "P\u{2067}lan"],
+            ["Plan", "Plan", "P\u{1d173}lan"],
+            ["Plan", "Plan", "P\u{1bca0}lan"],
+            ["Alpha B", " alpha   B  ", "Alpha\u{a0}B"],
+        ];
+        for titles in cases {
+            let rows = [
+                candidate(0, "Demo", titles[0]),
+                candidate(1, "Demo", titles[1]),
+                candidate(2, "Demo", titles[2]),
+                candidate(3, "Demo", "唯一"),
+            ];
+            for a in 0..4 {
+                for b in 0..4 {
+                    for c in 0..4 {
+                        if a == b || a == c || b == c {
+                            continue;
+                        }
+                        let d = 6 - a - b - c;
+                        let input = json!({"items":[rows[a],rows[b],rows[c],rows[d]]});
+                        let source = || Inventory::from_rows(&input, &[], false);
+                        let list = source()?;
+                        let view = list.view();
+                        assert_eq!(view["items"].as_array().map(Vec::len), Some(1));
+                        let target = &view["items"][0];
+                        assert_eq!(target["title"], "唯一");
+                        let mut wrong = target.clone();
+                        wrong["list"] = view["list"].clone();
+                        wrong["title"] = json!(titles[0]);
+                        assert!(
+                            list.bind_if(&wrong, |_| panic!(
+                                "mismatched return must not reach the platform"
+                            ))
+                            .is_err()
+                        );
+                        let list = source()?;
+                        let mut exact = list.view()["items"][0].clone();
+                        exact["list"] = json!(list.stamp);
+                        let local = list.bind_if(&exact, |v| *v == rows[3])?;
+                        assert_eq!(local.summary()["title"], "唯一");
+                        let list = source()?;
+                        let pick = json!({"list":list.stamp,"windows":[{"id":list.view()["items"][0]["id"],"label":"演示 A"}]});
+                        let reviewed = list.select(&pick, |v| *v == rows[3])?;
+                        let wire = json!(reviewed.public).to_string();
+                        assert!(
+                            !wire.contains("Demo")
+                                && !wire.contains("唯一")
+                                && !wire.contains("internal")
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn filter_does_not_make_a_matching_hidden_or_excluded_twin_unique() {
+        let one = candidate(0, "Demo", "Report");
+        for (field, value) in [
+            ("hidden", json!(true)),
+            ("exact", json!(false)),
+            ("title", json!("Re\u{ad}port")),
+            ("app", json!("D\u{34f}emo")),
+            ("bundle", json!("com.openai.codex")),
+        ] {
+            let mut second = candidate(1, "Demo", "Report");
+            second[field] = value;
+            assert!(Inventory::from_rows(&json!({"items":[one,second]}), &[], false).is_err());
+        }
+        let pairs = json!({"items":[candidate(0,"A · B","C"),candidate(1,"A","B · C")]});
+        assert!(Inventory::from_rows(&pairs, &[], false).is_err());
+        let duplicate = json!({"items":[candidate(0,"A","C"),candidate(0,"A","B")]});
+        assert!(Inventory::from_rows(&duplicate, &[], false).is_err());
     }
     #[test]
     fn only_tickets_and_aliases_leave_the_host() -> Result<()> {

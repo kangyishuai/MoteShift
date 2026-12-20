@@ -2,9 +2,8 @@
 //! view. A stale label, duplicate title or abandoned list cannot choose a
 //! replacement by position, by text, or by falling back to activating an app.
 use super::*;
-use crate::targets::task::{blocked, display_key as key, hidden};
+use crate::targets::task::{blocked, hidden};
 use moteshift_core::input::WindowPermit;
-use std::collections::BTreeSet;
 
 const STALE: &str = "窗口、权限或列表已变化，请重新读取";
 const UNAVAILABLE: &str = "请先结束当前收音、返回窗口或控制操作";
@@ -23,7 +22,7 @@ fn eligible(row: &Value, list: &[String]) -> bool {
         return false;
     };
     for name in [app, identity] {
-        let lower = name.trim().to_lowercase();
+        let lower = moteshift::text::labels::comparison(name);
         if blocked(&lower, list)
             || matches!(
                 lower.as_str(),
@@ -100,27 +99,11 @@ impl List {
             && Instant::now() < self.until
     }
     fn collect(&mut self, raw: &Value, private: &[String]) -> Result<()> {
-        let rows = raw["items"]
-            .as_array()
-            .filter(|v| v.len() < 150)
-            .ok_or("窗口清单不完整，请减少窗口后重新读取")?;
-        let mut seen = BTreeSet::new();
-        let mut collisions = BTreeSet::new();
-        let mut ids = BTreeSet::new();
-        for row in rows {
-            if !ids.insert(clean(&row["id"], 128).ok_or(STALE)?) {
-                return Err(STALE);
-            }
-            let title = key(row);
-            if !seen.insert(title.clone()) {
-                collisions.insert(title);
-            }
-        }
-        for row in rows {
+        for (row, unique) in crate::targets::checked_rows(raw)? {
             if !eligible(row, private) {
                 continue;
             }
-            if collisions.contains(&key(row)) {
+            if !unique {
                 self.duplicates += 1;
                 continue;
             }

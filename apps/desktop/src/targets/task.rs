@@ -17,7 +17,7 @@ fn provider_hosts(provider: &str) -> &'static [&'static str] {
     }
 }
 pub(crate) fn assistant_alias(value: &str) -> bool {
-    let name = value.trim().to_lowercase();
+    let name = moteshift::text::labels::comparison(value);
     ["codex", "claude", "dsh", "opencode", "antigravity"]
         .iter()
         .any(|k| provider_hosts(k).contains(&name.as_str()))
@@ -27,36 +27,7 @@ pub(crate) fn eligible_provider(provider: &str, private: &[String]) -> bool {
     let hosts = provider_hosts(provider);
     !hosts.is_empty() && !hosts.iter().any(|h| blocked(h, private))
 }
-// Reject controls rather than presenting two indistinguishable choices.
-// Collapse the same characters for comparison so their visible twin is
-// retired as well. No attempt to certify every font or homoglyph.
-pub(crate) fn hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(c,
-        '\u{ad}'|'\u{34f}'|'\u{61c}'|'\u{115f}'|'\u{1160}'|'\u{17b4}'|'\u{17b5}'|
-        '\u{180b}'..='\u{180f}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|
-        '\u{2060}'..='\u{206f}'|'\u{3164}'|'\u{fe00}'..='\u{fe0f}'|'\u{feff}'|
-        '\u{ffa0}'|'\u{fffd}'|'\u{e0000}'..='\u{e0fff}')
-}
-pub(crate) fn display_key(row: &Value) -> (String, String) {
-    let clean = |k: &str| {
-        let s: String = row[k]
-            .as_str()
-            .unwrap_or("")
-            .chars()
-            .filter(|c| !hidden(*c))
-            .collect();
-        // Collapse all compatibility-equivalent labels before excluding
-        // any candidate. Filtering a pair first would leave a third twin.
-        let normalized = icu_normalizer::ComposingNormalizer::new_nfkc().normalize(&s);
-        normalized
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-    };
-    (clean("app"), clean("title"))
-}
+pub(crate) use moteshift::text::labels::hidden;
 fn candidate(row: &Value, provider: &str, private: &[String], mac: bool) -> Option<&'static str> {
     let bundle = row["bundle"].as_str()?.to_lowercase();
     let app = row["app"].as_str()?.to_lowercase();
@@ -108,7 +79,11 @@ impl Choices {
         }
         let blocked = private.iter().map(|s| s.trim()).collect::<Vec<_>>();
         let raw = s.call(json!({"type":"peerWindows","private":blocked}))?;
-        Self::filter(&raw, provider, private, cfg!(target_os = "macos"), true)
+        let inventory = Self::filter(&raw, provider, private, cfg!(target_os = "macos"), true)?;
+        if !foreground(s) || s.store.settings()?.0 != s.revision {
+            return Err(CHANGED);
+        }
+        Ok(inventory)
     }
     fn filter(
         list: &Value,
@@ -117,19 +92,8 @@ impl Choices {
         mac: bool,
         native: bool,
     ) -> Result<Self> {
-        let mut seen = BTreeSet::new();
-        let mut collisions = BTreeSet::new();
-        if let Some(rows) = list["items"].as_array().filter(|v| v.len() < 150) {
-            for row in rows {
-                let key = display_key(row);
-                if !seen.insert(key.clone()) {
-                    collisions.insert(key);
-                }
-            }
-        }
         let mut source = Inventory::filtered(list, native, |row| {
-            !collisions.contains(&display_key(row))
-                && candidate(row, provider, private, mac).is_some()
+            candidate(row, provider, private, mac).is_some()
         })?;
         for record in source.candidates.values_mut() {
             record["kind"] = json!(candidate(record, provider, private, mac).ok_or(CHANGED)?);
@@ -292,10 +256,15 @@ mod tests {
             "/Applications/Editor.app/",
             r"C:\Apps\Editor.exe\",
             " Editor.EXE/ ",
+            "/Applications/Ｅｄｉｔｏｒ.app",
+            "Ｅｄｉｔｏｒ．ＥＸＥ",
+            "Ed\u{AD}itor.exe",
         ] {
             let v = row("Editor", "Window", false);
             assert!(!crate::pointer::eligible(&v, &[path.into()]));
             assert!(blocked("editor", &[path.into()]));
+            assert!(blocked("ＥＤＩＴＯＲ", &[path.into()]));
+            assert!(!blocked("other editor", &[path.into()]));
         }
     }
 
@@ -331,7 +300,9 @@ mod tests {
         let first = row(host, " Sample", true);
         let mut second = row(host, "sAmPle ", true);
         second["id"] = json!("other");
-        let list = json!({"items":[first,second,row("com.microsoft.VSCode","visible",true)]});
+        let mut visible = row("com.microsoft.VSCode", "visible", true);
+        visible["id"] = json!("visible-native-id");
+        let list = json!({"items":[first,second,visible]});
         let choices = Choices::filter(&list, "claude", &[], true, false)?;
         let picked = choices.rows();
         assert_eq!(picked.len(), 1);

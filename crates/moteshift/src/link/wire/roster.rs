@@ -38,17 +38,6 @@ pub struct Summary {
     pub mark: bool,
 }
 
-fn alias(text: &str) -> bool {
-    !text.is_empty()
-        && text.trim() == text
-        && !text.contains("  ")
-        && text.len() <= 72
-        && text.chars().count() <= 24
-        && text.chars().all(|c| {
-            c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '·' | '(' | ')' | '（' | '）')
-        })
-}
-
 impl Summary {
     /// Apply the same restrictions in the preview, at release and on receipt.
     pub fn validate(&self) -> Result<()> {
@@ -65,9 +54,10 @@ impl Summary {
                         "running" | "unknown" | "offline" | "idle" | "review"
                     ))
                     && (r.minutes.is_none() || waiting && r.minutes.is_some_and(|m| m <= 43200))
-                    && alias(&r.label)
-                    && (r.project.is_empty() || alias(&r.project))
-                    && names.insert(r.label.to_lowercase())
+                    && (r.project.is_empty()
+                        || crate::text::labels::alias(&r.project, 72).is_some())
+                    && crate::text::labels::alias(&r.label, 72)
+                        .is_some_and(|name| names.insert(name))
             })
         {
             return Err(

@@ -46,14 +46,17 @@ fn foreground(s: &Session) -> bool {
         && s.store.settings().is_ok_and(|(v, _)| v == s.revision)
 }
 fn printable(s: &str) -> bool {
-    !s.trim().is_empty() && s.len() <= 300 && !s.chars().any(|c| {
-        c.is_control()
-            || matches!(c,'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-    })
+    s.len() <= 300 && !s.trim().is_empty() && !s.chars().any(moteshift::text::labels::hidden)
 }
 pub(crate) fn eligible(window: &Value, private: &[String]) -> bool {
-    let identity = window["bundle"].as_str().unwrap_or("").to_lowercase();
-    let app = window["app"].as_str().unwrap_or("").to_lowercase();
+    use moteshift::text::labels::comparison;
+    let bundle = window["bundle"].as_str().unwrap_or("");
+    let label = window["app"].as_str().unwrap_or("");
+    if !printable(bundle) || !printable(label) {
+        return false;
+    }
+    let identity = comparison(bundle);
+    let app = comparison(label);
     let own = [
         "moteshift",
         "moteshift-desktop",
@@ -84,8 +87,6 @@ pub(crate) fn eligible(window: &Value, private: &[String]) -> bool {
     window["exact"] == true
         && window["hidden"] != true
         && window["id"].as_str().is_some_and(printable)
-        && printable(&identity)
-        && printable(&app)
         && !own.contains(&identity.as_str())
         && !own.contains(&app.as_str())
         && !crate::targets::task::assistant_alias(&app)
@@ -94,41 +95,44 @@ pub(crate) fn eligible(window: &Value, private: &[String]) -> bool {
         && !crate::targets::task::blocked(&identity, private)
 }
 fn named_button(label: &str) -> bool {
-    let lower = label.to_lowercase();
+    if !printable(label) {
+        return false;
+    }
+    let mut lower = moteshift::text::labels::comparison(label);
+    lower.retain(|c| !c.is_whitespace());
     !matches!(
         lower.trim(),
         "ok" | "yes" | "确认" | "确定" | "继续" | "continue" | "agree"
-    ) && printable(label)
-        && ![
-            "允许",
-            "授权",
-            "批准",
-            "确认支付",
-            "提交",
-            "发送",
-            "删除",
-            "移除",
-            "抹掉",
-            "购买",
-            "付款",
-            "同意",
-            "安装",
-            "运行",
-            "allow",
-            "approve",
-            "authorize",
-            "accept",
-            "send",
-            "submit",
-            "purchase",
-            "delete",
-            "remove",
-            "install",
-            "pay",
-            "execute",
-        ]
-        .iter()
-        .any(|s| lower.contains(s))
+    ) && ![
+        "允许",
+        "授权",
+        "批准",
+        "确认支付",
+        "提交",
+        "发送",
+        "删除",
+        "移除",
+        "抹掉",
+        "购买",
+        "付款",
+        "同意",
+        "安装",
+        "运行",
+        "allow",
+        "approve",
+        "authorize",
+        "accept",
+        "send",
+        "submit",
+        "purchase",
+        "delete",
+        "remove",
+        "install",
+        "pay",
+        "execute",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
 }
 fn movement(kind: &str, direction: &str, size: Option<u64>) -> Result<(i32, i32)> {
     if kind == "scroll" {
@@ -286,6 +290,7 @@ impl Pointer {
         self.label = match req.action.as_str() {
             "select" => "仅操作已选择的窗口",
             "probe" => {
+                self.proof = None;
                 if let Some(label) = r["label"].as_str().filter(|t| named_button(t)) {
                     self.proof = Some(Proof {
                         label: label.into(),
@@ -322,34 +327,16 @@ impl Pointer {
         revision: u64,
         live: impl FnOnce() -> bool,
     ) -> Result<()> {
-        use crate::targets::task::{display_key, hidden};
-        use std::collections::BTreeSet;
-        let items = list["items"]
-            .as_array()
-            .filter(|items| items.len() < 150)
-            .ok_or(INVALID)?;
-        let mut unique = BTreeSet::new();
-        let mut ambiguous = BTreeSet::new();
-        let mut ids = BTreeSet::new();
-        for item in items {
-            let key = display_key(item);
-            if !unique.insert(key.clone()) {
-                ambiguous.insert(key);
-            }
-            if !ids.insert(item["id"].as_str().ok_or(INVALID)?) {
-                return Err(INVALID);
-            }
-        }
-        let windows = items
-            .iter()
-            .filter(|v| {
-                eligible(v, private)
-                    && !ambiguous.contains(&display_key(v))
-                    && v["title"].as_str().is_some_and(|s| {
-                        !s.trim().is_empty() && s.len() <= 1024 && !s.chars().any(hidden)
-                    })
+        let windows = crate::targets::checked_rows(list)?
+            .into_iter()
+            .filter(|(v, unique)| {
+                *unique
+                    && eligible(v, private)
+                    && v["title"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty() && s.len() <= 1024)
             })
-            .cloned()
+            .map(|(v, _)| v.clone())
             .collect();
         let token = nonce()?;
         if !live() {
@@ -475,6 +462,12 @@ mod tests {
     fn rejects_unknown_targets_private_names_and_high_impact_labels() {
         let window = json!({"id":"x","exact":true,"hidden":false,"bundle":"demo","app":"Demo"});
         assert!(eligible(&window, &[]));
+        for name in ["Ｃｏｄｅｘ", "ＭｏｔｅＳｈｉｆｔ", "ＭＳＴＳＣ", "ＵＵ远程"]
+        {
+            let mut other = window.clone();
+            other["app"] = json!(name);
+            assert!(!eligible(&other, &[]));
+        }
         assert!(!eligible(&window, &["demo.exe".to_string()]));
         let mut hidden = window;
         hidden["hidden"] = json!(true);
@@ -495,6 +488,33 @@ mod tests {
         assert!(movement("move", "left", Some(1024)).is_err());
         assert_eq!(movement("move", "left", Some(4)), Ok((-4, 0)));
     }
+    #[test]
+    fn ambiguous_or_disguised_buttons_never_issue_a_click_proof() -> Result<()> {
+        let mut p = ready();
+        for label in [
+            "发\u{ad}送",
+            "允许\u{1d173}",
+            "下一\u{1bca0}页",
+            "ＯＫ",
+            "ＳＥＮＤ",
+            "Ａｐｐｒｏｖｅ",
+            "确  定",
+            "ｄｅｌｅｔｅ",
+            "s\u{3000}ubmit",
+        ] {
+            assert!(!named_button(label));
+            p.pending = Some(Pending {
+                job: "synthetic".into(),
+                action: "probe".into(),
+                chosen: None,
+                until: Instant::now() + Duration::from_secs(2),
+            });
+            p.finish(&json!({"ok":true, "label":label}))?;
+            assert!(p.proof.is_none());
+        }
+        Ok(())
+    }
+
     #[test]
     fn every_probe_and_every_click_is_consumed_and_bound_to_the_exact_target() -> Result<()> {
         let mut p = ready();

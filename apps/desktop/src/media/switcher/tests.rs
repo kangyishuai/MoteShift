@@ -27,6 +27,8 @@ fn duplicate_display_names_truncated_lists_and_every_private_identifier_fail_clo
             "C:\\Programs\\Editor.exe",
             "/Applications/Editor.app",
             "org.example.EDITOR",
+            "ＯＲＧ.example.editor",
+            "/Applications/Ｅｄｉｔｏｒ.app",
         ] {
             let mut l = List::new(m, s)?;
             l.collect(

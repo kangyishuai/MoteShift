@@ -3,8 +3,35 @@
 let windowMenu=null,windowSerial=0,windowLoading=false;
 let windowNotice='读取本机窗口后选择。',windowMode='all';
 const windowTypes={all:'全部',exact:'具体窗口',app:'仅应用'};
+const windowMarks=/[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\p{Zl}\p{Zp}\ufffd]/u;
+function shareLabel(s,limit){
+    if(typeof s!=='string'||!/^[\p{L}\p{N} _·（）()-]{1,24}$/u.test(s)||s.trim()!==s||s.includes('  ')||
+        windowMarks.test(s)||new TextEncoder().encode(s).length>limit)return '';
+    return windowLabel(s);
+}
 const windowToken=v=>typeof v==='string'&&/^[0-9a-f]{32}$/.test(v);
-const windowLabel=s=>s.normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase();
+const windowLabel=s=>s.replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\p{Zl}\p{Zp}\ufffd]/gu,'').normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase();
+// A button cannot be retargeted by changing its index, id or caption.
+// Remember only the rows actually drawn, including the filtered order.
+const shownWindows=new WeakMap();
+function bindWindowRows(buttons,items,attr,byIndex=false){
+    if(!items?.length||buttons.length!==items.length)return;
+    buttons.forEach((b,i)=>{
+        const item=items[i],key=String(byIndex?i:item.id);
+        if(b.dataset[attr]!==key)return;
+        shownWindows.set(b,{attr,key,action:b.dataset.action,item,data:JSON.stringify(item),body:b.innerHTML});
+    });
+}
+function shownWindow(b,items){
+    const saved=shownWindows.get(b);
+    return saved&&b.isConnected&&saved.key===b.dataset[saved.attr]&&saved.action===b.dataset.action&&
+        b.innerHTML===saved.body&&items?.includes(saved.item)&&saved.data===JSON.stringify(saved.item)?saved.item:null;
+}
+function matchesWindowOption(box,labels){
+    const option=box?.selectedOptions[0];
+    return !!option&&box.selectedOptions.length===1&&Object.hasOwn(labels,box.value)&&
+        !option.hasAttribute('label')&&!option.hidden&&!option.disabled&&option.textContent===labels[box.value];
+}
 function windowHere(){
     return state&&page==='windows'&&!state.private&&!state.locked&&!locking&&document.hasFocus()&&!document.hidden;
 }
@@ -35,10 +62,10 @@ function endWindowList(message='旧列表已清除。请重新读取本机窗口
 function distinctWindows(items){
     const names=new Map(),keys=new Map();
     for(const item of items){
-        const key=JSON.stringify([windowLabel(item.app),windowLabel(item.title)]);
+        const key=windowLabel(item.app)+' · '+windowLabel(item.title);
         keys.set(item,key);names.set(key,(names.get(key)||0)+1);
     }
-    return items.filter(item=>names.get(keys.get(item))===1);
+    return items.filter(item=>names.get(keys.get(item))===1&&!windowMarks.test(item.app)&&!windowMarks.test(item.title));
 }
 function parseWindows(data){
     if(!windowToken(data?.token)||!Array.isArray(data.items)||data.items.length>=150||
@@ -87,7 +114,6 @@ function renderWindows(){
     $('#windowNotes').textContent='显示 '+picks.length+' / '+c.rows.length+' 项 · 仅本页有效 30 秒'+
         (c.duplicates?' · '+c.duplicates+' 个重名项未列出，请先改名或手动切换':'')+
         (c.mayInterrupt?' · 切换会中断未完成的工作':'');
-    c.shown=new Map();
     area.innerHTML=picks.length?picks.map(w=>{
         const title=w.exact?w.title:w.app;
         return '<button type="button" class="row switch-row" data-action="focus" data-key="'+w.id+'">'+tile(w.exact?'windows':'routines',w.exact?'blue':'violet')+
@@ -95,7 +121,7 @@ function renderWindows(){
             windowCaption(w)+'</small></span>'+icon('right',18)+'</button>';
     }).join(''):empty('windows',c.rows.length?'没有匹配的窗口':'没有可安全识别的窗口',
         c.rows.length?'换个关键词或类型试试。':'请检查应用、权限和私密清单。重名窗口可先改名。');
-    for(const el of $$('#windowRows .switch-row'))c.shown.set(el,el.innerHTML);
+    bindWindowRows($$('#windowRows .switch-row'),picks,'key');
 }
 async function listWindows(){
     if(!windowHere()||dom.dialog.open||windowMenu?.submitted)return;
@@ -125,8 +151,8 @@ async function listWindows(){
     }
 }
 async function activateWindow(c,w,b,reviewed){
-    if(!windowCurrent(c)||c.submitted||!b.isConnected||!c.shown?.has(b)||b.innerHTML!==c.shown.get(b)||
-        w.id!==b.dataset.key||reviewed!==!!c.review||dom.dialog.open!==reviewed||
+    if(!windowCurrent(c)||c.submitted||shownWindow(b,c.rows)!==w||
+        reviewed!==!!c.review||dom.dialog.open!==reviewed||
         (reviewed&&($('#switchReview')?.innerHTML!==c.review.shown||c.review.item!==w)))
         throw Error('窗口或选择已变化，请刷新列表');
     c.submitted=true;cancelGestures();
@@ -148,8 +174,8 @@ async function activateWindow(c,w,b,reviewed){
 }
 function chooseWindow(b){
     const c=windowMenu;
-    if(!b.isConnected||!windowCurrent(c)||c.submitted||dom.dialog.open||!c.shown?.has(b)||b.innerHTML!==c.shown.get(b))return;
-    const w=c.rows.find(v=>v.id===b.dataset.key);
+    if(!windowCurrent(c)||c.submitted||dom.dialog.open)return;
+    const w=shownWindow(b,c.rows);
     if(!w)return;
     if(w.exact&&!w.minimized&&!w.hidden&&!c.mayInterrupt)return activateWindow(c,w,b,false);
     const body='<div id="switchReview" class="stack"><h3><bdi>'+markedText(w.app)+'</bdi></h3>'+

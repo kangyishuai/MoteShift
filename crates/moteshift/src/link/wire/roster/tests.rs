@@ -105,6 +105,27 @@ fn exercise(
 }
 
 #[test]
+fn roster_rejects_equivalent_aliases_without_merging_shared_projects() {
+    for (a, b) in [
+        ("A", "Ａ"),
+        ("x（1）", "X(1)"),
+        ("I", "Ⅰ"),
+        ("正常", "a\u{3164}b"),
+    ] {
+        let mut list = sample(true);
+        list.rows[0].label = a.into();
+        list.rows[1].label = b.into();
+        assert!(list.validate().is_err());
+    }
+    let mut list = sample(false);
+    for row in &mut list.rows {
+        row.project = "相同项目".into();
+    }
+    assert!(list.validate().is_ok());
+    list.rows[0].project = "\u{3164}".into();
+    assert!(list.validate().is_err());
+}
+#[test]
 fn short_names_states_and_ages_are_bounded_and_ordinary_commands_have_no_slot() -> Result<()> {
     let ok = sample(true);
     ok.validate()?;

@@ -42,17 +42,9 @@ impl WindowChoice {
                     && c.ticket
                         .bytes()
                         .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                    && !c.label.is_empty()
-                    && !c.label.contains("  ")
-                    && c.label.len() <= 60
-                    && c.label.chars().count() <= 24
-                    && c.label.trim() == c.label
-                    && c.label.chars().all(|c| {
-                        c.is_alphanumeric()
-                            || matches!(c, ' ' | '-' | '_' | '·' | '(' | ')' | '（' | '）')
-                    })
                     && ids.insert(&c.ticket)
-                    && names.insert(c.label.to_lowercase())
+                    && crate::text::labels::alias(&c.label, 60)
+                        .is_some_and(|name| names.insert(name))
             })
     }
 }

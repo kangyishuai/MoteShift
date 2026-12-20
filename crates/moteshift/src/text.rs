@@ -1,5 +1,6 @@
 //! Plain-text processing. A string can become a draft, never an executable command.
 pub mod dictionary;
+pub mod labels;
 pub mod prompts;
 mod review;
 use crate::config::Term;
