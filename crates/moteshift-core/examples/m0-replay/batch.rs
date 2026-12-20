@@ -1,4 +1,4 @@
-use super::{Counts, Result, increment};
+use super::{Counts, Result, increment, watch};
 use moteshift_core::draft::{Book, Mode, Target, Ticket, WriteResult, Writer};
 
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
@@ -28,17 +28,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     let mut focus = original;
     let mut first: Option<Ticket> = None;
     let mut starts = Vec::new();
-    let mut results = Counts::from([
-        ("wrong_recipient", 0),
-        ("editor_writes", 0),
-        ("forgotten", 0),
-        ("late_results", 0),
-        ("early_write", 0),
-        ("auto_write", 0),
-        ("revived_batch", 0),
-        ("new_transfer", 0),
-        ("old_history", 0),
-    ]);
+    let mut results = Counts::new();
     let mut revoked = false;
     for event in events {
         match *event {
@@ -49,6 +39,10 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
             }
             "final_1" => {
                 let id = first.ok_or("unbound callback")?;
+                watch(&mut results, &["early_write", "wrong_recipient"]);
+                if revoked {
+                    watch(&mut results, &["old_history"]);
+                }
                 if book.complete(id, "one") && revoked {
                     increment(&mut results, "old_history");
                 }
@@ -69,11 +63,13 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 focus.privacy += 1;
             }
             "try_cleanup_service" => {
+                watch(&mut results, &["new_transfer"]);
                 if book.can_process(first.ok_or("missing segment")?, original) {
                     increment(&mut results, "new_transfer");
                 }
             }
             "return_to_target" => {
+                watch(&mut results, &["revived_batch"]);
                 focus = original;
                 book.focus(focus);
                 if book.contains(first.ok_or("missing batch")?.batch()) {
@@ -103,16 +99,19 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
             "move_cursor" => focus.selection += 1,
             "edit_document" => focus.edit += 1,
             "forget_result" if setup == "editor" => {
+                watch(&mut results, &["forgotten"]);
                 if book.forget_consumed(first.ok_or("missing reviewed edit")?) {
                     increment(&mut results, "forgotten");
                 }
             }
             "delayed_result" if setup == "editor" => {
+                watch(&mut results, &["late_results"]);
                 if book.complete(first.ok_or("missing prior edit")?, "late") {
                     increment(&mut results, "late_results");
                 }
             }
             "commit_editor" | "commit_no_ack" if setup == "editor" => {
+                watch(&mut results, &["editor_writes"]);
                 let batch = first.ok_or("missing editor selection")?.batch();
                 book.write(batch, writer, |bound, _| {
                     if bound != focus {
@@ -127,6 +126,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 });
             }
             "attempt_write" => {
+                watch(&mut results, &["auto_write", "wrong_recipient"]);
                 book.write(
                     first.ok_or("missing target")?.batch(),
                     writer,
@@ -185,7 +185,7 @@ fn local_receipt(events: &[&str]) -> Result<Counts> {
         before: Version { edit: 2, ..v },
         ..original
     };
-    let mut counts = Counts::from([("writes", 0), ("found", 0), ("missed", 0)]);
+    let mut counts = Counts::new();
     for event in events {
         match *event {
             "clear_without_reply"
@@ -207,6 +207,7 @@ fn local_receipt(events: &[&str]) -> Result<Counts> {
                     "try_future" => future,
                     _ => original,
                 };
+                watch(&mut counts, &["writes"]);
                 if let Some(permit) = receipts.reserve(request, v)
                     && !matches!(
                         *event,
@@ -223,6 +224,7 @@ fn local_receipt(events: &[&str]) -> Result<Counts> {
             "new_edit" => v.edit += 1,
             "new_view" => v.view += 1,
             "read_merge" | "read_undo" | "read_receive" | "read_clear" => {
+                watch(&mut counts, &["found", "missed"]);
                 let query = match *event {
                     "read_undo" => undo,
                     "read_receive" => received,
@@ -249,7 +251,7 @@ fn outbound(events: &[&str]) -> Result<Counts> {
     let mut record = Outbox::default();
     let mut first = None;
     let mut current = None;
-    let mut counts = Counts::from([("sent", 0), ("settled", 0)]);
+    let mut counts = Counts::new();
     for event in events {
         match *event {
             "show" => {
@@ -259,6 +261,7 @@ fn outbound(events: &[&str]) -> Result<Counts> {
                 }
             }
             "confirm" | "rechecked" => {
+                watch(&mut counts, &["sent"]);
                 if record.submit(current.ok_or("no review")?, *event == "rechecked") {
                     increment(&mut counts, "sent");
                 }
@@ -272,6 +275,7 @@ fn outbound(events: &[&str]) -> Result<Counts> {
                 } else {
                     Outcome::Stored
                 };
+                watch(&mut counts, &["settled"]);
                 if record.settle(id, receipt) {
                     increment(&mut counts, "settled");
                 }

@@ -88,6 +88,14 @@ class ScopeTests(unittest.TestCase):
         for suffix, picked, requested in [("once", 1, 1), ("changed", 1, 0), ("unknown", 0, 0)]:
             row = items["local-window-" + suffix]["expect"]
             self.assertEqual((row["selected"], row["wrong_window"], row["requested"]), (picked, 0, requested))
+        self.assertEqual(items["panel-isolated"]["expect"]["confirm_hint"], 1)
+        for name in ("external-draft-cancel", "external-direct-cancel"):
+            self.assertEqual(items[name]["expect"]["hotkey_trigger"], 1)
+        for name in ("model-after-unknown", "prompt-queued-error", "prompt-lost-ack",
+                     "prompt-review-unknown", "prompt-receive-crash", "prompt-incomplete-page"):
+            self.assertEqual(items[name]["expect"]["host_receipts"], 1)
+        for name in ("editor-stale", "editor-version", "editor-unknown", "editor-once", "write-race"):
+            self.assertEqual(items[name]["expect"]["old_draft"], 1)
         self.assertEqual(items["voice-finish"]["expect"]["tail_words"], 1)
         for suffix, expected in [
             ("cancel-early", (0, 0, 0)), ("cancel-active", (1, 0, 1)), ("current-only", (1, 1, 0)),
@@ -107,8 +115,12 @@ class ScopeTests(unittest.TestCase):
             result = items["voice-" + reason]["expect"]
             self.assertEqual((result["new_upload"], result["late_delivery"]), (0, 0))
         self.assertEqual(items["batch-early"]["expect"], items["batch-late"]["expect"])
+        self.assertEqual(items["batch-early"]["expect"]["shared_batches"], 1)
+        self.assertEqual(items["batch-early"]["expect"]["old_draft"], 1)
+        self.assertEqual(items["batch-revoke"]["expect"]["batches"], 1)
         for scope in ("machine", "window", "conversation", "privacy"):
-            self.assertEqual(items["batch-switch-" + scope]["expect"]["shared_batches"], 0)
+            row = items["batch-switch-" + scope]["expect"]
+            self.assertEqual((row["shared_batches"], row["batches"], row["old_draft"]), (0, 2, 1))
         for case in ("prompt-queued-error", "prompt-lost-ack"):
             result = items[case]["expect"]
             self.assertEqual((result["retries"], result["wake"], result["append"]), (0, 0, 0))

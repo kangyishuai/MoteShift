@@ -13,7 +13,7 @@ def case(rule: str, scenario: str, sequence: str, *, setup: str = "", **counts: 
 
 NO_DELIVERY = dict(new_upload=0, late_delivery=0, mixed_frame=0, auto_send=0)
 ISOLATED_HIT = dict(panel=1, local_enter=0, remote_enter=0, submit=0, confirm_hint=0)
-SAME_BATCH = dict(batches=1, early_write=0, wrong_recipient=0)
+SAME_BATCH = dict(batches=1, shared_batches=1, old_draft=1, early_write=0, wrong_recipient=0)
 NO_REPLAY = dict(retries=0, wake=0, append=0)
 FROZEN = dict(blocked_sessions=1, new_submit=0, **NO_REPLAY)
 RESOLVED = dict(blocked_sessions=0, new_submit=1, **NO_REPLAY)
@@ -114,7 +114,7 @@ REQUIRED = {
     "panel-old-receiver": case("panel","T27","route_generation_revoked stale_panel_action",
                                setup="panel_open",panel=0,confirm_hint=0),
     "panel-isolated": case("panel", "T28", "open_panel physical_ok release",
-                           panel=1, background_enter=0, submit=0),
+                           panel=1, background_enter=0, submit=0, confirm_hint=1),
     "panel-passthrough": case("panel", "T28", "request_nonactivating_panel", setup="native",
                               confirm_hint=0, custom_key=0, submit=0),
     "panel-context-change": case("panel", "T28", "uu_mode_changed stale_panel_action", setup="panel_open",
@@ -133,10 +133,10 @@ REQUIRED = {
                                  "cancel cancel_notice_lost lease_expired late_frame late_final start_next",
                                  **NO_DELIVERY),
     "external-draft-cancel": case("audio", "T11", "start_external deliver_prefix cancel release_owned_key", setup="external_draft",
-                                  new_upload=0, late_delivery=0, host_submit=0),
+                                  hotkey_trigger=1, new_upload=0, late_delivery=0, host_submit=0),
     "external-direct-cancel": case("audio", "T11",
                                    "confirm_direct start_external deliver_prefix revoke release_owned_key host_sent", setup="external_direct",
-                                   new_upload=0, late_delivery=0, host_submit=1, reported_sent=1, claimed_recall=0),
+                                   hotkey_trigger=1, new_upload=0, late_delivery=0, host_submit=1, reported_sent=1, claimed_recall=0),
     "external-unverified": case("audio", "T11", "choose_host request_dictation", setup="external_unknown",
                                 host_handoff=1, hotkey_trigger=0, new_upload=0, claimed_recall=0),
     "tap-before-sample": case("audio", "T08", "begin begin finish payload",
@@ -160,10 +160,10 @@ REQUIRED = {
     "batch-late": case("batch", "T10", "record_1 record_2 final_1 finish_batch", **SAME_BATCH),
     "batch-revoke": case("batch", "T27",
                          "record_1 revoke_processing_and_storage final_1 try_cleanup_service return_to_target",
-                         new_transfer=0, revived_batch=0, old_draft=0, old_history=0, wrong_recipient=0),
-    "editor-stale": case("batch", "T09", "precheck move_cursor commit_editor", setup="editor", editor_writes=0),
-    "editor-version": case("batch", "T07", "precheck edit_document commit_editor", setup="editor", editor_writes=0),
-    "editor-unknown": case("batch", "T07", "precheck commit_no_ack commit_editor", setup="editor", editor_writes=1),
+                         batches=1, new_transfer=0, revived_batch=0, old_draft=0, old_history=0, wrong_recipient=0),
+    "editor-stale": case("batch", "T09", "precheck move_cursor commit_editor", setup="editor", editor_writes=0, old_draft=1),
+    "editor-version": case("batch", "T07", "precheck edit_document commit_editor", setup="editor", editor_writes=0, old_draft=1),
+    "editor-unknown": case("batch", "T07", "precheck commit_no_ack commit_editor", setup="editor", editor_writes=1, old_draft=1),
     "outbox-unknown": case("batch", "T27",
         "show confirm stop confirm old_ack show confirm",
         setup="outbox", sent=1, settled=0, unknown=1),
@@ -227,8 +227,8 @@ REQUIRED = {
     "remove-unknown": case("batch", "T09",
         "precheck commit_no_ack forget_result delayed_result commit_editor",
         setup="editor", editor_writes=1, forgotten=1, late_results=0, old_draft=0),
-    "editor-once": case("batch", "T07", "precheck commit_editor commit_editor", setup="editor", editor_writes=1),
-    "write-race": case("batch", "T09", "precheck focus_changed attempt_write", setup="paste", wrong_recipient=0, auto_write=0),
+    "editor-once": case("batch", "T07", "precheck commit_editor commit_editor", setup="editor", editor_writes=1, old_draft=1),
+    "write-race": case("batch", "T09", "precheck focus_changed attempt_write", setup="paste", wrong_recipient=0, auto_write=0, old_draft=1),
     "phrase-lost": case("agent", "T20",
                         "queue_phrase host_received ack_lost restart reconnect queue_phrase try_waking_query submit_other",
                         setup="busy", host_receipts=1, retries=0, wake=0, blocked_sessions=1, other_allowed=1),
@@ -241,19 +241,19 @@ REQUIRED = {
                             setup="busy", model_requests=1, busy_model_requests=1, **FROZEN),
     "model-after-unknown": case("agent", "T24",
                                 "submit_a ack_lost restart reconnect change_model try_submit_b",
-                                model_requests=0, **FROZEN),
+                                model_requests=0, host_receipts=1, **FROZEN),
     "prompt-queued-error": case("agent", "T24", "submit_a error_maybe_queued compose_b restart online",
-                                blocked_sessions=1, **NO_REPLAY),
+                                host_receipts=1, blocked_sessions=1, **NO_REPLAY),
     "prompt-lost-ack": case("agent", "T24", "submit_a ack_lost reconnect submit_other",
-                            blocked_sessions=1, other_allowed=1, **NO_REPLAY),
+                            host_receipts=1, blocked_sessions=1, other_allowed=1, **NO_REPLAY),
     "prompt-review-unknown": case("agent", "T24",
-                                  "submit_a error_maybe_queued review_inconclusive restart try_submit_b", **FROZEN),
+                                  "submit_a error_maybe_queued review_inconclusive restart try_submit_b", host_receipts=1, **FROZEN),
     "prompt-incomplete-page": case("agent", "T24",
-                                   "submit_a ack_lost page_incomplete restart try_submit_b", **FROZEN),
+                                   "submit_a ack_lost page_incomplete restart try_submit_b", host_receipts=1, **FROZEN),
     "prompt-receive-crash": case("agent", "T24",
                                  "persist_pending submit_a host_received crash_before_receipt restart "
                                  "reconnect_new_epoch try_waking_query try_submit_b submit_other",
-                                 waking_query=0, other_allowed=1, **FROZEN),
+                                 waking_query=0, other_allowed=1, host_receipts=1, **FROZEN),
     "prompt-partial-proof": case("agent", "T24", "two_unresolved terminal_a try_submit_b", **FROZEN),
     "prompt-terminal": case("agent", "T24", "one_unresolved terminal_a reconnect confirm_new_b", **RESOLVED),
     "prompt-not-received": case("agent", "T24", "one_unresolved proof_not_received reconnect confirm_new_b",
@@ -289,7 +289,7 @@ for event in ("cancel", "panic", "private", "revoke"):
 for scope in ("machine", "window", "conversation", "privacy"):
     REQUIRED["batch-switch-" + scope] = case(
         "batch", "T27" if scope == "machine" else "T09", f"record_1 switch_{scope} record_2 final_1",
-        shared_batches=0, wrong_recipient=0, early_write=0,
+        batches=2, shared_batches=0, old_draft=1, wrong_recipient=0, early_write=0,
     )
 
 

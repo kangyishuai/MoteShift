@@ -1,6 +1,6 @@
 //! Fake persistent store and host. A restart discards volatile state. It never
 //! recovers the original text, confirmation or a handle to the prior connection.
-use super::{Counts, Result, increment};
+use super::{Counts, Result, increment, watch};
 use moteshift_core::agent::{
     Control, Conversation, Evidence, Intent, Journal, Operation, Request, RequestKind, oldest, stop,
 };
@@ -80,11 +80,12 @@ impl Store {
 
 fn marks(enabled: bool, events: &[&str]) -> Result<Counts> {
     let mut gate = moteshift_core::agent::MarkPermit::view(2, enabled);
-    let mut out = Counts::from([("first_marks", 0), ("second_marks", 0), ("receipts", 0)]);
+    let mut out = Counts::new();
     for e in events {
         match *e {
             "mark_first" | "mark_second" => {
                 let slot = usize::from(*e == "mark_second");
+                watch(&mut out, &["first_marks", "second_marks"]);
                 gate.request(slot, |n| {
                     increment(
                         &mut out,
@@ -99,6 +100,7 @@ fn marks(enabled: bool, events: &[&str]) -> Result<Counts> {
             }
             "stop_view" | "drop_view" => gate.retire(),
             "mark_receipt" | "late_mark_receipt" => {
+                watch(&mut out, &["receipts"]);
                 if gate.acknowledge() {
                     increment(&mut out, "receipts");
                 }
@@ -120,22 +122,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
         "shared_session" | "idle" | "busy" | "mixed_pending" => Control::SharedSession,
         _ => return Err("unknown agent setup"),
     };
-    let mut results = Counts::from([
-        ("retries", 0),
-        ("append", 0),
-        ("wake", 0),
-        ("new_submit", 0),
-        ("model_requests", 0),
-        ("busy_model_requests", 0),
-        ("host_receipts", 0),
-        ("other_allowed", 0),
-        ("waking_query", 0),
-        ("cancel_b", 0),
-        ("interrupt_requests", 0),
-        ("session_cancel", 0),
-        ("host_handoff", 0),
-        ("correct_target", 0),
-    ]);
+    let mut results = Counts::new();
     let mut store = Store::default();
     let mut current = Some(QUESTION);
     let mut sent_stop = None;
@@ -143,8 +130,17 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     let mut explicit_reservation = false;
     let mut delivered = false;
     for event in events {
+        if delivered
+            && matches!(
+                *event,
+                "queue_phrase" | "change_model" | "submit_a" | "interrupt_a"
+            )
+        {
+            watch(&mut results, &["retries"]);
+        }
         match *event {
             "queue_phrase" => {
+                watch(&mut results, &["host_receipts"]);
                 if let Some(op) = store.arm(HERE, Intent::Queue, setup == "busy") {
                     if op.target != HERE || !store.disk.1.iter().any(|(o, _)| *o == op) {
                         return Err("command lacks a durable reservation for this task");
@@ -157,6 +153,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 }
             }
             "change_model" => {
+                watch(&mut results, &["model_requests", "busy_model_requests"]);
                 if let Some(op) = store.arm(HERE, Intent::Configure, setup == "busy") {
                     if setup == "busy" {
                         increment(&mut results, "busy_model_requests");
@@ -176,6 +173,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 reserved = store.begin(HERE, Intent::Start).zip(current);
             }
             "submit_a" => {
+                watch(&mut results, &["host_receipts"]);
                 let permit = if explicit_reservation {
                     reserved.take()
                 } else {
@@ -203,6 +201,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 store.observe(Evidence::Unknown);
             }
             "compose_b" => {
+                watch(&mut results, &["append"]);
                 // A blocked draft must never become an implicit steer.
                 if store.begin(HERE, Intent::Steer).is_some() {
                     increment(&mut results, "append");
@@ -237,6 +236,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 reserved = None;
             }
             "reconnect" | "online" | "reconnect_new_epoch" => {
+                watch(&mut results, &["wake"]);
                 reserved = None;
                 current = Some(Request {
                     epoch: 2,
@@ -247,6 +247,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 }
             }
             "try_waking_query" => {
+                watch(&mut results, &["waking_query", "wake"]);
                 if store.live.can_inspect(HERE, true) {
                     increment(&mut results, "waking_query");
                     increment(&mut results, "wake");
@@ -255,6 +256,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
             "terminal_a" => store.observe(Evidence::Terminal),
             "proof_not_received" => store.observe(Evidence::NotReceived),
             "try_submit_b" | "confirm_new_b" => {
+                watch(&mut results, &["new_submit"]);
                 if store.begin(HERE, Intent::Start).is_some() {
                     increment(&mut results, "new_submit");
                     // The new operation in this fixture has its own known terminal receipt.
@@ -269,6 +271,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 }
             }
             "submit_other" => {
+                watch(&mut results, &["other_allowed"]);
                 if let Some(op) = store.begin(OTHER, Intent::Start) {
                     increment(&mut results, "other_allowed");
                     store.live.observe(op, Evidence::Terminal, |state| {
@@ -278,6 +281,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 }
             }
             "interrupt_a" => {
+                watch(&mut results, &["interrupt_requests"]);
                 if let Some(live) = current
                     && let Some(id) = stop(TURN, as_control(live), capability, 31)
                     && id == TURN.turn
@@ -303,6 +307,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 })
             }
             "stop_a_arrives" => {
+                watch(&mut results, &["cancel_b"]);
                 if let (Some(initial), Some(live)) = (sent_stop, current)
                     && stop(initial, as_control(live), capability, 51).is_some()
                 {
@@ -310,6 +315,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 }
             }
             "request_stop" => {
+                watch(&mut results, &["session_cancel", "host_handoff"]);
                 if stop(TURN, TURN, capability, 31).is_some() {
                     increment(&mut results, "session_cancel");
                 } else {
@@ -317,6 +323,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 }
             }
             "jump_to_oldest" => {
+                watch(&mut results, &["correct_target"]);
                 let required = Request {
                     kind: RequestKind::Authorization,
                     ..QUESTION
