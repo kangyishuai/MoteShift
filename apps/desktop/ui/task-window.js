@@ -74,11 +74,7 @@ async function listTaskWindows(c){
             data.items.some(w=>!w.id||!w.app||!w.title||!Object.hasOwn(windowKinds,w.kind))){
             rejectWindowTask(c,'没有可核对的窗口，请回原应用查看');return;
         }
-        const normalize=s=>s.normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase();
-        const visible=w=>JSON.stringify([normalize(w.app),normalize(w.title)]);
-        const counts=new Map();
-        for(const row of data.items)counts.set(visible(row),1+(counts.get(visible(row))||0));
-        c.items=data.items.filter(row=>counts.get(visible(row))===1);
+        c.items=distinctWindows(data.items);
         if(!c.items.length){rejectWindowTask(c,'没有能区分的窗口，请在原应用核对');return;}
         c.stage='choose';
         const choices=c.items.map((w,i)=>'<button class="row" data-action="chooseTaskWindow" data-index="'+i+'">'+
@@ -86,12 +82,13 @@ async function listTaskWindows(c){
             '<span class="body"><b>'+h(w.title)+'</b><small>'+h(taskAppLabel(w))+'</small></span>'+icon('right',16)+'</button>').join('');
         confirmDialog('选择本机窗口',identity(c.task)+'<p class="small">请选择原来的窗口。终端或编辑器里的标签和会话仍需你核对。</p>'+
             '<div id="taskWindowRows" class="listbox">'+choices+'</div>',null,null,false,'task-window');
+        bindWindowRows($$('#taskWindowRows button'),c.items,'index',true);
     }catch(e){rejectWindowTask(c,e.message);}
 }
 async function chooseTaskWindow(b){
     const c=taskWindow;
     if(!c||!b.isConnected||c.stage!=='choose')return;
-    const choice=c.items[Number(b.dataset.index)];
+    const choice=shownWindow(b,c.items);
     if(!currentWindowTask(c)||!choice){rejectWindowTask(c);return;}
     c.stage='checking';c.items=[];
     const start=performance.now();
@@ -101,12 +98,12 @@ async function chooseTaskWindow(b){
         if(!currentWindowTask(c)||!taskWindowDeadline(c,p.remaining,start)||c.owner!==p.owner||!p.ticket||
             !['id','app','title','kind'].every(k=>p.choice?.[k]===choice[k])){rejectWindowTask(c);return;}
         c.stage='review';
-        confirmDialog('只切换窗口',identity(c.task)+taskChoice(choice)+
+        confirmDialog('只切换窗口','<div id="taskWindowReview">'+identity(c.task)+taskChoice(choice)+'</div>'+
             '<p>切换后请核对标签和会话编号。不会提交文字、答复、批准或中断任务。</p>'+
             '<label class="peer-check"><input type="checkbox" id="taskWindowCheck">已核对所选窗口</label>',
             '切换到所选窗口',async()=>{
                 if(c.stage!=='review')return;
-                if(!currentWindowTask(c)||!$('#taskWindowCheck')?.checked){rejectWindowTask(c);return;}
+                if(!currentWindowTask(c)||!$('#taskWindowCheck')?.checked||$('#taskWindowReview')?.innerHTML!==shown){rejectWindowTask(c);return;}
                 c.stage='requested';
                 try{
                     const result=await api('task_window_focus',{...c.key,owner:c.owner,choice,ticket:p.ticket,checked:true});
@@ -115,6 +112,7 @@ async function chooseTaskWindow(b){
                     clearTimeout(c.timeout);taskWindow=null;dismiss();notify('已请求切换，请核对实际会话');
                 }catch(e){rejectWindowTask(c,e.message);}
             },false,'task-window');
+        const shown=$('#taskWindowReview').innerHTML;
         const accept=dom.dialog.querySelector('[data-action="accept"]');
         accept.disabled=true;
         $('#taskWindowCheck').addEventListener('change',e=>{accept.disabled=!e.target.checked;});

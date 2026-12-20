@@ -429,6 +429,41 @@ fn a_shared_window_is_a_single_alias_never_a_general_input_grant() -> Result<()>
 }
 
 #[test]
+fn matching_public_labels_are_not_distinct_window_choices() {
+    for (a, b) in [
+        ("A", "Ａ"),
+        ("x（1）", "X(1)"),
+        ("A", "Ⓐ"),
+        ("Ⅰ", "i"),
+        ("正常", "a\u{3164}b"),
+    ] {
+        let rows = [
+            WindowChoice {
+                label: a.into(),
+                ticket: "ab".repeat(16),
+            },
+            WindowChoice {
+                label: b.into(),
+                ticket: "cd".repeat(16),
+            },
+        ];
+        assert!(!WindowChoice::validate(&rows));
+        assert!(Receiver::windows(rows.into()).is_err());
+    }
+    let names = [
+        WindowChoice {
+            label: "文稿 Ａ".into(),
+            ticket: "aa".repeat(16),
+        },
+        WindowChoice {
+            label: "文稿 B".into(),
+            ticket: "bb".repeat(16),
+        },
+    ];
+    assert!(WindowChoice::validate(&names));
+    assert_eq!(names[0].label, "文稿 Ａ");
+}
+#[test]
 fn alias_limits_and_single_surface_receipts() {
     let c = WindowChoice {
         ticket: "ae".repeat(16),

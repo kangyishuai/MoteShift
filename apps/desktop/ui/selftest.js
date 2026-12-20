@@ -732,6 +732,42 @@ function checkSwitchChoices(check){
         check(rejected,'switch-invalid-row');
     }
     check(distinctWindows(items).length===1,'pointer-same-title');
+    const mixed=[w(6,'Café'),w(7,'Café'),w(8,'Cafe\u0301'),w(9,'另外一份')];
+    const joined=[{...w(10,'B · C'),app:'A'},{...w(11,'C'),app:'A · B'}];
+    check(distinctWindows(mixed).length===1&&distinctWindows(mixed)[0]===mixed[3]&&!distinctWindows(joined).length,'mixed-return-title');
+    check(shareLabel('Ａ（1）',60)===shareLabel('a(1)',60)&&!shareLabel('\u3164',60)&&
+        !shareLabel('汉'.repeat(21),60)&&shareLabel('汉'.repeat(21),72),'window-alias');
+    for(const mark of ['\u{1d173}','\u{1bca0}','\u0600','\u00ad']){
+        check(!distinctWindows([w(1,'Plan'),w(2,'P'+mark+'lan'),w(3,'X'+mark)]).length,'switch-ignorable');
+    }
+    const slot=document.createElement('div');
+    slot.hidden=true;document.body.append(slot);
+    try{
+        for(const attr of ['id','pos','index','key']){
+            const rows=[w(1,'甲'),w(2,'乙')],byIndex=attr==='pos'||attr==='index';
+            const buttons=rows.map((t,i)=>{
+                const b=document.createElement('button');b.dataset[attr]=byIndex?i:t.id;b.textContent=t.title;slot.append(b);return b;
+            });
+            bindWindowRows(buttons,rows,attr,byIndex);
+            const [a,b]=buttons;
+            check(shownWindow(a,rows)===rows[0]&&shownWindow(b,rows)===rows[1],'window-bind');
+            a.dataset[attr]=b.dataset[attr];check(!shownWindow(a,rows),'window-retarget');
+            b.textContent='甲';check(!shownWindow(b,rows),'window-relabel');
+            b.textContent='乙';rows[1].title='新乙';check(!shownWindow(b,rows),'window-change');
+        }
+        slot.innerHTML=select('testOption',{one:'甲',two:'乙'},'one');
+        const field=slot.querySelector('select'),labels={one:'甲',two:'乙'};
+        check(matchesWindowOption(field,labels),'window-option');
+        field.selectedOptions[0].label='乙';check(!matchesWindowOption(field,labels),'window-option-caption');
+        slot.innerHTML=[0,1].map(i=>'<div class="roster-option"><label><input type="checkbox" data-share-row="'+i+'"><span>'+i+'</span></label>'+
+            '<div class="cols"><input id="rosterLabel'+i+'" value="X"><input id="rosterProject'+i+'"></div></div>').join('');
+        const tasks=[{key:'a'},{key:'b'}],read=rosterInputs(slot,tasks);
+        const change=slot.querySelector('[data-share-row]');
+        change.checked=true;check(read()[0].key==='a','offer-original-row');
+        change.dataset.shareRow='1';
+        let denied=false;try{read();}catch{denied=true;}
+        check(denied,'offer-retarget');
+    }finally{slot.remove();}
     check(windowCaption({...items[4],minimized:true}).includes('最小化'),'switch-minimized');
 }
 

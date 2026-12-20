@@ -162,7 +162,9 @@ async function peerApproval(action,params,heading,body,accept,danger=false){
 }
 async function preparePeerReview(action,params,heading,body,accept,danger){
     const view=activeView,rev=state.revision,focus=focusCycle,prior=dialogCommit,ctx=contextVersion;
-    const valid=()=>page==='peer'&&view===activeView&&rev===state.revision&&ctx===contextVersion&&!state.private&&!state.locked&&
+    const sameWindow=()=>action!=='focus'||(!peers.textOnly&&peers.selected&&!peers.sending&&peers.control===params.control&&
+        peers.choices?.some(w=>w.ticket===params.ticket&&w.label===params.label));
+    const valid=()=>page==='peer'&&view===activeView&&rev===state.revision&&ctx===contextVersion&&!state.private&&!state.locked&&sameWindow()&&
         document.hasFocus()&&!document.hidden&&(action!=='page'||pageAllowed(peers,params.control)&&params.fingerprint===peers.other?.print);
     const p=await peerApi('review',{action:'peer_'+action,params});
     if(!p.grant||!valid()||focus!==focusCycle||prior!==dialogCommit){
@@ -170,8 +172,9 @@ async function preparePeerReview(action,params,heading,body,accept,danger){
     }
     if(action==='receive'&&params.windows)sharingList=null;
     peerReview=p.grant;
-    confirmDialog(heading,body,accept,async()=>{
-        if(peerReview!==p.grant||!dom.dialog.open||!valid())throw Error('许可已过期，请重新操作');
+    const windowReview=action==='focus'||(action==='receive'&&params.windows);
+    confirmDialog(heading,windowReview?'<div class="stack" id="peerWindowReview">'+body+'</div>':body,accept,async()=>{
+        if(peerReview!==p.grant||!dom.dialog.open||!valid()||(windowReview&&$('#peerWindowReview')?.innerHTML!==shown))throw Error('许可已过期，请重新操作');
         peerReview='';dismiss();
         if((action==='receive'&&params.windows)||action==='focus'){
             const mark=p.grant;
@@ -195,6 +198,7 @@ async function preparePeerReview(action,params,heading,body,accept,danger){
             peerState(response);
         }else await peerDo(action,{grant:p.grant,confirmed:true});
     },danger);
+    const shown=$('#peerWindowReview')?.innerHTML;
     dom.dialog.querySelector('[data-action="dismiss"]')?.focus();
 }
 function releaseWindowList(){
@@ -210,8 +214,13 @@ async function pickWindows(){
     const inventory=await peerApi('windows',{confirmed:true});
     const valid=()=>page==='peer'&&activeView===view&&contextVersion===ctx&&state.revision===revision&&peerReady()&&document.hasFocus();
     if(!valid()||dom.dialog.open){await peerApi('release_windows',{list:inventory.list});return;}
+    const candidates=distinctWindows(inventory.items);
+    if(!candidates.length){
+        await peerApi('release_windows',{list:inventory.list});
+        throw Error('没有可区分的普通窗口，请先调整重名标题');
+    }
     const local=sharingList={stamp:inventory.list};
-    const labels=Object.fromEntries(inventory.items.map(w=>[w.id,w.app+' · '+w.title]));
+    const labels=Object.fromEntries(candidates.map(w=>[w.id,w.app+' · '+w.title]));
     const slots=['A','B','C'].map((tag,i)=>
         '<div class="window-slot">'+field('本机窗口 '+tag,select('slot'+i,{'':'不共享',...labels},''))+
         field('对方看到的短名',input('alias'+i,'窗口 '+tag,'不含隐私','maxlength="24" autocomplete="off"'))+'</div>').join('');
@@ -221,8 +230,14 @@ async function pickWindows(){
             if(!valid()||sharingList!==local)throw Error('窗口清单已过期');
             const windows=[0,1,2].map(i=>({id:$('#slot'+i).value,label:$('#alias'+i).value.trim()})).filter(v=>v.id);
             if(!windows.length)throw Error('请至少选一个窗口');
-            if(windows.some(w=>!w.label)||new Set(windows.map(w=>w.id)).size!==windows.length||
-                new Set(windows.map(w=>w.label.toLowerCase())).size!==windows.length)throw Error('请选择不同窗口并给每个窗口填写不同的短名');
+            for(const i of [0,1,2]){
+                const box=$('#slot'+i);
+                if(box.value&&!matchesWindowOption(box,labels))
+                    throw Error('窗口名称已变化，请重新选择');
+            }
+            const names=windows.map(w=>shareLabel(w.label,60));
+            if(names.some(v=>!v)||new Set(windows.map(w=>w.id)).size!==windows.length||
+                new Set(names).size!==windows.length)throw Error('请选择不同窗口，填写容易区分的短名。限 24 字、60 字节。');
             const details=windows.map(w=>'<div class="panel inset"><b>'+h(w.label)+'</b><p class="small limit">本机对应 '+h(labels[w.id])+'</p></div>').join('');
             const body='<p>「'+h(peerName())+'」可在两分钟内选其中一个窗口。轻遥会向系统请求置顶它，一次后停止。</p>'+
                 details+'<p class="alert">窗口内容可能出现在本机屏幕上。只给对方发送短名和临时编号，不发送标题、文件路径或画面。本次不接收文字和翻页。</p>';
@@ -230,8 +245,8 @@ async function pickWindows(){
         });
 }
 function chooseSharedWindow(b){
-    const target=peers.choices?.[Number(b.dataset.pos)];
-    if(!target||peers.textOnly||!peers.selected||!peers.control||peers.sending)return;
+    const target=shownWindow(b,peers.choices);
+    if(!target||peers.textOnly||!peers.selected||!peers.control||peers.sending||page!=='peer'||dom.dialog.open)return;
     const body='<p>将请求在「'+h(peerName())+'」切到以下窗口。</p><div class="tip"><b>'+h(target.label)+'</b></div>'+
         '<p class="small">请先关闭其他远程桌面的同键直通。不会发送按键或文字，操作后回到本机。结果须在对方屏幕核对。</p>';
     return peerApproval('focus',{ticket:target.ticket,label:target.label,control:peers.control},'核对一次切窗',body,'请求切窗',true);

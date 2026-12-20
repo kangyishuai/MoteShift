@@ -113,6 +113,29 @@ function rosterDialog(c,title,body,label,run){
     });
     dom.dialog.querySelector('[data-action=dismiss]')?.focus();
 }
+// Read the original controls for each local registration. No index from
+// the page may redirect a confirmed alias to another registration.
+function rosterInputs(root,items){
+    const rows=[...root.querySelectorAll('.roster-option')].map((box,i)=>{
+        const check=box.querySelector('[data-share-row]'),caption=box.querySelector('label span');
+        return {box,check,caption,shown:caption.innerHTML,source:JSON.stringify(items[i]),
+            label:box.querySelector('#rosterLabel'+i),project:box.querySelector('#rosterProject'+i)};
+    });
+    return ()=>{
+        const boxes=root.querySelectorAll('.roster-option'),picks=[];
+        if(!root.isConnected||rows.length!==items.length||rows.length!==boxes.length||
+            root.querySelectorAll('[data-share-row]').length!==rows.length)throw Error('本机待办已变化，请重新选择');
+        rows.forEach(({box,check,caption,shown,source,label,project},i)=>{
+            if(boxes[i]!==box||check!==box.querySelector('[data-share-row]')||check.dataset.shareRow!==String(i)||
+                caption!==box.querySelector('label span')||caption.innerHTML!==shown||source!==JSON.stringify(items[i])||
+                label!==box.querySelector('#rosterLabel'+i)||project!==box.querySelector('#rosterProject'+i)||
+                !label||!project||check.checked&&(check.disabled||box.hidden||box.querySelector('.cols')?.hidden!==false))
+                throw Error('本机待办已变化，请重新选择');
+            if(check.checked)picks.push({key:items[i].key,label:label.value.trim(),project:project.value.trim()});
+        });
+        return picks;
+    };
+}
 function rosterLabels(c,items){
     if(!items.length){stopTaskLink();notify('请先到助手页登记本机任务');return;}
     const list=items.map((v,i)=>'<div class="roster-option">'+
@@ -126,28 +149,30 @@ function rosterLabels(c,items){
         '<div id="rosterOptions">'+list+'</div><p class="small" role="status" id="rosterCount"></p>'+
         peerGrant('rosterMayMark','允许对方在这台轻遥标出其中一项。由我决定是否查看，不会打开助手。');
     rosterDialog(c,'选择本机任务',body,'预览分享内容',async()=>{
-        const picks=$$('[data-share-row]:checked').map(b=>{
-            const i=Number(b.dataset.shareRow);
-            return {key:items[i].key,label:$('#rosterLabel'+i).value.trim(),project:$('#rosterProject'+i).value.trim()};
-        });
+        const picks=read();
         if(!picks.length||picks.length>8)throw Error('请选择 1 至 8 项');
         const names=new Set();
         for(const pick of picks){
-            const valid=t=>/^[\p{L}\p{N} _·（）()-]{1,24}$/u.test(t)&&!t.includes('  ')&&new TextEncoder().encode(t).length<=72;
-            if(!valid(pick.label)||pick.project&&!valid(pick.project)||names.has(pick.label.toLowerCase()))
+            const name=shareLabel(pick.label,72);
+            if(!name||pick.project&&!shareLabel(pick.project,72)||names.has(name))
                 throw Error('请给每项填写不同的短名。限 24 字，仅用文字、数字、空格、中点、括号、横线和下划线');
-            names.add(pick.label.toLowerCase());
+            names.add(name);
         }
-        const mark=$('#rosterMayMark').checked;
+        if($('#rosterMayMark')!==grant||grant.parentElement.textContent!==permission)throw Error('请重新核对标注权限');
+        const mark=grant.checked;
         const result=await peerApi('roster_preview',{id:c.id,items:picks,mark}).catch(e=>{stopIfCurrent(c);throw e;});
         if(!linkCurrent(c)||!dom.dialog.open||!$('#rosterOptions'))return;
+        let current;
+        try{current=read();}catch{stopIfCurrent(c);throw Error('本机待办已变化，请重新选择');}
         const summary=result.summary;
-        if(summary?.mark!==mark||picks.length!==summary.rows?.length||picks.some((p,i)=>{
+        if(grant!==$('#rosterMayMark')||grant.parentElement.textContent!==permission||mark!==grant.checked||
+            JSON.stringify(current)!==JSON.stringify(picks)||summary?.mark!==mark||picks.length!==summary.rows?.length||picks.some((p,i)=>{
             const original=items.find(t=>t.key===p.key),next=summary.rows[i];
             return next?.label!==p.label||next.project!==p.project||next.provider!==original.provider||next.state!==original.state;
         })){stopIfCurrent(c);throw Error('分享内容已变化，请重新选择');}
         rosterApproval(c,result);
     });
+    const read=rosterInputs($('#rosterOptions'),items),grant=$('#rosterMayMark'),permission=grant.parentElement.textContent;
     const count=()=>{
         const total=$$('[data-share-row]:checked').length;
         $('#rosterCount').textContent='已选择 '+total+' / 8 项，选中的项目始终可见';

@@ -125,20 +125,22 @@ function pointerKey(e,down){
 function pointerActions(){return {
     pointList:()=>pointCall('list'),
     pointChoose:b=>{
-        const t=pointing.windows?.find(row=>row.id===b.dataset.id);
-        if(!t||!b.isConnected||pointing.busy||requestingPoint)return;
+        const t=shownWindow(b,pointing.windows);
+        if(!t||pointing.busy||requestingPoint||dom.dialog.open)return;
         const picked=pointing.token;
         confirmDialog('选择目标窗口','<div id="pointerChoice" data-list="'+h(picked)+'"><b>'+markedText(t.app)+'</b><p>'+markedText(t.title)+'</p></div>'+
             '<p>允许前台移动指针、滚动和逐步移动这个窗口。按钮点击还会单独确认。请先保存工作，并露出目标窗口。</p>',
             '开始控制',()=>{
-                if(picked!==pointing.token||!pointing.windows?.includes(t))throw Error('窗口列表已变化，请重新选择');
+                if(picked!==pointing.token||shownWindow(b,pointing.windows)!==t||$('#pointerChoice')?.outerHTML!==shown)throw Error('窗口列表已变化，请重新选择');
                 const view=activeView,token=pointing.token,ctx=contextVersion;
                 dom.dialog.addEventListener('close',()=>{
-                    if(page==='pointer'&&!state.private&&!state.locked&&view===activeView&&pointing.token===token&&ctx===contextVersion&&!dom.dialog.open&&document.hasFocus())
+                    if(page==='pointer'&&!state.private&&!state.locked&&view===activeView&&pointing.token===token&&ctx===contextVersion&&
+                        !dom.dialog.open&&document.hasFocus()&&shownWindow(b,pointing.windows)===t)
                         pointCall('select',{id:t.id,choice:t,confirmed:true}).catch(report);
                 },{once:true});
                 dismiss();
             });
+        const shown=$('#pointerChoice').outerHTML;
     },
     pointMode:b=>modeSwitch(b.dataset.mode),releaseWindow:()=>modeSwitch('move'),
     stepPointer:b=>pointStep(b.dataset.dir),

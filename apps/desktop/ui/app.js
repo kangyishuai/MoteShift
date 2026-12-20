@@ -209,6 +209,8 @@ function render(){
         ({home,remote,windows,agents,voice,settings,peer,routines,players,pointer,cable})[page]();
     dom.page.innerHTML='<div class="wrap">'+peerBanner()+layerMark()+inner+'</div>';
     if(!state.locked&&page==='agents')paintTasks();
+    if(!state.locked&&page==='pointer')bindWindowRows($$('#page [data-action=pointChoose]'),pointing.windows,'id');
+    if(!state.locked&&page==='peer')bindWindowRows($$('#page [data-action=chooseWindow]'),peers.choices,'pos',true);
     if(!state.locked&&page==='remote')paintInventory();
     if(!state.locked && page==='windows')renderWindows();
     if(!state.locked&&page==='voice')restoreEditor(previous);
