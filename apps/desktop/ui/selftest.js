@@ -260,6 +260,7 @@ async function checkLocalView(){
     for(const meter of [{},{value:255,age:0},{value:-1,age:0},{value:0.5,age:0},{value:20,age:-1},{value:80,age:120000}]){
         check(batteryLabel(meter).value==null,'battery-invalid');
     }
+    checkDirectionDefaults(check);
     const bindings=state.preferences.bindings;
     bindings['global:left:tap']='home';
     bindings[targetOS()+':left:tap']='practice';
@@ -1140,4 +1141,32 @@ function checkPracticeDisplay(check){
     }
     check(!practiceDisplay({window:{},last:'power'}).key,'practice-power-never-observed');
     check(practiceDisplay({window:{},hid:{uncertain:true}}).count===null,'practice-not-confirmed');
+}
+
+function checkDirectionDefaults(check){
+    for(const [code,key] of Object.entries(padDirections)){
+        check(pageKey({key,code})===keyMap[key]&&pageKey({code,key:code.slice(-1)})==null,'direction-keypad');
+        check(pageKey({code,key:key==='ArrowLeft'?'ArrowRight':'ArrowLeft'})==null,'direction-mismatch');
+    }
+    check(pageKey({key:'Enter',code:'NumpadEnter'})==='ok'&&
+        pressCode({key:'Enter',code:'Enter'})!==pressCode({key:'Enter',code:'NumpadEnter'}),'direction-enter');
+    const choices=[null,'off','voice'];
+    const normal={left:'移到侧栏',right:'下一项',up:'上一项',down:'下一项'};
+    for(const scope of ['global',targetOS()]){
+        for(const key of Object.keys(normal)){
+            for(const tap of choices)for(const hold of choices)for(const double of choices){
+                const b={};
+                for(const [g,v] of Object.entries({tap,hold,double}))if(v!==null)b[scope+':'+key+':'+g]=v;
+                const plan=pressPlan(key,b,'base'),single=trialEffect(plan,'tap',500,250);
+                const action=tap===null?normal[key]:scenes[tap];
+                check(plan.factoryTap===(tap===null)&&single.name===action,'direction-tap-inheritance');
+                check(classifyRelease(plan,42,false,500)===(double==='voice'?'wait':'tap'),'direction-release');
+                check(trialEffect(plan,'hold',500,250).name===(hold===null?action:scenes[hold]),'direction-hold');
+                if(double==='voice')check(trialEffect(plan,'double',500,250).name===scenes.voice,'direction-double');
+            }
+        }
+    }
+    const b={'global:left:tap':'agents',[targetOS()+':left:hold']:'voice'};
+    check(!pressPlan('left',b,'base').factoryTap&&pressPlan('left',b,'base').intent.tap==='agents','direction-scope');
+    check(!pressPlan('left',{},'voice').factoryTap,'direction-layer');
 }

@@ -2,14 +2,13 @@
 // not synthesize events, call native commands, perform actions or count HID.
 let rehearsal=null;
 const trialPositions=['up','down','left','right','ok','back','home','menu','voice','volumeUp','volumeDown','tv','power'];
-const normalKeys={left:'移到侧栏',right:'下一项',up:'上一项',down:'下一项',ok:'选择当前项',back:'回到主页'};
 function trialEffect(plan,g,threshold,interval){
     const key=plan.key;
     if(key==='power')return {name:'系统保留',source:'不开放绑定'};
     const release=classifyRelease(plan,g==='hold'?threshold:1,g==='double',threshold);
     const fallback=release==='wait'?'tap':release;
     const resolved=plan.sources[fallback];
-    const factory=!plan.mapped&&Object.hasOwn(normalKeys,key);
+    const factory=fallback==='tap'&&plan.factoryTap;
     const action=factory?normalKeys[key]:scenes[resolved.action];
     const off=!factory&&resolved.action==='off';
     const source=factory?'出厂导航':resolved.scope;
