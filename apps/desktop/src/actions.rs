@@ -90,6 +90,18 @@ fn describe(t: &Routine) -> Value {
 }
 
 impl Actions {
+    /// Another UI request retires any active routine and all pickers.
+    /// Do not send an idle cancellation to the shared input barrier: doing
+    /// so would also cancel the very request that initiated this cleanup.
+    pub fn leave_for_input(&mut self) -> Option<Value> {
+        if self.permit.is_some() || self.active.is_some() {
+            return self.stop(true);
+        }
+        self.latest_app = None;
+        self.pick = None;
+        None
+    }
+
     pub fn stop(&mut self, forget: bool) -> Option<Value> {
         self.control.cancel();
         if forget {
@@ -439,6 +451,16 @@ mod tests {
         let command = open(&mut board, &session)?;
         board.stop(true);
         assert!(board.handle(&session, &command, false).is_err());
+        let before = board.control.current();
+        assert!(board.leave_for_input().is_none());
+        assert_eq!(before, board.control.current());
+        let command = open(&mut board, &session)?;
+        assert!(board.leave_for_input().is_some());
+        assert_ne!(before, board.control.current());
+        assert!(board.handle(&session, &command, false).is_err());
+        let before = board.control.current();
+        board.stop(true);
+        assert_ne!(before, board.control.current());
         let command = open(&mut board, &session)?;
         board.handle(&session, &command, false)?;
         assert!(board.deadline().is_some());

@@ -56,7 +56,7 @@
 | C09 | 有限 | [受处理范围限制的外部识别服务](../../crates/moteshift/src/services.rs) | 未使用真实付费接口，凭据和出口待验 | T13 |
 | C10 | 有限 | [本机草稿、复制返回和 VS Code 单次插入](../engineering/editor.md) | 仅限协作扩展，普通窗口手动粘贴。实际宿主未验 | T07 T09 |
 | C11 | 接入 | [开始前固定返回窗口，目标变化封存旧段](../../apps/desktop/src/media/destination.rs) | 真机控件、标题变化及焦点切换需核对 | T09 T27 |
-| C12 | 接入 | [并行处理、按开始顺序复核合并](../../apps/desktop/src/media/segments.rs) | 缺段和失败时不跨越缺口自动写入 | T08 T10 |
+| C12 | 接入 | [并行处理、按序合并与丢回执核对](../decisions/0026-draft-receipts.md) | 缺段和失败时不跨越缺口自动写入 | T08 T10 |
 
 ## D　文字、命令和朗读
 

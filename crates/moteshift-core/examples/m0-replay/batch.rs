@@ -2,6 +2,9 @@ use super::{Counts, Result, increment};
 use moteshift_core::draft::{Book, Mode, Target, Ticket, WriteResult, Writer};
 
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
+    if setup == "local_receipt" {
+        return local_receipt(events);
+    }
     let writer = match setup {
         "continuous" | "editor" => Writer::Conditional,
         "paste" => Writer::Paste,
@@ -135,4 +138,73 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     results.insert("batches", unique);
     results.insert("shared_batches", starts.len() - unique);
     Ok(results)
+}
+
+fn local_receipt(events: &[&str]) -> Result<Counts> {
+    use moteshift_core::draft::receipts::{Operation, Receipts, Request, Version};
+    let mut receipts = Receipts::default();
+    let mut v = Version {
+        view: 1,
+        settings: 1,
+        edit: 1,
+    };
+    let original = Request {
+        before: v,
+        turn: 1,
+        action: Operation::Merge,
+    };
+    let undo = Request {
+        before: Version { edit: 2, ..v },
+        turn: 2,
+        action: Operation::Undo,
+    };
+    let future = Request {
+        before: Version { edit: 2, ..v },
+        ..original
+    };
+    let mut counts = Counts::from([("writes", 0), ("found", 0), ("missed", 0)]);
+    for event in events {
+        match *event {
+            "merge_without_reply"
+            | "repeat_merge"
+            | "refused_merge"
+            | "try_future"
+            | "undo_without_reply"
+            | "repeat_undo" => {
+                let request = match *event {
+                    "undo_without_reply" | "repeat_undo" => undo,
+                    "try_future" => future,
+                    _ => original,
+                };
+                if let Some(permit) = receipts.reserve(request, v)
+                    && *event != "refused_merge"
+                {
+                    increment(&mut counts, "writes");
+                    v.edit += 1;
+                    if !receipts.commit(permit, v) {
+                        return Err("missing local change");
+                    }
+                }
+            }
+            "new_edit" => v.edit += 1,
+            "new_view" => v.view += 1,
+            "read_merge" | "read_undo" => {
+                let query = if *event == "read_undo" {
+                    undo
+                } else {
+                    original
+                };
+                increment(
+                    &mut counts,
+                    if receipts.confirms(query, v) {
+                        "found"
+                    } else {
+                        "missed"
+                    },
+                );
+            }
+            _ => return Err("unknown local receipt event"),
+        }
+    }
+    Ok(counts)
 }

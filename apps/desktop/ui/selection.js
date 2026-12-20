@@ -1,34 +1,6 @@
 // Textarea offsets are UTF-16 code units. Rust translates them to exact
 // UTF-8 byte ranges and rejects invalid boundaries and outdated revisions.
 let rewritePermit=null,correctionPermit=null,badSelection=null,rememberedRange=null;
-// A local mutation may have succeeded just as this view lost focus.
-// Re-read only on the current unlocked view, never replay the operation.
-let reconciliation=null;
-function reconcileLater(prior){
-    if(state.locked||state.private||state.edit!==prior)return;
-    reconciliation={prior,user:userEdit};
-    if(document.hasFocus()&&!document.hidden)reconcileEditor().catch(report);
-}
-async function reconcileEditor(){
-    const ticket=reconciliation,ctx=contextVersion;
-    if(!ticket||document.hidden||!document.hasFocus())return;
-    const current=()=>ticket===reconciliation&&ctx===contextVersion&&!state.locked&&!state.private&&
-        ticket.user===userEdit&&ticket.prior===state.edit&&!document.hidden&&document.hasFocus();
-    if(!current())return;
-    const fresh=await api('snapshot');
-    if(!current())return;
-    const media=fresh.locked||fresh.private?null:await api('voice_state');
-    if(!current())return;
-    reconciliation=null;
-    state=fresh;userEdit++;
-    rememberedRange=fresh.restoredSelection||null;
-    if(media)voiceEvent(media);
-    else voiceStatus={phase:'idle'};
-    render();
-    if(fresh.edit!==ticket.prior)notify('已重新核对本机草稿');
-}
-window.addEventListener('focus',()=>reconcileEditor().catch(report));
-document.addEventListener('visibilitychange',()=>reconcileEditor().catch(report));
 function dropCorrection(){
     const token=correctionPermit;
     correctionPermit=null;
@@ -56,7 +28,7 @@ function editorSpan(){
     const text=input.value;
     if(text!==state.draft.replace(/\r\n?/g,'\n'))throw Error('页面内容已改变，请重新核对');
     const selected=input.selectionEnd>input.selectionStart;
-    if(reconciliation?.prior===state.edit&&reconciliation.user===userEdit)throw Error("正在核对本机草稿，请稍后重试");
+    draftReady();
     if(!selected&&badSelection===state.edit)throw Error('没有恢复原选区，请重新选择文字');
     if(selected)badSelection=null;
     const start=selected?input.selectionStart:0,end=selected?input.selectionEnd:text.length;
@@ -75,8 +47,11 @@ function selectionHint(){
 }
 function restoreEditor(old){
     const input=$('#editor');if(!input)return;
-    input.value=state.draft;
-    if(old&&old.value===input.value)input.setSelectionRange(old.start,old.end);
+    input.value=pendingText();
+    if(state.private&&privateDraftCheck?.wiping)input.readOnly=true;
+    const pending=reconciliation?.caret;
+    if(pending)input.setSelectionRange(pending.start,pending.end);
+    else if(old&&old.value===input.value)input.setSelectionRange(old.start,old.end);
     else if(!state.private){
         const range=rememberedRange?.edit===state.edit?rememberedRange:state.restoredSelection;
         if(range?.edit===state.edit)restoreSelection(range);
@@ -92,10 +67,7 @@ async function correctRange(){
     if(result.original===result.text){notify('没有可替换的词条');return;}
     reviewDialog(span.selected?'核对选区纠错':'核对全文纠错','',result.original,result.text,result.changes,'采用修改',async reviewed=>{
         if(!sameSpan(span)||!result.token||correctionPermit!==result.token)throw Error('选区已变化，请重新核对');
-        const v=userEdit,context=contextVersion;
-        const updated=await api('correct_apply',{span,token:result.token,confirmed:true,proposed:result.text,reviewed});
-        if(context!==contextVersion||v!==userEdit){reconcileLater(span.edit);return;}
-        state=updated;userEdit++;voiceStatus.group=null;render();restoreSpan(span,result.text);
+        await changeDraft('correct_apply',{span,token:result.token,proposed:result.text,reviewed});
     });
     correctionPermit=result.token;
     setTimeout(()=>{
@@ -146,16 +118,4 @@ function rewriteScope(){
     const node=$('#rewriteReview')?.cloneNode(true);
     node?.querySelector('details')?.removeAttribute('open');
     return node?.innerHTML;
-}
-
-function restoreSpan(span,text){
-    if(!span?.selected)return;
-    const normalized=text.replace(/\r\n?/g,'\n'),end=span.start+normalized.length;
-    badSelection=state.edit;
-    rememberedRange=null;
-    if(state.draft.replace(/\r\n?/g,'\n').slice(span.start,end)!==normalized){
-        throw Error('请重新选中修改后的文字');
-    }
-    rememberedRange={start:span.start,end,edit:state.edit};
-    if(page==='voice'&&$('#editor'))restoreSelection(rememberedRange);
 }

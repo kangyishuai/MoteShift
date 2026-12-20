@@ -5,6 +5,8 @@ mod computer;
 mod destination;
 mod diagnostics;
 mod dictionary;
+mod draft_receipts;
+pub use draft_receipts::DraftIngress;
 mod editor;
 pub use editor::EditorEvent;
 mod equipment;
@@ -145,6 +147,7 @@ impl Segment {
 
 #[derive(Default)]
 pub struct Media {
+    edits: moteshift_core::draft::receipts::Receipts,
     observation: std::cell::Cell<u64>,
     reports: diagnostics::Reports,
     live: realtime::Live,
@@ -1784,11 +1787,15 @@ mod sequence_tests {
     -> Result<()> {
         exercise(|_, s| {
             s.replace_draft("A".into(), false)?;
-            let old = json!({"type":"draft","text":"AB","before":"A","edit":s.edit.to_string()});
+            let old = json!({"type":"draft","editorView":s.view.to_string(),"text":"AB","before":"A","edit":s.edit.to_string()});
             s.handle(&json!({"type":"lock"}))?;
             s.handle(&json!({"type":"unlock"}))?;
             assert_eq!(s.scratch, "A");
+            assert!(s.handle(&old).is_err());
+            let mut current = old.clone();
+            current["editorView"] = json!(s.view.to_string());
             s.replace_draft("AX".into(), true)?;
+            assert!(s.handle(&current).is_err());
             assert!(s.handle(&old).is_err());
             assert_eq!(s.scratch, "AX");
             Ok(())

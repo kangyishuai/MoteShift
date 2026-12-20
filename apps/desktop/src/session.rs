@@ -140,6 +140,7 @@ pub struct Session {
     pub view: u64,
     pub edit: u64,
     undo: Option<Undo>,
+    cleared: u64,
     restored: Option<(usize, usize)>,
     correction: Option<Correction>,
     pub testing: bool,
@@ -163,6 +164,7 @@ impl Session {
             view: 1,
             edit: 1,
             undo: None,
+            cleared: 1,
             restored: None,
             correction: None,
             testing,
@@ -215,8 +217,21 @@ impl Session {
             |(start, end)| json!({"start":start,"end":end,"edit":self.edit.to_string()}),
         )
     }
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn draft_snapshot(&self) -> Value {
+        if self.private_context() {
+            return json!({"protected":true});
+        }
+        json!({"editorView":self.view.to_string(),"revision":self.revision,"edit":self.edit.to_string(),"draft":self.scratch,
+            "undo":self.undo.is_some(),"restoredSelection":self.restored_selection()})
+    }
     pub fn cancel_correction(&mut self) {
         self.correction = None;
+    }
+    pub(crate) fn draft_origin(&self, r: &Value) -> bool {
+        r["editorView"]
+            .as_str()
+            .is_some_and(|v| v == self.view.to_string())
     }
     pub fn clear_draft(&mut self) {
         self.cancel_correction();
@@ -224,6 +239,15 @@ impl Session {
         self.restored = None;
         self.scratch.clear();
         self.edit = self.edit.saturating_add(1);
+        self.cleared = self.edit;
+    }
+    /// The host and the WebView can both observe the same focus loss. The
+    /// second notification cannot invalidate new typing or advance twice.
+    pub(crate) fn wipe_private(&mut self) -> Value {
+        if self.cleared != self.edit {
+            self.clear_draft();
+        }
+        json!({"type":"draftWiped","editorView":self.view.to_string(),"edit":self.edit.to_string(),"wipe":self.cleared.to_string()})
     }
 
     pub fn cancel_unlock(&mut self) {
@@ -311,7 +335,7 @@ impl Session {
             }
         };
         Ok(
-            json!({"revision":if masked_view{0}else{self.revision},"preferences":prefs,"asrStatus":asr,"recognizerPoint":point,
+            json!({"wipe":if masked_view{"0".into()}else{self.cleared.to_string()},"editorView":if masked_view{"0".into()}else{self.view.to_string()},"revision":if masked_view{0}else{self.revision},"preferences":prefs,"asrStatus":asr,"recognizerPoint":point,
             "restoredSelection":if masked_view||self.no_retention(){Value::Null}else{self.restored_selection()},
             "blocked":pending,"edit":if masked_view{"0".into()}else{self.edit.to_string()},"undo":self.undo.is_some()&&!masked_view&&!self.no_retention(),"draft":if masked_view {""}else{&self.scratch},
             "inventory":self.inventory.generation().to_string(),"locked":masked_view,"private":self.no_retention(),"enforced":self.listed(),"platform":std::env::consts::OS,
@@ -446,14 +470,23 @@ impl Session {
                 self.call(json!({"type":"copy","text":range.fragment(self)?}))
             }
             "private_clear" => {
-                if !self.no_retention() {
+                if !self.no_retention()
+                    || !self.draft_origin(r)
+                    || r["wipe"]
+                        .as_str()
+                        .is_none_or(|v| v != self.cleared.to_string())
+                {
                     return Err("上下文已变化");
                 }
-                self.clear_draft();
-                Ok(json!({"edit":self.edit.to_string()}))
+                Ok(self.wipe_private())
             }
             "draft" => {
-                if r["before"] != self.scratch
+                if !self.draft_origin(r)
+                    || self.no_retention()
+                        && r["wipe"]
+                            .as_str()
+                            .is_none_or(|v| v != self.cleared.to_string())
+                    || r["before"] != self.scratch
                     || r["edit"].as_str().and_then(|v| v.parse::<u64>().ok()) != Some(self.edit)
                 {
                     return Err("当前草稿已改变，已保留最新版本");
@@ -790,8 +823,9 @@ mod tests {
             &[Intent::Queue],
         )?;
         s.replace_draft("retained".into(), true)?;
-        let before = s.snapshot()?;
+        let mut before = s.snapshot()?;
         let hidden = s.handle(&json!({"type":"lock"}))?;
+        assert_eq!(hidden["editorView"], "0");
         assert!(
             hidden["draft"] == ""
                 && hidden["blocked"] == json!([])
@@ -799,6 +833,11 @@ mod tests {
         );
         let after = s.tray_unlock()?;
         assert_eq!(after["preferences"]["microphone"], "computer");
+        let old = before["editorView"]
+            .as_str()
+            .and_then(|v| v.parse::<u64>().ok())
+            .ok_or("view")?;
+        before["editorView"] = json!((old + 1).to_string());
         assert_eq!(after, before);
         assert!(s.handle(&json!({"type":"save","preferences":hidden["preferences"],"revision":hidden["revision"]})).is_err());
         assert_eq!(s.snapshot()?, before);
@@ -807,11 +846,41 @@ mod tests {
     }
 
     #[test]
+    fn both_orders_of_private_focus_loss_retire_only_the_old_text() -> Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("mote-wipe-{}", moteshift::storage::local_ref()?));
+        let mut s = Session::new(Store::open(&path)?, true)?;
+        s.handle(&json!({"type":"private","enabled":true}))?;
+        for native_first in [true, false] {
+            s.replace_draft("旧私密草稿".into(), false)?;
+            let before = s.edit;
+            let command = json!({"type":"private_clear","editorView":s.view.to_string(),"wipe":s.cleared.to_string()});
+            if native_first {
+                s.wipe_private();
+                assert!(s.handle(&command).is_err());
+            } else {
+                s.handle(&command)?;
+                s.wipe_private();
+            }
+            assert!(s.scratch.is_empty());
+            assert_eq!(s.edit, before + 1);
+            let mut fresh = json!({"type":"draft","text":"新输入","editorView":s.view.to_string(),"edit":s.edit.to_string(),"before":"","wipe":command["wipe"]});
+            assert!(s.handle(&fresh).is_err());
+            fresh["wipe"] = json!(s.cleared.to_string());
+            s.handle(&fresh)?;
+            assert!(s.handle(&command).is_err());
+            assert_eq!(s.scratch, "新输入");
+        }
+        drop(s);
+        std::fs::remove_dir_all(path).map_err(|_| "cleanup")
+    }
+
+    #[test]
     fn private_or_locked_cannot_access_output_or_hidden_history() -> Result<()> {
         let dir =
             std::env::temp_dir().join(format!("mote-bridge-{}", moteshift::storage::local_ref()?));
         let mut app = Session::new(Store::open(&dir)?, true)?;
-        app.handle(&json!({"type":"draft","text":"secret test phrase","edit":"1","before":""}))?;
+        app.handle(&json!({"type":"draft","editorView":app.view.to_string(),"text":"secret test phrase","edit":"1","before":""}))?;
         let report = app.handle(&json!({"type":"diagnostics"}))?;
         assert!(!report.to_string().contains("secret test phrase"));
         app.handle(&json!({"type":"private","enabled":true}))?;

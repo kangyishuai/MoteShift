@@ -261,7 +261,7 @@ fn pending_edits_revoke_history_before_the_next_dispatch() {
             m.gate.incoming(&json!({"type":event}));
             assert!(ask(m, s, "apply", r).is_err());
             assert_eq!(s.scratch, "previous");
-            let edited=s.handle(&json!({"type":"draft","edit":s.edit.to_string(),"before":"previous","text":"current"}))?;
+            let edited=s.handle(&json!({"type":"draft","editorView":s.view.to_string(),"edit":s.edit.to_string(),"before":"previous","text":"current"}))?;
             assert_eq!(edited["edit"], s.edit.to_string());
             assert_eq!(s.scratch, "current");
             Ok(())

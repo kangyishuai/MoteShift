@@ -265,7 +265,9 @@ async function checkLocalView(){
     await setDraft('打开设置',true);
     check(page==='voice'&&$('#editor').value==='打开设置','manual');
     page='home';render();
-    restoreSpan({start:2,selected:true},'设置');
+    rememberedRange={start:2,end:4,edit:state.edit};
+    check(draftRange({draft:'打开设置',restoredSelection:rememberedRange,edit:state.edit})&&
+        !draftRange({draft:'打开',restoredSelection:rememberedRange,edit:state.edit}),'draft-selection-bounds');
     page='voice';render();
     check(editorSpan().selected&&editorSpan().text==='设置','delayed-selected-result');
     $('#editor').setSelectionRange(0,0);rememberRange();selectionHint();
@@ -334,7 +336,15 @@ async function checkLocalView(){
     const adopted=await api('ime_adopt',applyInput);
     check(adopted.draft==='打开设置\n保持原文 🌲'&&adopted.undo,'ime-once');
     await denied('ime_adopt',applyInput);
-    state=await api('undo_draft',{edit:adopted.edit,before:adopted.draft});render();
+    const restore=draftEnvelope({edit:adopted.edit,before:adopted.draft});
+    state=await api('undo_draft',restore);render();
+    const query=draftQuery('undo_draft',restore);
+    check(matchingReceipt(query,state),'undo-receipt');
+    await denied('undo_draft',restore);
+    const verified=await api('draft_check',query);
+    check(matchingReceipt(query,verified)&&verified.draft===state.draft&&!verified.undo,'undo-read-only');
+    check(!(await api('draft_check',{...query,operation:'voice_adopt'})).draftReceipt,'undo-different-kind');
+    await denied('draft_check',{...query,editorView:'0'});
     check(state.draft==='打开设置','ime-restored');
     const editorProof='MS1-12345-'+'a'.repeat(32)+'-'+'b'.repeat(32);
     check(validCode(editorProof)&&!validCode(editorProof.replace('12345','123'))&&!validCode('ws://example.invalid'),'editor-code');
@@ -807,7 +817,7 @@ async function checkHistoryBridge(check,denied){
     const changed=await api('history_apply',append);
     check(changed.draft===input+'\n'+chosen&&changed.undo,'history-append');
     await denied('history_apply',append);
-    state=await api('undo_draft',{edit:changed.edit,before:changed.draft});
+    state=await api('undo_draft',draftEnvelope({edit:changed.edit,before:changed.draft}));
     check(state.draft===input,'history-undo');
     const fresh=await api('history_open',base());
     const erase=await api('history_review',{...from(fresh),operation:'clear',count:1});
@@ -860,7 +870,7 @@ async function checkPromptBridge(check,denied){
     const result=await api('prompt_apply',req);
     check(matchesPromptDraft(input,args,second,result)&&result.text==='👋 编译 请检查 编译 / {{text}}','template-replacement');
     await denied('prompt_apply',req);
-    state=await api('undo_draft',{edit:result.edit,before:result.text});
+    state=await api('undo_draft',draftEnvelope({edit:result.edit,before:result.text}));
     check(state.draft===input&&state.restoredSelection.start===6,'template-replacement-undo');
     state=await save({kind:'remove',index:original,original:item});
     await api('draft',{...base(),before:input,text:''});

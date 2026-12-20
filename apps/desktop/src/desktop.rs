@@ -34,6 +34,7 @@ const SCRIPT: &str = concat!(
     include_str!("../ui/workflows.js"),
     "\n",
     include_str!("../ui/selection.js"),
+    include_str!("../ui/draft.js"),
     "\n",
     include_str!("../ui/navigation.js"),
     "\n",
@@ -235,6 +236,7 @@ struct View {
     _context: wry::WebContext,
     window: Owned,
     generation: u64,
+    draft_ingress: Arc<crate::media::DraftIngress>,
     closed: Arc<std::sync::atomic::AtomicU64>,
     pending: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -325,6 +327,8 @@ fn open_view(
         .replace("/*MOTE_APP*/", &script);
     let closed = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let stop_run = closed.clone();
+    let draft_ingress = Arc::new(crate::media::DraftIngress::default());
+    let edits = Arc::downgrade(&draft_ingress);
     let pending = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let queue = pending.clone();
     #[cfg(target_os = "macos")]
@@ -431,13 +435,25 @@ fn open_view(
                 barrier.cancel();
                 audio_guard.revoke();
             }
+            let mut refusal = None;
             if request.body().len() <= 524288
                 && let Ok(r) = serde_json::from_str::<Value>(request.body())
             {
-                assistant_stop.incoming(&r);
-                status_stop.incoming(&r);
-                service_gate.incoming(&r);
-                peer_stop.incoming(&r);
+                let Some(ingress) = edits.upgrade() else {
+                    return;
+                };
+                if r["type"] == "draft_guard" {
+                    ingress.mark(&r);
+                    return;
+                }
+                if ingress.allows(&r) {
+                    assistant_stop.incoming(&r);
+                    status_stop.incoming(&r);
+                    service_gate.incoming(&r);
+                    peer_stop.incoming(&r);
+                } else {
+                    refusal = Some(json!({"type":"draft_declined","seq":r["seq"]}).to_string());
+                }
             }
             let service_epoch = service_gate.epoch();
             let speech_epoch = service_gate.speech_epoch();
@@ -495,7 +511,7 @@ fn open_view(
                 if proxy
                     .send_event(Message::Browser(
                         generation,
-                        request.into_body(),
+                        refusal.unwrap_or_else(|| request.into_body()),
                         pending.clone(),
                         entered,
                         service_epoch,
@@ -520,6 +536,7 @@ fn open_view(
         _context: context,
         window,
         generation,
+        draft_ingress,
         closed,
         pending: queue,
     })
@@ -590,8 +607,24 @@ pub(super) fn install_menu(listener: impl Fn(String) + Send + Sync + 'static) ->
     builder.build().map_err(|_| "托盘不可用")
 }
 
+fn hold_temporary_input(view: &Option<View>, session: &Session) -> bool {
+    if !session.private_context()
+        && view
+            .as_ref()
+            .is_some_and(|v| v.draft_ingress.pending(session.view))
+    {
+        tell(
+            view,
+            json!({"type":"error","message":"有临时输入尚未处理。请回到语音草稿核对两版后再关窗。"}),
+        );
+        return true;
+    }
+    false
+}
+
 fn tell(view: &Option<View>, event: Value) {
     if let Some(v) = view {
+        v.draft_ingress.published(&event);
         // Evaluate data as JSON. A JavaScript object literal has special
         // semantics for keys like "__proto__", even when the key is quoted.
         let data = json!(event.to_string());
@@ -1055,6 +1088,7 @@ pub fn launch() -> Result<()> {
             }
             Event::WindowEvent{window_id,event:WindowEvent::CloseRequested,..}
                 if view.as_ref().is_some_and(|v|v.window.id()==window_id)=>{
+                if hold_temporary_input(&view,session){closing=None;return;}
                 inbox.end();
                 closing=Some(generation);
                 Event::UserEvent(Message::FinishClose(generation))
@@ -1194,11 +1228,7 @@ pub fn launch() -> Result<()> {
                     if !session.private_context(){tell(&view, media.state());}
                 } else if had_battery&&!session.private_context(){tell(&view, media.state());}
                 if session.no_retention() {
-                    session.clear_draft();
-                    tell(
-                        &view,
-                        json!({"type":"draftWiped","edit":session.edit.to_string()}),
-                    );
+                    tell(&view,session.wipe_private());
                 }
             }
             Event::WindowEvent{window_id,event:WindowEvent::Destroyed,..} if view.as_ref().is_some_and(|v|v.window.id()==window_id)=>{
@@ -1229,6 +1259,7 @@ pub fn launch() -> Result<()> {
                     return;
                 }
                 closing=None;
+                if hold_temporary_input(&view,session){return;}
                 // A missing tray is never a reason to drop unsaved data.
                 if !releasable&&!testing&&menu.is_none()&&(session.unsaved_content()||media.has_local_work()){
                     if !session.private_context(){tell(&view, media.state());}
@@ -1263,6 +1294,7 @@ pub fn launch() -> Result<()> {
                     p.cancel(&mut media,session);
                 }
                 if id=="compact" {
+                    if hold_temporary_input(&view,session){return;}
                     if closing.is_some()||view.as_ref().is_some_and(|v|v.pending.load(std::sync::atomic::Ordering::Acquire)>0){
                         tell(&view,json!({"type":"error","message":"还有输入未完成，请稍后再试"}));
                         return;
@@ -1383,7 +1415,7 @@ pub fn launch() -> Result<()> {
                             if proxy.send_event(Message::FinishClose(epoch)).is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
                             if inspect_close&&verified_closes<2{
                                 let last=if verified_closes==0{
-                                    json!({"seq":0,"type":"draft","text":"last synthetic edit","before":"","edit":session.edit.to_string()})
+                                    json!({"seq":0,"type":"draft","editorView":session.view.to_string(),"text":"last synthetic edit","before":"","edit":session.edit.to_string()})
                                 }else{
                                     json!({"seq":0,"type":"lock"})
                                 };
@@ -1404,6 +1436,19 @@ pub fn launch() -> Result<()> {
                 let had_destination=media.destination_active();
                 let forward = proxy.clone();
                 let cmd=request["type"].as_str().unwrap_or("");
+                if cmd=="draft_declined"||cmd=="draft"&&(!session.draft_origin(&request)||
+                    session.no_retention()&&(service_epoch!=service_gate.epoch()||(!testing&&
+                    !session.call(json!({"type":"foreground"})).is_ok_and(|v|v["active"]==true)))){
+
+                    tell(&view,json!({"seq":seq,"error":"原编辑已处理或已失效，请核对本机草稿"}));
+                    return;
+                }
+                if cmd=="draft_check"{
+                    let result=media.draft_check(session,&request,||entered==barrier.current()&&
+                        service_epoch==service_gate.epoch()&&closing!=Some(epoch));
+                    tell(&view,match result{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
+                    return;
+                }
                 // A locked view may only reach the masked session dispatcher.
                 // Emergency still traverses every module to stop live work.
                 if session.locked && cmd!="emergency" {
@@ -1414,6 +1459,10 @@ pub fn launch() -> Result<()> {
                     tell(&view,reply);
                     return;
                 }
+                let draft_turn=match media.reserve_draft(session,&request){
+                    Ok(permit)=>permit,
+                    Err(reason)=>{tell(&view,json!({"seq":seq,"error":reason}));return;}
+                };
                 peer.entered=peer_epoch;
                 let cancelled=entered!=barrier.current();
                 if cmd=="speak" && (cancelled||service_epoch!=service_gate.epoch()||speech_epoch!=service_gate.speech_epoch()){
@@ -1655,7 +1704,7 @@ pub fn launch() -> Result<()> {
                     return;
                 }
                 if !cmd.starts_with("routine_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state"|"voice_state"|"practice_summary")
-                    && let Some(report)=actions.stop(true){tell(&view,report);}
+                    && let Some(report)=actions.leave_for_input(){tell(&view,report);}
                 if !cmd.starts_with("player_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state") &&
                     let Some(report)=players.stop(session,"已停止控制，请重新选择播放器"){tell(&view,report);}
                 if !cmd.starts_with("pointer_")&&!matches!(cmd,"snapshot"|"device"|"key_profile"|"shortcut_state") &&
@@ -1833,6 +1882,10 @@ pub fn launch() -> Result<()> {
                         let _ = sender.send_event(Message::Inbox(answer));
                     })? {
                         return Ok(value);
+                    }
+                    if let Some(permit)=draft_turn{
+                        return media.draft_action(session,&request,permit,||entered==barrier.current()&&
+                            service_epoch==service_gate.epoch()&&closing!=Some(epoch),complete);
                     }
                     if let Some(value) = media.handle(session, &request, complete)? {
                         return Ok(value);

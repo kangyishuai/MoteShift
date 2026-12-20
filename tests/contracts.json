@@ -1253,6 +1253,133 @@
       }
     },
     {
+      "id": "draft-merge-lost",
+      "rule": "batch",
+      "scenario": "T10",
+      "context": "本机整批合并后丢回执，重复确认与两次只读核对不再写入",
+      "setup": "local_receipt",
+      "events": [
+        "merge_without_reply",
+        "repeat_merge",
+        "read_merge",
+        "read_merge"
+      ],
+      "expect": {
+        "writes": 1,
+        "found": 2,
+        "missed": 0
+      }
+    },
+    {
+      "id": "draft-merge-old",
+      "rule": "batch",
+      "scenario": "T17",
+      "context": "手动编辑后，即使文字相同，旧合并回执也不得确认新版本",
+      "setup": "local_receipt",
+      "events": [
+        "merge_without_reply",
+        "new_edit",
+        "read_merge",
+        "repeat_merge"
+      ],
+      "expect": {
+        "writes": 1,
+        "found": 0,
+        "missed": 1
+      }
+    },
+    {
+      "id": "draft-merge-scope",
+      "rule": "batch",
+      "scenario": "T18",
+      "context": "撤回与合并不能共用回执，旧窗口的操作不得转入新窗口",
+      "setup": "local_receipt",
+      "events": [
+        "merge_without_reply",
+        "read_undo",
+        "new_view",
+        "read_merge",
+        "repeat_merge"
+      ],
+      "expect": {
+        "writes": 1,
+        "found": 0,
+        "missed": 2
+      }
+    },
+    {
+      "id": "draft-merge-refused",
+      "rule": "batch",
+      "scenario": "T09",
+      "context": "合并被拒后，旧确认不能再次写入，缺少回执不得视为成功",
+      "setup": "local_receipt",
+      "events": [
+        "refused_merge",
+        "repeat_merge",
+        "read_merge"
+      ],
+      "expect": {
+        "writes": 0,
+        "found": 0,
+        "missed": 1
+      }
+    },
+    {
+      "id": "draft-undo-lost",
+      "rule": "batch",
+      "scenario": "T18",
+      "context": "本机撤回后缺少回执，重复核对只认原撤回，不再合并或撤回",
+      "setup": "local_receipt",
+      "events": [
+        "merge_without_reply",
+        "undo_without_reply",
+        "read_undo",
+        "repeat_undo",
+        "read_merge"
+      ],
+      "expect": {
+        "writes": 2,
+        "found": 1,
+        "missed": 1
+      }
+    },
+    {
+      "id": "draft-old-window",
+      "rule": "batch",
+      "scenario": "T09",
+      "context": "拒绝后重开页面，草稿版本未变也不能使旧操作生效",
+      "setup": "local_receipt",
+      "events": [
+        "refused_merge",
+        "new_view",
+        "repeat_merge",
+        "read_merge"
+      ],
+      "expect": {
+        "writes": 0,
+        "found": 0,
+        "missed": 1
+      }
+    },
+    {
+      "id": "draft-optimistic",
+      "rule": "batch",
+      "scenario": "T10",
+      "context": "合并请求先于手动编辑抵达，补齐编辑后旧请求仍被拒绝",
+      "setup": "local_receipt",
+      "events": [
+        "try_future",
+        "new_edit",
+        "try_future",
+        "read_merge"
+      ],
+      "expect": {
+        "writes": 0,
+        "found": 0,
+        "missed": 1
+      }
+    },
+    {
       "id": "remote-change-before-seal",
       "rule": "audio",
       "scenario": "T29",

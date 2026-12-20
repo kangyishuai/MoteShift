@@ -34,11 +34,7 @@ function takeControls(s,data){
         (s.kind==='asr'&&!s.moved?btn('retake','重说','voice','quiet chip',data+(voiceStatus.phase==='idle'?'':' disabled')):'');
 }
 function adoptResult(result){
-    voiceEvent(result.state);
-    userEdit++;
-    state.draft=result.text;state.edit=result.edit;state.undo=result.undo;
-    state.restoredSelection=result.restoredSelection||null;
-    render();
+    showLocalEdit(result);
     const view=activeView,ctx=contextVersion,revision=userEdit;
     if(result.paint)requestAnimationFrame(()=>requestAnimationFrame(()=>{
         if(view!==activeView||ctx!==contextVersion||revision!==userEdit||state.edit!==result.edit||state.private||state.locked||
@@ -61,18 +57,19 @@ function editTake(b,undo=false){
 function groupReview(button,adopt){
     const group=button.dataset.group,rows=groupRows(group);
     const preview=state.draft,edit=state.edit;
-    const cmd={group,jobs:rows.map(t=>t.job),words:rows.map(t=>t.text),before:preview,edit,confirmed:true};
+    const cmd={group,jobs:rows.map(t=>t.job),words:rows.map(t=>t.text),attempts:rows.map(t=>t.attempt),
+        to:voiceStatus.destination?.tag,before:preview,edit,confirmed:true};
     if(!adopt){
         confirmDialog('拆为单段','<p>拆开后每段单独核对和采用。没有返回的结果仍留在原位置。</p>','拆分',async()=>voiceEvent(await api('voice_split',cmd)));return;
     }
     const body='<p class="small">按录制顺序添加到本机草稿末尾，每段之间换行。不会发送到其他应用。</p>'+
         rows.map(s=>'<section><b>第 '+s.order+' 段</b><p class="limit">'+h(s.text)+'</p></section>').join('');
-    confirmDialog('核对 '+rows.length+' 段文字',body,'按序放入草稿',async()=>{
-        if(edit!==state.edit||state.draft!==preview)throw Error('编辑内容已变化，请重新核对');
-        const scope=contextVersion,version=userEdit;
-        const result=await api('voice_group_adopt',cmd);
-        if(!state.private&&!state.locked&&scope===contextVersion&&version===userEdit)adoptResult(result);
+    draftReady();
+    confirmDialog('核对 '+rows.length+' 段文字','<div id="mergedTakes" class="stack">'+body+'</div>','按序放入草稿',async()=>{
+        if(edit!==state.edit||state.draft!==preview||$('#mergedTakes')?.innerHTML!==shown)throw Error('编辑内容已变化，请重新核对');
+        await changeDraft('voice_group_adopt',cmd);
     });
+    const shown=$('#mergedTakes').innerHTML;
 }
 function segmentActions(){return {
     commandOnce,
@@ -84,16 +81,6 @@ function segmentActions(){return {
     editTake:b=>editTake(b),undoTake:b=>editTake(b,true),
     retake:b=>transferPrompt('voice_retake',b.dataset.key),
     mergeGroup:b=>groupReview(b,true),splitGroup:b=>groupReview(b,false),
-    undoDraft:async()=>{
-        const before=state.draft,edit=state.edit,ctx=contextVersion;
-        const result=await api('undo_draft',{before,edit});
-        if(state.draft===before&&state.edit===edit&&!state.private&&!state.locked){
-            if(ctx!==contextVersion){reconcileLater(edit);return;}
-            state=result;userEdit++;
-            rememberedRange=result.restoredSelection||null;
-            render();
-            if(page==='voice'&&rememberedRange)restoreSelection(rememberedRange);
-            notify(rememberedRange?'已撤回并恢复原选区':'已撤回轻遥上一次放入的文字');
-        }
-    }
+    compareDrafts,checkDraft:reconcileEditor,
+    undoDraft:()=>changeDraft('undo_draft',{})
 };}
