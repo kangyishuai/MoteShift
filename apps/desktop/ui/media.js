@@ -206,6 +206,7 @@ function mediaActions(){return {
     adopt:async b=>{
         const s=voiceStatus.rows.find(v=>v.job===b.dataset.key);
         if(!s||s.adopted)return;
+        draftReady();
         const revision=userEdit,scope=contextVersion,route=voiceStatus.destination?.tag,prior=state.edit;
         const anchor=voiceStatus.destination?.bound;
         const to=anchor?anchor.app+' · '+anchor.title:'轻遥草稿';
@@ -218,9 +219,8 @@ function mediaActions(){return {
             const replace=!!s.original;
             const text=(replace||!state.draft?'':state.draft+'\n')+s.text;
             if(new TextEncoder().encode(text).length>65536)throw Error('草稿过长，请先另存内容');
-            const result=await api('voice_adopt',{job:s.job,span,reviewed,before:state.draft,expected:s.text,confirmed:true,move:!!s.moved,move_edit:state.edit,from:s.from,to:route});
-            if(scope!==contextVersion||revision!==userEdit||state.locked||state.private){reconcileLater(prior);return;}
-            adoptResult(result);restoreSpan(s.span,s.text);
+            await changeDraft('voice_adopt',{job:s.job,attempt:s.attempt,span,reviewed,expected:s.text,edit:prior,
+                move:!!s.moved,move_edit:prior,from:s.from,to:route});
         };
         if(s.original||s.risk?.length||s.moved){
             const label=s.span?.selected?'替换原选区':'替换草稿';

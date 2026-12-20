@@ -654,8 +654,18 @@ mod tests {
         let mut p = Pointer::default();
         assert!(p.install(&items, &[], 1, || false).is_err());
         assert!(p.token.is_empty() && p.windows.is_empty() && p.deadline().is_none());
-        p.install(&items, &[], 1, || true)?;
+        let mut routines = crate::actions::Actions::default();
+        let barrier = routines.control.clone();
+        let entered = barrier.current();
+        assert!(routines.leave_for_input().is_none());
+        p.install(&items, &[], 1, || entered == barrier.current())?;
         assert_eq!(p.windows, vec![make("2", "other")]);
+        routines.stop(true);
+        assert!(
+            Pointer::default()
+                .install(&items, &[], 1, || entered == barrier.current())
+                .is_err()
+        );
         p = Pointer::default();
         p.install(&items, &[r"C:\tools\Editor.exe".into()], 1, || true)?;
         assert!(p.windows.is_empty());

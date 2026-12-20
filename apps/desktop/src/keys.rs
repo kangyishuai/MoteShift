@@ -748,6 +748,22 @@ mod tests {
         let mut s = Session::new(Store::open(&dir)?, true)?;
         let mut keys = Keys::default();
         s.replace_draft("synthetic private text".into(), false)?;
+        let mut routines = crate::actions::Actions::default();
+        let barrier = routines.control.clone();
+        let entered = barrier.current();
+        assert!(routines.leave_for_input().is_none());
+        let start = json!({"type":"practice_start","run":1,"confirmed":true});
+        // An idle cleanup lets this request reach the synthetic foreground
+        // check. An explicit stop must block the same request earlier.
+        assert_eq!(
+            keys.handle(&s, &start, false, || entered == barrier.current()),
+            Err("请在未锁定的轻遥前台操作")
+        );
+        routines.stop(true);
+        assert_eq!(
+            keys.handle(&s, &start, false, || entered == barrier.current()),
+            Err("验键已取消")
+        );
         let req = json!({"revision":s.revision,"run":42,"epoch":"0000000000000051",
           "rows":[{"key":"power","press":9000}],"window":"private keyboard","path":"hidden"});
         assert_eq!(

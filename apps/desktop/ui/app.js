@@ -31,7 +31,7 @@ const postNative=(type,data,retire)=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
     const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','history_drop','prompt_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
     if(!retire&&!['practice_stop','routine_stop','player_stop','speech_stop','emergency','lock','task_abort'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
-    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
+    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:['voice_adopt','voice_group_adopt','undo_draft','correct_apply','draft_check','draft'].includes(type)?6000:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
     calls.set(id,{resolve,reject,timeout});
     window.ipc.postMessage(JSON.stringify({...data,inventory:inventoryVersion.toString(),type,seq:id}));
 });
@@ -78,8 +78,7 @@ window.moteReceive=payload=>{
     if(payload.type==='error')notify(payload.message,true);
     if(payload.type==='refresh'){locking=false;dismiss();refresh().catch(report);if(payload.message)notify(payload.message);}
     if(payload.type==='draftWiped'&&state?.private){
-        contextVersion++;userEdit++;dismiss();state.draft='';state.undo=false;state.edit=payload.edit;
-        voiceStatus={phase:'idle'};render();
+        acceptWipe(payload);return;
     }
     if(payload.type==='peer')peerState(payload);
     if(payload.type==='peerStep')peerNavigate(payload.token).catch(report);
@@ -93,6 +92,7 @@ window.moteReceive=payload=>{
     }
 };
 async function api(type,data){
+    if(type==='draft')data={...data,editorView:state.editorView,wipe:state.wipe,turn:String(++draftTurn)};
     const sheetAtStart=type==='snapshot'?templateSheet:null,turnAtStart=sheetAtStart?.serial;
     const value=(await native(type,data)).data;
     if(type==='snapshot'&&(templateSheet||templateSync)){
@@ -171,6 +171,8 @@ dom.dialog.addEventListener('close',()=>{
     closePractice();dom.dialog.replaceChildren();dialogCommit=null;
     if(templateSync)queueMicrotask(syncTemplate);
     if(pendingRecall)queueMicrotask(syncRecalled);
+    if(reconciliation)queueMicrotask(reconcileEditor);
+    if(privateDraftCheck)queueMicrotask(checkPrivateInput);
     if(lastFocus?.isConnected)lastFocus.focus();else dom.page.focus({preventScroll:true});});
 function renderRail(){
     const link=key=>'<button class="nav" data-action="go" data-page="'+key+'" '+(page===key||page==='cable'&&key==='voice'||page==='players'&&key==='routines'||page==='pointer'&&key==='windows'?'aria-current="page"':'')+'>'+icon(key,19)+'<span>'+h(pages[key])+'</span>'+(key==='agents'&&state.blocked.length?'<span class="count">'+state.blocked.length+'</span>':'')+'</button>';
@@ -188,13 +190,13 @@ function appearance(){
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>state&&appearance());
 function cover(){
     endInventory();
-    lastBindings=null;rememberedRange=null;badSelection=null;reconciliation=null;leaveLive();contextVersion++;dismiss();cancelGestures();
+    lastBindings=null;rememberedRange=null;badSelection=null;forgetDraftRecovery();leaveLive();contextVersion++;dismiss();cancelGestures();
     templateSync=null;pendingRecall=null;restorePending=null;restoreAttempt++;wordBrowser=null;pendingWords=null;activeView++;endWindowList();voiceStatus={phase:'idle'};hideBattery();delete actions.restoreText;
     leaveCable();leavePointer();leavePlayers();clearRoutines();leaveLayer();keySource=null;peerClear();clearTasks();state.locked=true;state.draft='';
     render();
 }
 function render(){
-    if(state?.private||state?.locked){pendingRecall=null;restorePending=null;restoreReload=false;}
+    if(state?.private||state?.locked){if(reconciliation)forgetDraftRecovery();pendingRecall=null;restorePending=null;restoreReload=false;}
     if(templateSheet&&(state.private||state.locked||state.revision!==templateSheet.revision||state.edit!==templateSheet.edit))dismiss();
     if(historySheet&&!historyCurrent(historySheet))dismiss();
     if(restoreView&&!restoreLive(restoreView))dismiss();
@@ -241,7 +243,8 @@ function go(key){
     render();dom.page.scrollTop=0;dom.page.focus({preventScroll:true});
     if(state.locked)return;
     if(page==='voice'||page==='agents')syncTemplate();
-    if(page==='voice'&&!state.private){syncRecalled();api('voice_state').then(voiceEvent).catch(report);}
+    if(page==='voice'&&state.private)void checkPrivateInput();
+    if(page==='voice'&&!state.private){syncRecalled();void reconcileEditor();api('voice_state').then(voiceEvent).catch(report);}
     if(page==='remote'&&!state.private)api('voice_state').then(voiceEvent).catch(report);
     if(page==='windows')listWindows().catch(report);
     if(page==='peer'&&peerReady())peerDo('state').catch(report);
@@ -254,6 +257,7 @@ async function refresh(){
     const next=await api('snapshot');
     const checked=next.locked?{}:await api('device').catch(()=>({}));
     if(cycle!==refreshCycle||locking||ctx!==contextVersion||edit!==userEdit)return false;
+    if(state?.editorView!==next.editorView||state.private!==next.private||next.locked)forgetDraftRecovery();
     restoreReload=false;state=next;acceptInventory(checked);
     render();
     return true;
@@ -265,7 +269,7 @@ async function save(prefs,clearSession=false){
     try{updated=await api('save',{revision:state.revision,preferences:prefs,clear_session:clearSession,sourceActivation:keySource?.activation});}
     catch(e){
         if(clearSession){
-            applySource(null);lastBindings=null;contextVersion++;userEdit++;state.draft='';state.undo=false;voiceStatus={phase:'idle'};clearTasks();peerClear();
+            forgetDraftRecovery();applySource(null);lastBindings=null;contextVersion++;userEdit++;state.draft='';state.undo=false;voiceStatus={phase:'idle'};clearTasks();peerClear();
             try{state=await api('snapshot');}catch{state.locked=true;}
             render();
         }
@@ -273,7 +277,7 @@ async function save(prefs,clearSession=false){
     }
     if(updated.private||updated.enforced||JSON.stringify(updated.preferences.private_apps)!==JSON.stringify(state.preferences.private_apps)){leaveLayer();keySource=null;keyScope='global';}
     if(clearSession||updated.private!==state.private||updated.enforced!==state.enforced){
-        contextVersion++;userEdit++;voiceStatus={phase:'idle'};hideBattery();clearTasks();peerClear();state=updated;
+        forgetDraftRecovery();contextVersion++;userEdit++;voiceStatus={phase:'idle'};hideBattery();clearTasks();peerClear();state=updated;
     }else{
         state.preferences=updated.preferences;state.recognizerPoint=updated.recognizerPoint;state.asrStatus=updated.asrStatus;state.revision=updated.revision;state.undo=updated.undo;state.edit=updated.edit;
     }
@@ -353,8 +357,9 @@ function voice(){
         '<div class="cols">'+workflowPicker()+field('处理范围',select('boundary',modeNames,p.boundary))+'</div>'+
         (state.private?'<div class="alert">隐私模式已打开。暂停收音、外发、复制和历史记录。</div>':'')+'</section>'+
         '<div id="segments" '+(hasSegments()?'':'hidden')+'>'+mediaRows()+'</div>'+
-        '<section class="panel stack"><div class="spread"><h2>编辑草稿</h2><div class="actions"><span id="charCount" class="small">'+[...state.draft].length+' 字</span>'+btn('startInput','用已有输入法','edit','chip',state.private?'disabled':'')+'</div></div>'+
-        area('editor',state.draft,'可以在这里手动输入，或接收听写结果…','class="editor" aria-label="编辑草稿"')+
+        '<section class="panel stack"><div class="spread"><h2>编辑草稿</h2><div class="actions"><span id="charCount" class="small">'+[...pendingText()].length+' 字</span>'+btn('startInput','用已有输入法','edit','chip',state.private?'disabled':'')+'</div></div>'+
+        '<div id="draftStatus" role="status" '+(reconciliation?'':'hidden')+'>'+draftNotice()+'</div>'+
+        area('editor',pendingText(),'可以在这里手动输入，或接收听写结果…','class="editor" aria-label="编辑草稿"')+
         '<p class="small" id="selectionSize"></p>'+
         '<div class="actions">'+workflowControl()+
         btn('promptLibrary','提示词','note','quiet',state.private?'disabled':'')+
@@ -413,6 +418,7 @@ function settings(){
     return title('设置','更改只对当前用户生效。')+'<div class="stack">'+menu+body+'</div>';
 }
 async function setDraft(text,replace=false){
+    draftReady();
     const requestVersion=contextVersion,edit=++userEdit;
     if(!replace && state.draft)text=state.draft+'\n'+text;
     const status=await api('draft',{text,before:state.draft,edit:state.edit});
@@ -446,7 +452,7 @@ const actions={
     ...keyActions(),...rehearsalActions(),lock:async()=>{locking=true;cover();try{state=await api('lock');}catch(e){notify('未确认停止，请使用托盘急停',true);return;}finally{locking=false;}go('home');},
     unlock:()=>notify('按住 OK 再松开，轻按左键。也可从托盘解除口袋锁。'),
     private:()=>confirmDialog(state.private?'退出隐私模式':'打开隐私模式','<p>切换模式会立即清空当前草稿，并取消正在进行的收音和识别。已交付的内容不能召回。</p>','清空并切换',async()=>{
-        leaveLayer();keySource=null;keyScope='global';peerClear();clearTasks();contextVersion++;voiceStatus={phase:'idle'};state=await api('private',{enabled:!state.private});render();if(page==='agents')await loadBoard();
+        forgetDraftRecovery();userEdit++;leaveLayer();keySource=null;keyScope='global';peerClear();clearTasks();contextVersion++;voiceStatus={phase:'idle'};state=await api('private',{enabled:!state.private});render();if(page==='agents')await loadBoard();
     },true),
     ...switchActions(),
     equipmentSource:()=>audioSettings('general'),equipmentService:()=>audioSettings('service'),equipmentCable:()=>audioSettings('cable'),
@@ -493,6 +499,10 @@ document.addEventListener('click',e=>{
     const b=e.target.closest('button[data-action]');
     if(!b||b.disabled)return;
     if(liveOwner&&b.dataset.action!=='cancelAudio')leaveLive();
+    if((reconciliation||queuedDraft)&&['compact','standby','promptLibrary','startInput','history','remember','clear','undoDraft','adopt','mergeGroup','peerPreview',
+        'peerAdopt','offerEditor','commandOnce','correct','rewrite','destinationCopy','copy','read'].includes(b.dataset.action)){
+        notify(queuedDraft?'正在保存输入，请稍后再操作。':'请先在语音草稿里核对上次修改。',true);return;
+    }
     const action=actions[b.dataset.action];
     if(typeof action==='function')Promise.resolve().then(()=>action(b)).catch(report);
 });
@@ -502,12 +512,13 @@ document.addEventListener('input',e=>{
     if(e.target.id==='editor'){
         if(!fitsDraft(e.target.value)){
             const pos=e.target.selectionStart;
-            e.target.value=state.draft.replace(/\r\n?/g,'\n');
+            e.target.value=draftText(pendingText());
             e.target.setSelectionRange(pos,pos);
             notify('草稿最多 64 KiB，不能含空字符。本次修改未保存，请缩短后重试。',true);
             return;
         }
         if(liveOwner)leaveLive();
+        if(keepTyping(e.target))return;
         const before=state.draft,edit=state.edit;
         userEdit++;state.draft=e.target.value;selectionHint();
         if(edit)state.edit=String(BigInt(edit)+1n);
@@ -515,23 +526,23 @@ document.addEventListener('input',e=>{
         state.undo=false;
         if($('#undoDraft')){$('#undoDraft').hidden=true;$('#undoDraft').disabled=true;}
         const v=userEdit,scope=contextVersion;
-        const entered=state.draft;
-        api('draft',{text:entered,before,edit}).then(info=>{
-            if(v===userEdit&&scope===contextVersion){
-                state.edit=info?.edit;
-                if(voiceStatus.group)api('voice_state').then(voiceEvent).catch(report);
+        const wasPrivate=state.private,life=draftLife,view=state.editorView,entered=wasPrivate?null:state.draft;
+        const current=()=>life===draftLife&&v===userEdit&&!state.locked&&state.editorView===view&&state.private===wasPrivate;
+        const pending=wasPrivate?null:trackInput(v);
+        const lost=()=>{
+            if(!current()){finishInput(pending,v);return;}
+            if(wasPrivate){
+                if(scope===contextVersion){privateDraftCheck={v,life,view};void checkPrivateInput();}
+                return;
             }
-        }).catch(async e=>{
-            if(v!==userEdit||scope!==contextVersion||state.locked)return;
-            const current=await api('snapshot');
-            if(v!==userEdit||scope!==contextVersion||current.locked||state.locked)return;
-            state=current;render();
-            if(current.private){notify('草稿状态已更新，请重新输入',true);return;}
-            confirmDialog('草稿发生冲突','<b>当前保留版本</b><p class="limit">'+h(current.draft)+'</p>'+
-                field('尚未保存的输入，可修改后追加',area('pendingText',entered))+'<p class="small">关闭后保留当前版本。不会自动覆盖。</p>',
-                '追加到当前版本',()=>setDraft($('#pendingText').value));
-            report(e);
-        }).catch(report);
+            lostInput(entered,edit,pending);
+        };
+        api('draft',{text:state.draft,before,edit}).then(info=>{
+            if(!current()){finishInput(pending,v);return;}
+            if(info?.edit!==String(BigInt(edit)+1n)){lost();return;}
+            finishInput(pending,v);
+            if(scope===contextVersion&&voiceStatus.group)api('voice_state').then(voiceEvent).catch(report);
+        }).catch(lost);
     }
 });
 document.addEventListener('change',e=>{
@@ -680,7 +691,16 @@ window.addEventListener('blur',()=>{
     cancelGestures();
     if(dom.dialog.open&&($('#practice')||taskPreview||watchReview))dismiss();
     if(page==='agents'){coverTaskView();abortTask();}
-    if(state?.private){clearRoutines();contextVersion++;dismiss();dom.dialog.replaceChildren();state.draft='';if($('#editor'))$('#editor').value='';api('private_clear').then(v=>{if(state.private)state.edit=v.edit;}).catch(()=>{});}
+    if(state?.private){
+        forgetDraftRecovery();clearRoutines();contextVersion++;userEdit++;dismiss();dom.dialog.replaceChildren();
+        state.draft='';if($('#editor'))$('#editor').value='';
+        const life=draftLife,editorView=state.editorView,wipe=state.wipe;
+        privateDraftCheck={life,v:userEdit,view:editorView,wiping:true};
+        if($('#editor'))$('#editor').readOnly=true;
+        api('private_clear',{editorView,wipe}).then(v=>{
+            if(life===draftLife&&state.private)acceptWipe(v);
+        }).catch(()=>{if(life===draftLife)void checkPrivateInput();});
+    }
 });
 (async()=>{
     const res=await native('snapshot');state=res.data;

@@ -1,6 +1,8 @@
 //! A bounded set of drafts. No OS focus lookups, timers, clipboard or storage.
 //! Changes to a recipient or privacy scope seal the old batch even on an ABA switch.
 
+pub mod receipts;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
