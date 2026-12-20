@@ -1,4 +1,4 @@
-"""Verify the four model checkers against isolated, deliberately broken copies.
+"""Verify the model checkers against isolated, deliberately broken copies.
 
 This command never edits the original checkout. A compile error, unrelated test
 failure, missing witness, or a passing mutant is a failure of this experiment.
@@ -29,6 +29,9 @@ CASES = (
     Fault("input", "presses::single_physical_press", "            return route;",
           "            if edge == Edge::Repeat && route == Route::Suppress { return Route::Panel; }\n"
           "            return route;", "duplicate decision or transferred physical owner"),
+    Fault("practice/gate", "practice::observation_stops_stay_with_their_run",
+          "                self.withdrawn = true;", "                self.withdrawn = true; self.stop = None;",
+          "active stop was lost or transferred"),
     Fault("audio", "voice::receiver_cut_is_local",
           "if self.lease.release(id.epoch, id.segment) {\n"
           "            self.stream = None;\n            self.queue = Queue::default();",
@@ -55,11 +58,37 @@ def mutate(path: Path, fault: Fault):
         path.write_text(source, encoding="utf-8")
 
 
+MODELS = frozenset({"press", "practice", "tx-same", "tx-new", "rx", "draft", "journal"})
+
+
+def model_totals(lines: str) -> tuple[int, int]:
+    """Combine independent finite graphs only if every named graph is present."""
+    seen = set()
+    nodes = edges = 0
+    for line in lines.splitlines():
+        if not line.startswith("contract "):
+            continue
+        match = re.fullmatch(r"contract ([a-z-]+) states=([0-9]+) transitions=([0-9]+) alphabet=([0-9]+) "
+                             r"shortest_path_max=([0-9]+) witnesses=(0x[0-9a-f]+)", line)
+        if not match or match[1] in seen or match[1] not in MODELS:
+            raise ValueError("Unexpected or duplicate state graph")
+        seen.add(match[1])
+        states, transitions, choices, depth = map(int, match.groups()[1:5])
+        if not (1 < states <= 100000 and 0 < depth < states and choices > 0
+                and transitions == states * choices and int(match[6], 16) != 0):
+            raise ValueError("Incomplete state graph")
+        nodes += states
+        edges += transitions
+    if seen != MODELS:
+        raise ValueError("Missing state graph")
+    return nodes, edges
+
+
 def witness(result: subprocess.CompletedProcess, fault: Fault) -> str:
     trace = next((line for line in result.stdout.splitlines()
                   if "counterexample " in line and fault.violation in line), None)
     if (result.returncode != 101 or "FAILED. 0 passed; 1 failed;" not in result.stdout
-            or f"contracts::{fault.test}" not in result.stdout or trace is None):
+            or f"test contracts::{fault.test} ... FAILED" not in result.stdout or trace is None):
         raise ValueError(f"{fault.file}: required counterexample was not observed")
     return trace[trace.index("counterexample "):].rstrip('"')
 
@@ -92,9 +121,11 @@ def verify(root: Path, environment: dict) -> None:
 
         run("generate-lockfile", "--offline").check_returncode()
         command = ["test", "--locked", "--offline", "--lib"]
-        baseline = run(*command, "contracts::")
+        baseline = run(*command, "contracts::", "--", "--show-output", "--test-threads=1")
         if baseline.returncode or any(f"contracts::{f.test} ... ok" not in baseline.stdout for f in CASES):
             raise ValueError("Baseline contracts did not pass")
+        states, transitions = model_totals(baseline.stdout)
+        print(f"{len(MODELS)} independent graphs, {states} states, {transitions} transitions")
         for fault in CASES:
             with mutate(src / f"{fault.file}.rs", fault):
                 result = run(*command, f"contracts::{fault.test}", "--", "--exact")

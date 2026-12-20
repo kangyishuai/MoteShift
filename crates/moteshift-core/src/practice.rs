@@ -1,5 +1,6 @@
 //! A bounded counter for an explicitly selected, read-only remote. Never
 //! generates input, translates characters or infers isolation from evidence.
+pub mod gate;
 use std::collections::BTreeMap;
 
 /// The allowlist only describes candidate positions. Power is never probed.

@@ -445,9 +445,13 @@ impl Keys {
         s: &Session,
         observer: Counter,
         ready: bool,
+        gate: Option<&ObservationGate>,
         release: impl FnOnce() -> bool,
     ) -> Result<Value> {
-        if !ready {
+        let data = Self::snapshot(&observer, "60 秒只读核对中", true, None);
+        // Admission and publication must agree. A discard during native
+        // startup releases the observer before the host can reply "active".
+        if !ready || !gate.is_some_and(|g| g.publish(&data)) {
             self.press = None;
             self.release_uncertain |= !release();
             if self.release_uncertain {
@@ -457,7 +461,6 @@ impl Keys {
             self.expire_counts(s);
             return Err("未确认本次验键，已停止观察");
         }
-        let data = Self::snapshot(&observer, "60 秒只读核对中", true, None);
         self.purge_counts();
         self.observer = Some(observer);
         Ok(data)
@@ -591,6 +594,7 @@ impl Keys {
         s: &Session,
         r: &Value,
         capturing: bool,
+        gate: Option<&ObservationGate>,
         live: impl Fn() -> bool,
     ) -> Result<Option<Value>> {
         let kind = r["type"].as_str().unwrap_or("");
@@ -669,7 +673,7 @@ impl Keys {
                     device: s.inventory.stamp(),
                     practice,
                 };
-                self.start_result(s, observer, accepted && permitted(), || {
+                self.start_result(s, observer, accepted && permitted(), gate, || {
                     s.call(json!({"type":"practiceStop"}))
                         .is_ok_and(|v| v["ok"] == true)
                 })?
@@ -770,6 +774,31 @@ mod tests {
     use super::*;
     use moteshift::storage::Store;
     #[test]
+    fn native_success_followed_by_discard_must_release_before_reply() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("mote-cancel-start-{}", local_ref()?));
+        let s = Session::new(Store::open(&path)?, true)?;
+        for released in [true, false] {
+            let mut keys = Keys::default();
+            let gate = ObservationGate::default();
+            gate.request(&json!({"type":"practice_start","run":42,"confirmed":true}));
+            assert!(gate.begin(42, true));
+            let ready = gate.live(42);
+            assert!(gate.request(&json!({"type":"practice_stop","run":42,"discard":true})));
+            let mut calls = 0;
+            let result = keys.start_result(&s, sample_counter(&s)?, ready, Some(&gate), || {
+                calls += 1;
+                released
+            });
+            assert!(result.is_err());
+            assert_eq!(calls, 1);
+            assert_eq!(keys.release_uncertain, !released);
+            assert!(keys.observer.is_none() && keys.last.is_none());
+        }
+        drop(s);
+        std::fs::remove_dir_all(path).map_err(|_| "fixture")
+    }
+
+    #[test]
     fn delayed_interruption_cannot_be_promoted_to_expiry() -> Result<()> {
         let path = std::env::temp_dir().join(format!("mote-stops-{}", local_ref()?));
         let s = Session::new(Store::open(&path)?, true)?;
@@ -818,7 +847,7 @@ mod tests {
         };
         for discard in [true, false] {
             let old = json!({"type":"practice_stop","run":42,"epoch":"0000000000000050","discard":discard});
-            keys.handle(&s, &old, false, || true)?;
+            keys.handle(&s, &old, false, None, || true)?;
             assert!(keys.matches(42));
         }
         s.inventory.changes.announce();
@@ -835,13 +864,16 @@ mod tests {
         keys.finish(&s, sample_counter(&s)?, "done", Completion::Verified);
         for discard in [true, false] {
             let old = json!({"type":"practice_stop","run":42,"epoch":"0000000000000050","discard":discard});
-            let reply = keys.handle(&s, &old, false, || true)?.ok_or("reply")?;
+            let reply = keys
+                .handle(&s, &old, false, None, || true)?
+                .ok_or("reply")?;
             assert!(reply.get("rows").is_none() && keys.last.is_some());
         }
         keys.handle(
             &s,
             &json!({"type":"practice_stop","run":42,"epoch":"0000000000000051","discard":true}),
             false,
+            None,
             || true,
         )?;
         assert!(keys.last.is_none());
@@ -901,32 +933,46 @@ mod tests {
         let request = json!({"revision":s.revision,"run":42,"epoch":"0000000000000051"});
         keys.finish(&s, sample_counter(&s)?, "sample", Completion::Verified);
         let deadline = keys.counts_deadline();
-        assert!(keys.start_result(&s, another(&s)?, false, || true).is_err());
+        assert!(
+            keys.start_result(&s, another(&s)?, false, None, || true)
+                .is_err()
+        );
         assert!(keys.observer.is_none() && !keys.release_uncertain);
         assert_eq!(keys.counts_deadline(), deadline);
         assert!(keys.report(&s, &request).is_ok());
         let stopped = json!({"type":"practice_stop","run":43,"discard":true});
-        keys.handle(&s, &stopped, false, || true)?;
+        keys.handle(&s, &stopped, false, None, || true)?;
         assert_eq!(keys.counts_deadline(), deadline);
         assert!(keys.report(&s, &request).is_ok());
         s.end_view();
-        assert!(keys.start_result(&s, another(&s)?, false, || true).is_err());
+        assert!(
+            keys.start_result(&s, another(&s)?, false, None, || true)
+                .is_err()
+        );
         assert!(keys.last.is_none());
 
         keys.finish(&s, sample_counter(&s)?, "sample", Completion::Verified);
         keys.last.as_mut().ok_or("fixture")?.expires = Instant::now();
-        assert!(keys.start_result(&s, another(&s)?, false, || true).is_err());
+        assert!(
+            keys.start_result(&s, another(&s)?, false, None, || true)
+                .is_err()
+        );
         assert!(keys.last.is_none());
 
         keys.finish(&s, sample_counter(&s)?, "sample", Completion::Verified);
-        let next = keys.start_result(&s, another(&s)?, true, || panic!("unexpected release"))?;
+        let gate = ObservationGate::default();
+        gate.request(&json!({"type":"practice_start","run":43,"confirmed":true}));
+        assert!(gate.begin(43, true));
+        let next = keys.start_result(&s, another(&s)?, true, Some(&gate), || {
+            panic!("unexpected release")
+        })?;
         assert!(keys.last.is_none() && keys.matches(43));
         assert_eq!(next["summary"]["paired"], 0);
         assert!(keys.report(&s, &request).is_err());
         let current = keys.observer.take().ok_or("practice")?;
         keys.finish(&s, current, "sample", Completion::Verified);
         assert!(
-            keys.start_result(&s, another(&s)?, false, || false)
+            keys.start_result(&s, another(&s)?, false, None, || false)
                 .is_err()
         );
         assert!(keys.last.is_none() && keys.release_uncertain && keys.observer.is_none());
@@ -948,12 +994,12 @@ mod tests {
         // An idle cleanup lets this request reach the synthetic foreground
         // check. An explicit stop must block the same request earlier.
         assert_eq!(
-            keys.handle(&s, &start, false, || entered == barrier.current()),
+            keys.handle(&s, &start, false, None, || entered == barrier.current()),
             Err("请在未锁定的轻遥前台操作")
         );
         routines.stop(true);
         assert_eq!(
-            keys.handle(&s, &start, false, || entered == barrier.current()),
+            keys.handle(&s, &start, false, None, || entered == barrier.current()),
             Err("验键已取消")
         );
         let req = json!({"revision":s.revision,"run":42,"epoch":"0000000000000051",
@@ -963,6 +1009,7 @@ mod tests {
                 &s,
                 &json!({"type":"practice_start","run":1,"confirmed":true}),
                 false,
+                None,
                 || false
             )
             .err(),
@@ -1136,6 +1183,7 @@ mod tests {
             &session,
             &json!({"type":"practice_stop","run":2}),
             false,
+            None,
             || true,
         )?;
         assert!(keys.matches(1));
@@ -1144,6 +1192,7 @@ mod tests {
                 &session,
                 &json!({"type":"practice_stop","run":1,"epoch":"000000000000000a"}),
                 false,
+                None,
                 || true,
             )?
             .ok_or("no completion")?;
@@ -1153,6 +1202,7 @@ mod tests {
                 &session,
                 &json!({"type":"practice_start","run":3,"confirmed":true}),
                 false,
+                None,
                 || true
             )
             .is_err()

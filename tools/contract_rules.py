@@ -18,6 +18,19 @@ NO_REPLAY = dict(retries=0, wake=0, append=0)
 FROZEN = dict(blocked_sessions=1, new_submit=0, **NO_REPLAY)
 RESOLVED = dict(blocked_sessions=0, new_submit=1, **NO_REPLAY)
 REQUIRED = {
+    "observe-early": case("panel", "T01", "queue_a abandon_a begin_a publish_a", setup="observation",
+                          admissions=0, published=0, prioritized=1, pending_run=0, discard=0),
+    "observe-cancel": case("panel", "T01", "queue_a begin_a abandon_a publish_a review_a", setup="observation",
+                           admissions=1, published=0, prioritized=1, pending_run=1, discard=1),
+    "observe-next": case("panel", "T29", "queue_a begin_a publish_a review_a queue_b abandon_b", setup="observation",
+                         admissions=1, published=1, prioritized=2, pending_run=1, discard=0),
+    "observe-reversed": case("panel", "T29", "queue_a begin_a publish_a queue_b abandon_b review_a", setup="observation",
+                             admissions=1, published=1, prioritized=2, pending_run=1, discard=0),
+    "observe-busy": case("panel", "T03", "queue_a begin_a publish_a queue_b busy_b review_a queue_b begin_b",
+                         setup="observation", admissions=1, published=1, prioritized=1, pending_run=1, discard=0),
+    "observe-reused": case("panel", "T03",
+                           "queue_a begin_a publish_a review_a queue_b begin_b publish_b review_a mismatch_b review_b",
+                           setup="observation", admissions=2, published=2, prioritized=2, pending_run=2, discard=0),
     "practice-confirmed": case("panel", "T03", "press press old_release release end end", setup="practice",
                                paired=1, missing_up=0, repeats=1, reviews=1, unconfirmed=0),
     "practice-discard": case("panel", "T03", "press discard release end", setup="practice",

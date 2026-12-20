@@ -73,6 +73,10 @@ class ScopeTests(unittest.TestCase):
         items = {case["id"]: case for case in data["cases"]}
         self.assertEqual(items["panel-isolated"]["expect"]["background_enter"], 0)
         self.assertEqual(items["direct-only"]["expect"]["target_enter"], 1)
+        self.assertEqual(items["observe-next"]["expect"], items["observe-reversed"]["expect"])
+        self.assertEqual(items["observe-cancel"]["expect"]["published"], 0)
+        self.assertEqual(items["observe-busy"]["expect"]["admissions"], 1)
+        self.assertEqual(items["observe-reused"]["expect"]["pending_run"], 2)
         practice = {name: r["expect"] for name, r in items.items() if r["setup"] == "practice"}
         self.assertEqual(len(practice), 7)
         self.assertEqual({name for name, row in practice.items() if row["reviews"]},

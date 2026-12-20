@@ -429,11 +429,6 @@ fn open_view(
                 return;
             }
             use std::sync::atomic::Ordering::Relaxed;
-            // A close may arrive during native startup. Revoke even before
-            // dispatch, independently of the ordinary queue capacity.
-            let stop = request.body().len() <= 1024
-                && serde_json::from_str::<Value>(request.body())
-                    .is_ok_and(|r| stop_run.request(&r));
             if request.body().len() <= 2048
                 && serde_json::from_str::<Value>(request.body()).is_ok_and(|r| {
                     matches!(
@@ -469,6 +464,9 @@ fn open_view(
             let speech_epoch = service_gate.speech_epoch();
             let entered = barrier.current();
             let n = pending.load(Relaxed);
+            let stop = request.body().len() <= 1024
+                && serde_json::from_str::<Value>(request.body())
+                    .is_ok_and(|r| stop_run.incoming(&r, n < 64 && refusal.is_none()));
             let urgent = n >= 64
                 && request.body().len() <= 2048
                 && serde_json::from_str::<Value>(request.body()).is_ok_and(|r| {
@@ -2077,8 +2075,8 @@ pub fn launch() -> Result<()> {
                         if cmd=="routine_start"{media.close_group();}
                         return Ok(value);
                     }
-                    if request["type"]=="practice_start"&&(keys.deadline().is_some()||!view.as_ref().is_some_and(|v|
-                        v.observations.begin(request["run"].as_u64().unwrap_or(0)))){
+                    if request["type"]=="practice_start"&&!view.as_ref().is_some_and(|v|
+                        v.observations.begin(request["run"].as_u64().unwrap_or(0),keys.deadline().is_none())){
                         return Err("练习已关闭");
                     }
                     if request["type"]=="practice_start" && before{return Err("请先停止双机连接，再核对按键");}
@@ -2086,10 +2084,7 @@ pub fn launch() -> Result<()> {
                     let can_start=||!cancelled&&entered==barrier.current()&&service_epoch==service_gate.epoch()&&
                         closing!=Some(epoch)&&view.as_ref().is_some_and(|v|v.generation==epoch&&
                           request["run"].as_u64().is_some_and(|run|v.observations.live(run)));
-                    let key_reply=keys.handle(session,&request,media.capturing(),can_start);
-                    if cmd=="practice_start" && let Ok(Some(start))=&key_reply && let Some(v)=view.as_ref() {
-                        v.observations.publish(start);
-                    }
+                    let key_reply=keys.handle(session,&request,media.capturing(),view.as_ref().map(|v|v.observations.as_ref()),can_start);
                     if had_source&&!keys.has_context(){tell(&view,keys.profile());}
                     if let Some(value)=key_reply?{return Ok(value);}
                     if let Some(value) = peer.handle(

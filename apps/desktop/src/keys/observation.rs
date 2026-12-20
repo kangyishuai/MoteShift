@@ -1,5 +1,6 @@
 //! Front-window observation cancellation and completion decisions.
 //! No OS calls or device queries run while the ingress lock is held.
+use moteshift_core::practice::gate::{Gate, Stop};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -12,94 +13,74 @@ pub(super) fn stop_matches(request: &Value, run: u64, epoch: &str) -> bool {
             None => request["discard"] == true,
         }
 }
+/// A matching cancellation takes effect before queueing the command.
 #[derive(Default)]
-struct Stops {
-    requested: u64,
-    withdrawn: bool,
-    started: u64,
-    epoch: Option<String>,
-    stop: Option<bool>,
-}
-
-/// Per-window ingress. A matching cancellation is effective even when the
-/// ordinary IPC queue is full or a native start has not yet returned.
-#[derive(Default)]
-pub(crate) struct ObservationGate(std::sync::Mutex<Stops>);
+pub(crate) struct ObservationGate(std::sync::Mutex<Gate>);
 
 impl ObservationGate {
-    fn state(&self) -> std::sync::MutexGuard<'_, Stops> {
+    fn state(&self) -> std::sync::MutexGuard<'_, Gate> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
-    pub(crate) fn request(&self, request: &Value) -> bool {
-        let Some(run) = request["run"].as_u64().filter(|id| *id > 0) else {
+    // Never let a rejected or malformed queued start displace a valid
+    // request. A matching stop still bypasses ordinary queue capacity.
+    pub(crate) fn incoming(&self, request: &Value, admitted: bool) -> bool {
+        const MAX_JS_INTEGER: u64 = 9_007_199_254_740_991;
+        if request["type"] == "practice_start"
+            && (!admitted
+                || !["seq", "run"].iter().all(|k| {
+                    request[*k]
+                        .as_u64()
+                        .is_some_and(|v| (1..=MAX_JS_INTEGER).contains(&v))
+                })
+                || request["inventory"]
+                    .as_str()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .is_none())
+        {
+            return false;
+        }
+        self.request(request)
+    }
+    pub(super) fn request(&self, request: &Value) -> bool {
+        let Some(run) = request["run"].as_u64() else {
             return false;
         };
-        let mut s = self.state();
         if request["type"] == "practice_start" && request["confirmed"] == true {
-            if run > s.requested {
-                s.requested = run;
-                s.withdrawn = false;
-            }
+            self.state().queue(run);
             return false;
         }
         if request["type"] != "practice_stop" {
             return false;
         }
-        let discard = request["discard"] == true;
-        let early = discard && request.get("epoch").is_none();
-        // The next queued start may be withdrawn while the previous
-        // observer is still stopping. The two decisions must not compete.
-        if run != s.started {
-            if run == s.requested && early && !s.withdrawn {
-                s.withdrawn = true;
-                return true;
-            }
-            return false;
-        }
-        if !early
-            && !s
-                .epoch
-                .as_ref()
-                .is_some_and(|epoch| stop_matches(request, run, epoch))
-        {
-            return false;
-        }
-        if s.stop
-            .is_some_and(|already_discard| already_discard || !discard)
-        {
-            return false;
-        }
-        s.stop = Some(discard);
-        true
+        // Explicit null or a wrong type cannot act like an omitted epoch.
+        let epoch = match request.get("epoch") {
+            Some(Value::String(id)) => Some(id.as_str()),
+            None => None,
+            _ => return false,
+        };
+        let action = if request["discard"] == true {
+            Stop::Discard
+        } else {
+            Stop::Review
+        };
+        self.state().request_stop(run, epoch, action)
     }
-    // The event loop calls this only once the previous observer has left.
-    pub(crate) fn begin(&self, run: u64) -> bool {
-        let mut s = self.state();
-        if run <= s.started || run != s.requested || s.withdrawn {
-            return false;
-        }
-        s.started = run;
-        s.epoch = None;
-        s.stop = None;
-        true
+    pub(crate) fn begin(&self, run: u64, free: bool) -> bool {
+        self.state().begin(run, free)
     }
-    pub(crate) fn publish(&self, start: &Value) {
-        let mut s = self.state();
-        if start["run"] == s.started
-            && s.started != 0
-            && s.epoch.is_none()
-            && let Some(epoch) = start["epoch"].as_str()
-        {
-            s.epoch = Some(epoch.to_owned());
+    pub(super) fn publish(&self, start: &Value) -> bool {
+        if let (Some(run), Some(epoch)) = (start["run"].as_u64(), start["epoch"].as_str()) {
+            return self.state().publish(run, epoch);
         }
+        false
     }
     pub(crate) fn live(&self, run: u64) -> bool {
-        let s = self.state();
-        run != 0 && run == s.started && s.stop.is_none()
+        self.state().live(run)
     }
     pub(super) fn pending(&self) -> Option<(u64, bool)> {
-        let s = self.state();
-        s.stop.map(|discard| (s.started, discard))
+        self.state()
+            .pending()
+            .map(|(run, step)| (run, step == Stop::Discard))
     }
 }
 
@@ -146,6 +127,38 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn rejected_starts_never_displace_a_waiting_attempt() {
+        let gate = ObservationGate::default();
+        let first =
+            json!({"type":"practice_start","run":7,"seq":12,"inventory":"3","confirmed":true});
+        let next =
+            json!({"type":"practice_start","run":8,"seq":13,"inventory":"3","confirmed":true});
+        assert!(!gate.incoming(&first, true));
+        assert!(!gate.incoming(&next, false));
+        for (field, bad) in [
+            ("seq", json!(null)),
+            ("run", json!(u64::MAX)),
+            ("seq", json!(0)),
+            ("confirmed", json!(false)),
+            ("inventory", json!("invalid")),
+        ] {
+            let mut broken = next.clone();
+            broken[field] = bad;
+            assert!(!gate.incoming(&broken, true));
+        }
+        assert!(gate.begin(7, true));
+        assert!(gate.publish(&json!({"run":7,"epoch":"first"})));
+        assert!(gate.incoming(
+            &json!({"type":"practice_stop","run":7,"epoch":"first"}),
+            false
+        ));
+        assert!(!gate.incoming(&next, true));
+        assert!(!gate.begin(8, false));
+        assert_eq!(gate.pending(), Some((7, false)));
+        assert!(!gate.incoming(&next, true));
+        assert!(!gate.begin(8, true));
+    }
+    #[test]
     fn queued_stops_are_bound_to_the_published_epoch_or_pending_start() {
         let start = json!({"type":"practice_start","run":7,"confirmed":true});
         let pending = json!({"type":"practice_stop","run":7,"discard":true});
@@ -153,13 +166,13 @@ mod tests {
         assert!(!gate.request(&pending));
         assert!(!gate.request(&start));
         assert!(gate.request(&pending));
-        assert!(!gate.begin(7));
+        assert!(!gate.begin(7, true));
         gate.publish(&json!({"run":7,"epoch":"current"}));
         assert_eq!(gate.pending(), None);
         assert!(!gate.request(&pending));
         let gate = ObservationGate::default();
         assert!(!gate.request(&start));
-        assert!(gate.begin(7));
+        assert!(gate.begin(7, true));
         gate.publish(&json!({"run":7,"epoch":"current"}));
         for id in [json!("old"), json!(null), json!(""), json!(7)] {
             for discard in [false, true] {
@@ -181,7 +194,7 @@ mod tests {
         for early in [true, false] {
             let gate = ObservationGate::default();
             gate.request(&json!({"type":"practice_start","confirmed":true,"run":7}));
-            assert!(gate.begin(7));
+            assert!(gate.begin(7, true));
             gate.publish(&json!({"run":7,"epoch":"current"}));
             let stop = json!({"type":"practice_stop","run":7,"epoch":"current"});
             if early {
@@ -193,7 +206,7 @@ mod tests {
                 assert!(gate.request(&stop));
             }
             assert_eq!(gate.pending(), Some((7, false)));
-            assert!(!gate.begin(8));
+            assert!(!gate.begin(8, true));
         }
     }
     #[test]
@@ -201,14 +214,14 @@ mod tests {
         let gate = ObservationGate::default();
         let start = json!({"type":"practice_start","confirmed":true,"run":7});
         gate.request(&start);
-        assert!(gate.begin(7));
+        assert!(gate.begin(7, true));
         gate.publish(&json!({"run":7,"epoch":"first"}));
         // A natural expiry needs no cancellation to prevent a second start.
         gate.request(&start);
         assert!(gate.live(7));
-        assert!(!gate.begin(7));
+        assert!(!gate.begin(7, true));
         gate.request(&json!({"type":"practice_start","confirmed":true,"run":8}));
-        assert!(gate.begin(8));
+        assert!(gate.begin(8, true));
         gate.request(&json!({"type":"practice_stop","run":7,"epoch":"first"}));
         gate.publish(&json!({"run":8,"epoch":"second"}));
         assert!(gate.live(8));
@@ -221,7 +234,7 @@ mod tests {
         for early in [false, true] {
             let gate = ObservationGate::default();
             gate.request(&json!({"type":"practice_start","run":5,"confirmed":true}));
-            assert!(gate.begin(5));
+            assert!(gate.begin(5, true));
             let discard = json!({"type":"practice_stop","run":5,"discard":true});
             if early {
                 assert!(gate.request(&discard));

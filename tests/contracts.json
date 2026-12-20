@@ -2252,6 +2252,141 @@
         "reviews": 1,
         "unconfirmed": 0
       }
+    },
+    {
+      "id": "observe-early",
+      "rule": "panel",
+      "scenario": "T01",
+      "context": "在启动获准前撤回本轮",
+      "setup": "observation",
+      "events": [
+        "queue_a",
+        "abandon_a",
+        "begin_a",
+        "publish_a"
+      ],
+      "expect": {
+        "admissions": 0,
+        "published": 0,
+        "prioritized": 1,
+        "pending_run": 0,
+        "discard": 0
+      }
+    },
+    {
+      "id": "observe-cancel",
+      "rule": "panel",
+      "scenario": "T01",
+      "context": "已开始核对，在向页面确认之前撤回",
+      "setup": "observation",
+      "events": [
+        "queue_a",
+        "begin_a",
+        "abandon_a",
+        "publish_a",
+        "review_a"
+      ],
+      "expect": {
+        "admissions": 1,
+        "published": 0,
+        "prioritized": 1,
+        "pending_run": 1,
+        "discard": 1
+      }
+    },
+    {
+      "id": "observe-next",
+      "rule": "panel",
+      "scenario": "T29",
+      "context": "停止正在观察的一轮，随后撤回下一轮",
+      "setup": "observation",
+      "events": [
+        "queue_a",
+        "begin_a",
+        "publish_a",
+        "review_a",
+        "queue_b",
+        "abandon_b"
+      ],
+      "expect": {
+        "admissions": 1,
+        "published": 1,
+        "prioritized": 2,
+        "pending_run": 1,
+        "discard": 0
+      }
+    },
+    {
+      "id": "observe-reversed",
+      "rule": "panel",
+      "scenario": "T29",
+      "context": "先撤回下一轮，再核对原来一轮的停止",
+      "setup": "observation",
+      "events": [
+        "queue_a",
+        "begin_a",
+        "publish_a",
+        "queue_b",
+        "abandon_b",
+        "review_a"
+      ],
+      "expect": {
+        "admissions": 1,
+        "published": 1,
+        "prioritized": 2,
+        "pending_run": 1,
+        "discard": 0
+      }
+    },
+    {
+      "id": "observe-busy",
+      "rule": "panel",
+      "scenario": "T03",
+      "context": "忙时拒绝开始，恢复空闲也不能重用已被拒绝的编号",
+      "setup": "observation",
+      "events": [
+        "queue_a",
+        "begin_a",
+        "publish_a",
+        "queue_b",
+        "busy_b",
+        "review_a",
+        "queue_b",
+        "begin_b"
+      ],
+      "expect": {
+        "admissions": 1,
+        "published": 1,
+        "prioritized": 1,
+        "pending_run": 1,
+        "discard": 0
+      }
+    },
+    {
+      "id": "observe-reused",
+      "rule": "panel",
+      "scenario": "T03",
+      "context": "前一轮已释放，向后一轮注入旧停止和错误标识",
+      "setup": "observation",
+      "events": [
+        "queue_a",
+        "begin_a",
+        "publish_a",
+        "review_a",
+        "queue_b",
+        "begin_b",
+        "publish_b",
+        "review_a",
+        "mismatch_b",
+        "review_b"
+      ],
+      "expect": {
+        "admissions": 2,
+        "published": 2,
+        "prioritized": 2,
+        "pending_run": 2,
+        "discard": 0
+      }
     }
   ]
 }
