@@ -119,6 +119,7 @@ function draftNotice(){
         (waiting?'':btn(t.conflict?'compareDrafts':'checkDraft',t.conflict?'比较两版':'重新核对','refresh','chip'))+'</div>';
 }
 function paintDraftNotice(){
+    showLetterStatus();
     const box=$('#draftStatus');
     if(!box)return;
     box.hidden=!reconciliation||state.private||state.locked;box.innerHTML=draftNotice();
@@ -160,18 +161,19 @@ function draftProtected(data){
     }
     return protectHistory(data);
 }
-async function changeDraft(operation,params){
+async function changeDraft(operation,params,letter=null){
     draftReady();
-    if(!draftVisible()||pendingRecall||templateSync||$('#editor')?.value!==draftText(state.draft))
+    const visible=()=>letter?letterCurrent(letter):draftVisible()&&$('#editor')?.value===draftText(state.draft);
+    if(!visible()||pendingRecall||templateSync)
         throw Error('请回到当前语音草稿，重新核对');
     const r=draftEnvelope(params);
     if(r.before!==state.draft||r.edit!==state.edit||numberStamp(r.editorView)==null)throw Error('原稿已改变，请重新查看');
     const query=draftQuery(operation,r);
     const t={query,sending:true,...reviewedEdit(operation,r)};
     const ctx=contextVersion,view=activeView,user=userEdit,focus=focusCycle,owner=dialogCommit,modal=dom.dialog.open;
-    const same=()=>reconciliation===t&&draftVisible()&&ctx===contextVersion&&view===activeView&&user===userEdit&&
+    const same=()=>reconciliation===t&&visible()&&ctx===contextVersion&&view===activeView&&user===userEdit&&
         focus===focusCycle&&dom.dialog.open===modal&&owner===dialogCommit&&state.revision===r.revision&&state.edit===r.edit&&
-        state.draft===r.before&&state.editorView===r.editorView&&$('#editor')?.value===draftText(r.before);
+        state.draft===r.before&&state.editorView===r.editorView;
     reconciliation=t;paintDraftNotice();
     let reply;
     try{reply=await api(operation,r);}catch(e){t.reason=e.message;}
@@ -179,13 +181,19 @@ async function changeDraft(operation,params){
     t.sending=false;
     const fromMedia=operation==='voice_adopt'||operation==='voice_group_adopt';
     const data=fromMedia&&reply?{...reply,draft:reply.text}:reply;
-    if(same()&&reviewedResult(t,data)){
+    if(same()&&reviewedResult(t,data)&&(!letter||letterReceipt(letter,data.letter))){
         holdInput(t,false);reconciliation=null;
+        if(letter){
+            letterView=null;clearTimeout(letter.timer);dismiss();
+            peerState(data.letter.peer);
+            showLocalEdit(data);go('voice');notify('来稿已放入本机草稿，可以撤回。');return;
+        }
         if(fromMedia)adoptResult(data);
         else showLocalEdit(data);
         if(operation==='undo_draft')notify(rememberedRange?'已撤回并恢复原选区':'已撤回轻遥上一次放入的文字');
         return;
     }
+    if(letter)t.expected=null;
     paintDraftNotice();
     // The owning dialog closes when its commit returns. A successor dialog
     // or another page must not be dismissed or redrawn by this reply.
@@ -206,7 +214,8 @@ function draftCheckShape(t,data){
 }
 async function reconcileEditor(){
     const t=reconciliation;
-    if(!t||t.sending||t.reading||t.conflict||!draftVisible()||dom.dialog.open)return;
+    const visible=()=>draftVisible()||t?.query.operation==='peer_adopt'&&letterHere();
+    if(!t||t.sending||t.reading||t.conflict||!visible()||dom.dialog.open)return;
     const ctx=contextVersion,view=activeView,focus=focusCycle,editor=state.editorView,edit=state.edit,revision=state.revision;
     if(t.query.editorView!==editor){forgetDraftRecovery();paintDraftNotice();return;}
     t.reading=true;paintDraftNotice();
@@ -214,14 +223,14 @@ async function reconcileEditor(){
     if(reconciliation!==t)return;
     t.reading=false;
     if(draftProtected(data))return;
-    if(!draftVisible()||dom.dialog.open||ctx!==contextVersion||view!==activeView||focus!==focusCycle||
+    if(!visible()||dom.dialog.open||ctx!==contextVersion||view!==activeView||focus!==focusCycle||
         edit!==state.edit||revision!==state.revision||editor!==state.editorView){
         paintDraftNotice();
-        if(draftVisible()&&!dom.dialog.open)queueMicrotask(reconcileEditor);
+        if(visible()&&!dom.dialog.open)queueMicrotask(reconcileEditor);
         return;
     }
     if(!draftCheckShape(t,data)){
-        paintDraftNotice();notify('暂时未能核对，请稍后点「重新核对」。',true);return;
+        paintDraftNotice();notify(page==='peer'?'请到语音草稿重新核对上次操作。':'暂时未能核对，请稍后点「重新核对」。',true);return;
     }
     const known=reviewedResult(t,data);
     const unchanged=t.query.edit===data.edit;

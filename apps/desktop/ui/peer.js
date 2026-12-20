@@ -9,6 +9,7 @@ const peerActive=()=>!!taskLink||peers.roster||peers.offering||peers.receiving||
 const peerName=()=>peers.other?.name||'另一台电脑';
 const peerSummary=()=>peers.roster?'本机控制 · 临时待办 · '+peerName():peers.selected?((peers.textOnly?'仅传草稿 · ':'本机操作 · 已连接 ')+peerName()):peers.receiving?'正接收 '+peerName():peers.sending?'正在连接':peers.offering?'配对中':'仅控制本机';
 function peerClear(){
+    closeLetter();letterPending=false;
     closeTaskLink();
     revokePageReception();
     sharingList=null;windowGrantPending=null;peers={};cards=[];peerReview="";peerVersion++;clearTimeout(peerTimer);peerConfirm='';
@@ -18,7 +19,16 @@ function peerReady(){
 }
 function peerState(info){
     if(!info||info.type!=='peer'||!state||state.locked||state.private)return;
+    if(info.observation!=null||lastPeerRead>0n){
+        const n=numberStamp(info.observation);
+        if(n==null||n<=lastPeerRead)return;
+        lastPeerRead=n;
+    }
     if(!acceptTaskLink(info))return;
+    if(info.incoming&&(!peerReady()||peerAway||document.hidden||!document.hasFocus())){
+        letterPending=true;return;
+    }
+    letterUpdate(info);
     if(!info.receiving?.pages)revokePageReception();
     if(info.interfaces)cards=info.interfaces;
     if(sharingList&&!info.listing){sharingList=null;dismiss();}
@@ -126,8 +136,7 @@ function peer(){
     }else if(p.receiving){
         body='<section class="panel stack"><div class="spread"><h2>正在接收</h2>'+badge('本机仍有控制权','good')+'</div>'+
             '<p>'+h([p.receiving.text?'接收文字草稿':'',p.receiving.pages?'允许轻遥页面切换':''].filter(Boolean).join(' · '))+'</p>'+
-            (p.incoming?'<div class="panel inset"><h3>来自 '+h(peerName())+' 的文字</h3><p class="limit">'+h(p.incoming.text)+'</p></div>'+
-                '<div class="actions">'+btn('peerDiscard','丢弃')+btn('peerAdopt','放入本机草稿','note','primary')+'</div>':
+            (p.incoming?incomingCard(p.incoming):
                 '<p class="small">保持轻遥在前台。在发送端选「仅传草稿」或「更多控制」。停止时会清空未采用的来稿。</p>')+'</section>';
     }else if(p.selected&&!p.textOnly&&p.choices?.length){
         body='<section class="panel"><div class="spread"><h2>切换「'+h(peerName())+'」的窗口</h2>'+badge('一次有效','good')+'</div>'+
@@ -140,7 +149,7 @@ function peer(){
             (p.selected.text?'<div class="split"></div><div class="spread"><h3>当前草稿</h3>'+jump('voice','编辑')+'</div><p class="limit">'+
                 h(state.draft||'暂无文字，先准备草稿。')+'</p><div class="actions">'+btn('peerPreview','核对并传送','send','primary',state.draft.trim()?'':'disabled')+'</div>':'')+'</section>';
     }else{
-        body='<section class="panel stack"><h2>选择方向</h2><div class="cols">'+peerInterface()+peerAddress()+'</div>'+
+        body='<section id="peerSetup" data-source="'+h(p.other?.print)+'" data-mine="'+h(p.mine?.print)+'" data-view="'+activeView+'" data-revision="'+state.revision+'" class="panel stack"><h2>选择方向</h2><div class="cols">'+peerInterface()+peerAddress()+'</div>'+
             '<p class="small">先在接收端选择权限并开启接收。发送端如同时使用 UU 或其他远控软件，请选「仅传草稿」。</p>'+
             '<div class="cols">'+peerGrant('grantText','本机接收文字到收件区')+peerGrant('grantPages','允许对方切换轻遥页面')+'</div>'+
             '<div class="actions">'+btn('peerReceive','本机接收','download')+btn('peerPrepare','刷新网卡','refresh','quiet')+'</div>'+
@@ -150,7 +159,8 @@ function peer(){
             (state.monitored?'<div class="actions">'+btn('offerRoster','选择本机待办','agents')+btn('readRoster','查看对方待办','peer')+'</div>':'<p class="alert">请先启用系统锁定保护。</p>')+'</section>'+
             '<section class="panel">'+row('pickWindows','windows','允许对方切一次窗口','先在本机选择窗口并起短名。单独授权，最多两分钟。','','violet')+'</section>';
     }
-    return head+'<div class="stack">'+status+note+body+'</div>';
+    const help=letterNotice();
+    return head+'<div class="stack">'+status+note+'<div id="letterStatus" role="status" '+(help?'':'hidden')+'>'+help+'</div>'+body+'</div>';
 }
 
 const routes=()=>({local:$('#peerLocal')?.value,remote:$('#peerAddress')?.value.trim(),fingerprint:peers.other?.print});
@@ -311,10 +321,7 @@ function peerActions(){
         ...rosterActions(),
         peerStop:async()=>{
             if(taskLink)return stopTaskLink();
-            if(peers.incoming){
-                confirmDialog('停止并清空来稿','<p>这段文字还没放入草稿。停止后将清空它。</p>','停止并丢弃',()=>peerDo('stop'),true);
-                return;
-            }
+            if(peers.incoming)return stopIncoming();
             peerConfirm='';await peerDo('stop');
         },
         peerForget:()=>peerApproval('forget',{},'移除本机配对','<p>停止双机操作并删除本机保存的配对身份。对方以后必须与本机重新配对，未采用的来稿会清除。</p>','停止并移除',true),
@@ -351,17 +358,6 @@ function peerActions(){
                     await peerDo('confirm',{token:data.token,control,confirmed:true});
                 });
         },
-        peerAdopt:()=>{
-            const offer=peers.incoming,body=state.draft;
-            confirmDialog('放入本机草稿','<p class="limit">'+h(offer.text)+'</p><p>'+(body?'追加到当前草稿末尾':'作为一份新草稿')+'，不会向其他应用输入。</p>','放入草稿',
-                async()=>{
-                    await peerDo('adopt',{token:offer.token,before:body,confirmed:true});
-                    state=await api('snapshot');go('voice');
-                });
-        },
-        peerDiscard:()=>{
-            const token=peers.incoming.token;
-            confirmDialog('丢弃来稿','<p>从本机收件区清除这段文字。</p>','丢弃',()=>peerDo('discard',{token}),true);
-        }
+        refreshLetter:checkLetter,peerAdopt:b=>reviewLetter(b,true),peerDiscard:b=>reviewLetter(b,false)
     };
 }

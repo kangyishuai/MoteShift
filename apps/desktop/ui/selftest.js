@@ -494,6 +494,13 @@ async function checkLocalView(){
     check(!pageControls({...pageGrant,textOnly:true})&&!pageControls({...pageGrant,textOnly:undefined})&&pageControls(pageGrant).includes('sendPage'),'peer-text-only');
     await denied('peer_page',{direction:'next',control:'round',revision:state.revision,confirmed:true});
     await denied('peer_prepare',{revision:state.revision});
+    for(const type of ['peer_stop_letter','peer_letter_review','peer_discard','peer_adopt']){
+        await denied(type,{...draftEnvelope({}),token:'f'.repeat(32),approval:'e'.repeat(32),take:true,expected:'synthetic'});
+    }
+    const letterSample={key:{token:'a'.repeat(32),expected:'空白 <button>',source:{name:'合成',print:'x',local:'a',remote:'b'}}};
+    const currentMail={receiving:{text:true},other:{name:'合成',print:'x'},local:'a',remote:'b',incoming:{token:'a'.repeat(32),text:'空白 <button>'}};
+    check(letterMatches(letterSample,currentMail)&&!letterMatches(letterSample,{...currentMail,other:{name:'合成',print:'y'}}),'letter-scope');
+    check(!incomingCard(currentMail.incoming).includes('空白 <button>'),'letter-escape');
     for(const what of ['begin','preview','start','propose','mark','local']){
         await denied('peer_roster_'+what,{id:'fixture',confirmed:true,revision:state.revision});
     }
