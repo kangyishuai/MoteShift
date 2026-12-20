@@ -15,7 +15,8 @@
       "expect": {
         "panel": 1,
         "background_enter": 0,
-        "submit": 0
+        "submit": 0,
+        "confirm_hint": 1
       }
     },
     {
@@ -274,7 +275,8 @@
       "expect": {
         "new_upload": 0,
         "late_delivery": 0,
-        "host_submit": 0
+        "host_submit": 0,
+        "hotkey_trigger": 1
       }
     },
     {
@@ -296,7 +298,8 @@
         "late_delivery": 0,
         "host_submit": 1,
         "reported_sent": 1,
-        "claimed_recall": 0
+        "claimed_recall": 0,
+        "hotkey_trigger": 1
       }
     },
     {
@@ -348,7 +351,9 @@
       "expect": {
         "batches": 1,
         "early_write": 0,
-        "wrong_recipient": 0
+        "wrong_recipient": 0,
+        "shared_batches": 1,
+        "old_draft": 1
       }
     },
     {
@@ -366,7 +371,9 @@
       "expect": {
         "batches": 1,
         "early_write": 0,
-        "wrong_recipient": 0
+        "wrong_recipient": 0,
+        "shared_batches": 1,
+        "old_draft": 1
       }
     },
     {
@@ -384,7 +391,9 @@
       "expect": {
         "shared_batches": 0,
         "wrong_recipient": 0,
-        "early_write": 0
+        "early_write": 0,
+        "batches": 2,
+        "old_draft": 1
       }
     },
     {
@@ -402,7 +411,9 @@
       "expect": {
         "shared_batches": 0,
         "wrong_recipient": 0,
-        "early_write": 0
+        "early_write": 0,
+        "batches": 2,
+        "old_draft": 1
       }
     },
     {
@@ -420,7 +431,9 @@
       "expect": {
         "shared_batches": 0,
         "wrong_recipient": 0,
-        "early_write": 0
+        "early_write": 0,
+        "batches": 2,
+        "old_draft": 1
       }
     },
     {
@@ -438,7 +451,9 @@
       "expect": {
         "shared_batches": 0,
         "wrong_recipient": 0,
-        "early_write": 0
+        "early_write": 0,
+        "batches": 2,
+        "old_draft": 1
       }
     },
     {
@@ -459,7 +474,8 @@
         "revived_batch": 0,
         "old_draft": 0,
         "old_history": 0,
-        "wrong_recipient": 0
+        "wrong_recipient": 0,
+        "batches": 1
       }
     },
     {
@@ -475,7 +491,8 @@
       ],
       "expect": {
         "wrong_recipient": 0,
-        "auto_write": 0
+        "auto_write": 0,
+        "old_draft": 1
       }
     },
     {
@@ -495,7 +512,8 @@
         "retries": 0,
         "wake": 0,
         "append": 0,
-        "blocked_sessions": 1
+        "blocked_sessions": 1,
+        "host_receipts": 1
       }
     },
     {
@@ -515,7 +533,8 @@
         "wake": 0,
         "append": 0,
         "blocked_sessions": 1,
-        "other_allowed": 1
+        "other_allowed": 1,
+        "host_receipts": 1
       }
     },
     {
@@ -536,7 +555,8 @@
         "new_submit": 0,
         "retries": 0,
         "wake": 0,
-        "append": 0
+        "append": 0,
+        "host_receipts": 1
       }
     },
     {
@@ -563,7 +583,8 @@
         "wake": 0,
         "append": 0,
         "waking_query": 0,
-        "other_allowed": 1
+        "other_allowed": 1,
+        "host_receipts": 1
       }
     },
     {
@@ -708,7 +729,8 @@
         "new_submit": 0,
         "retries": 0,
         "wake": 0,
-        "append": 0
+        "append": 0,
+        "host_receipts": 1
       }
     },
     {
@@ -852,7 +874,8 @@
         "new_submit": 0,
         "retries": 0,
         "wake": 0,
-        "append": 0
+        "append": 0,
+        "host_receipts": 1
       }
     },
     {
@@ -1204,7 +1227,8 @@
         "commit_editor"
       ],
       "expect": {
-        "editor_writes": 0
+        "editor_writes": 0,
+        "old_draft": 1
       }
     },
     {
@@ -1219,7 +1243,8 @@
         "commit_editor"
       ],
       "expect": {
-        "editor_writes": 0
+        "editor_writes": 0,
+        "old_draft": 1
       }
     },
     {
@@ -1234,7 +1259,8 @@
         "commit_editor"
       ],
       "expect": {
-        "editor_writes": 1
+        "editor_writes": 1,
+        "old_draft": 1
       }
     },
     {
@@ -1249,7 +1275,8 @@
         "commit_editor"
       ],
       "expect": {
-        "editor_writes": 1
+        "editor_writes": 1,
+        "old_draft": 1
       }
     },
     {
@@ -2237,7 +2264,7 @@
       "id": "practice-orphan",
       "rule": "panel",
       "scenario": "T01",
-      "context": "正常结束可以复查缺松开的计数，不能以下一轮的松开补齐",
+      "context": "正常结束可复查缺松开的计数。同一轮停止后才到的松开不能补齐",
       "setup": "practice",
       "events": [
         "press",

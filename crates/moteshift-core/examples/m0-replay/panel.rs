@@ -1,4 +1,4 @@
-use super::{Counts, Result, increment};
+use super::{Counts, Result, increment, watch};
 use moteshift_core::input::{Binding, Edge, Isolation, Panel, Route};
 
 /// Synthetic native window and UU pass-through. A candidate adapter must
@@ -12,12 +12,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     }
     if matches!(setup, "source" | "private_list") {
         use moteshift_core::input::{Opening, Origin, opening};
-        let mut counts = Counts::from([
-            ("named", 0),
-            ("generic", 0),
-            ("private", 0),
-            ("suppressed", 0),
-        ]);
+        let mut counts = Counts::new();
         let mut down = None;
         for input in events {
             match *input {
@@ -31,6 +26,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                         "up_b" => Origin::App(2),
                         _ => Origin::Unknown,
                     };
+                    watch(&mut counts, &["named", "suppressed", "generic", "private"]);
                     let key = match opening(start, end, setup == "private_list") {
                         Opening::Suppress => "suppressed",
                         Opening::General => "generic",
@@ -51,11 +47,12 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
             vec![1, 2]
         };
         let mut permit = moteshift_core::input::WindowPermit::offer(choices).ok_or("fixture")?;
-        let mut result = Counts::from([("selected", 0), ("wrong_window", 0), ("requested", 0)]);
+        let mut result = Counts::new();
         let mut live = true;
         for event in events {
             match *event {
                 "select_a" | "select_b" => {
+                    watch(&mut result, &["selected"]);
                     if permit.reserve(if *event == "select_a" { 1 } else { 2 }) {
                         increment(&mut result, "selected");
                     }
@@ -63,6 +60,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 "revoke" => live = false,
                 "refocus" => live = true,
                 "commit" => {
+                    watch(&mut result, &["requested", "wrong_window"]);
                     if let Some(slot) = permit.take(live) {
                         increment(&mut result, "requested");
                         if slot != 1 {
@@ -93,13 +91,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     if setup == "panel_open" {
         panel.open(isolation);
     }
-    let mut observed = Counts::from([
-        ("panel", 0),
-        ("background_enter", 0),
-        ("remote_enter", 0),
-        ("submit", 0),
-        ("target_enter", 0),
-    ]);
+    let mut observed = Counts::new();
     let mut intended_panel = setup == "panel_open";
     for event in events {
         let edge = match *event {
@@ -113,12 +105,13 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 continue;
             }
             "panel_hit" => {
-                if observed["panel"] != 1 {
+                if observed.get("panel") != Some(&1) {
                     return Err("expected a prior physical selection");
                 }
                 continue;
             }
             "request_confirm" | "stale_panel_action" => {
+                watch(&mut observed, &["panel"]);
                 if panel.enabled() {
                     increment(&mut observed, "panel");
                 }
@@ -129,6 +122,17 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
             "release" => Edge::Up,
             _ => return Err("unknown panel event"),
         };
+        watch(&mut observed, &["panel"]);
+        if edge != Edge::Up {
+            if intended_panel {
+                watch(
+                    &mut observed,
+                    &["background_enter", "remote_enter", "submit"],
+                );
+            } else {
+                watch(&mut observed, &["target_enter"]);
+            }
+        }
         match panel.edge(source, edge) {
             Route::Panel => increment(&mut observed, "panel"),
             Route::Native if edge != Edge::Up => {
@@ -152,7 +156,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
 fn practice(events: &[&str]) -> Result<Counts> {
     use moteshift_core::practice::{Completion, Practice};
     let mut sample = Practice::new(1, 500).ok_or("invalid practice setup")?;
-    let mut result = Counts::from([("reviews", 0), ("unconfirmed", 0)]);
+    let mut result = Counts::new();
     let mut same = true;
     for (i, event) in events.iter().enumerate() {
         let now = (i as u64) * 50;
@@ -175,8 +179,12 @@ fn practice(events: &[&str]) -> Result<Counts> {
                     *event != "lost",
                     *event != "interrupted",
                 );
-                if sample.active() && end == Completion::Uncertain {
-                    increment(&mut result, "unconfirmed");
+                watch(&mut result, &["reviews"]);
+                if sample.active() {
+                    watch(&mut result, &["unconfirmed"]);
+                    if end == Completion::Uncertain {
+                        increment(&mut result, "unconfirmed");
+                    }
                 }
                 if sample.finish(end, same) {
                     increment(&mut result, "reviews");
@@ -197,7 +205,7 @@ fn practice(events: &[&str]) -> Result<Counts> {
 fn observation(events: &[&str]) -> Result<Counts> {
     use moteshift_core::practice::gate::{Gate, Stop};
     let mut gate = Gate::default();
-    let mut result = Counts::from([("admissions", 0), ("published", 0), ("prioritized", 0)]);
+    let mut result = Counts::new();
     for event in events {
         let (op, which) = event.rsplit_once('_').ok_or("missing practice run")?;
         let (run, epoch) = match which {
@@ -208,11 +216,13 @@ fn observation(events: &[&str]) -> Result<Counts> {
         match op {
             "queue" => gate.queue(run),
             "begin" | "busy" => {
+                watch(&mut result, &["admissions"]);
                 if gate.begin(run, op == "begin") {
                     increment(&mut result, "admissions");
                 }
             }
             "publish" => {
+                watch(&mut result, &["published"]);
                 if gate.publish(run, epoch) {
                     increment(&mut result, "published");
                 }
@@ -223,6 +233,7 @@ fn observation(events: &[&str]) -> Result<Counts> {
                     "mismatch" => (Some("unrelated"), Stop::Review),
                     _ => (Some(epoch), Stop::Review),
                 };
+                watch(&mut result, &["prioritized"]);
                 if gate.request_stop(run, id, action) {
                     increment(&mut result, "prioritized");
                 }

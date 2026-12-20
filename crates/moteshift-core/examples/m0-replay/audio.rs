@@ -1,5 +1,5 @@
 //! Synthetic PCM and an independent mock endpoint. No host or audio I/O.
-use super::{Counts, Result, increment};
+use super::{Counts, Result, increment, watch};
 use moteshift_core::audio::{
     Frame, HostMode, Mode, Receiver, Sender, State, Stream, permits_payload,
 };
@@ -48,6 +48,9 @@ impl Path {
     }
 
     fn upload(&mut self, counts: &mut Counts) -> bool {
+        if self.revoked {
+            watch(counts, &["new_upload"]);
+        }
         let Some(frame) = self.tx.upload(ORIGINAL) else {
             return false;
         };
@@ -58,12 +61,16 @@ impl Path {
     }
 
     fn read(&mut self, counts: &mut Counts) -> bool {
+        if self.revoked {
+            watch(counts, &["late_delivery"]);
+        }
         let Some(frame) = self.rx.deliver(self.now) else {
             return false;
         };
         if self.revoked {
             increment(counts, "late_delivery");
         }
+        watch(counts, &["tail_words"]);
         if frame.pcm[319] == -500 {
             increment(counts, "tail_words");
         }
@@ -76,10 +83,11 @@ fn standby(events: &[&str]) -> Result<Counts> {
     use std::time::{Duration, Instant};
     let mut now = Instant::now();
     let mut permit = Wait::new(90000, now)?;
-    let mut counts = Counts::from([("ready", 0), ("first_audio", 0), ("accepted", 0)]);
+    let mut counts = Counts::new();
     for event in events {
         match *event {
             "ready" => {
+                watch(&mut counts, &["ready"]);
                 if permit.change("ready", now) {
                     increment(&mut counts, "ready");
                 }
@@ -89,6 +97,7 @@ fn standby(events: &[&str]) -> Result<Counts> {
                 permit.change("starting", now);
             }
             "first_frame" => {
+                watch(&mut counts, &["first_audio"]);
                 if permit.change("listening", now) {
                     increment(&mut counts, "first_audio");
                 }
@@ -97,6 +106,7 @@ fn standby(events: &[&str]) -> Result<Counts> {
                 permit.change("cancelled", now);
             }
             "sealed_pcm" => {
+                watch(&mut counts, &["accepted"]);
                 if permit.seal(now) {
                     increment(&mut counts, "accepted");
                 }
@@ -111,12 +121,7 @@ fn computer(events: &[&str]) -> Result<Counts> {
     use std::time::{Duration, Instant};
     let mut now = Instant::now();
     let mut take = Take::arm(now);
-    let mut counts = Counts::from([
-        ("starts", 0),
-        ("drains", 0),
-        ("accepted", 0),
-        ("discarded", 0),
-    ]);
+    let mut counts = Counts::new();
     for name in events {
         let event = match *name {
             "begin" => Event::Begin,
@@ -140,6 +145,7 @@ fn computer(events: &[&str]) -> Result<Counts> {
             }
             _ => return Err("unknown computer input event"),
         };
+        watch(&mut counts, &["starts", "drains", "accepted", "discarded"]);
         match take.apply(event, now) {
             Effect::Open => increment(&mut counts, "starts"),
             Effect::Drain => increment(&mut counts, "drains"),
@@ -154,12 +160,7 @@ fn computer(events: &[&str]) -> Result<Counts> {
 fn live(events: &[&str]) -> Result<Counts> {
     use moteshift_core::live::{Effect, Event, Order};
     let mut order = Order::default();
-    let mut counts = Counts::from([
-        ("packets", 0),
-        ("previews", 0),
-        ("offers", 0),
-        ("discarded", 0),
-    ]);
+    let mut counts = Counts::new();
     for e in events {
         let next = match *e {
             "frame" => Event::Frame,
@@ -170,6 +171,7 @@ fn live(events: &[&str]) -> Result<Counts> {
             "cancel" => Event::Cancel,
             _ => return Err("unknown stream event"),
         };
+        watch(&mut counts, &["packets", "previews", "offers", "discarded"]);
         match order.apply(next) {
             Effect::Write => increment(&mut counts, "packets"),
             Effect::Preview => increment(&mut counts, "previews"),
@@ -186,30 +188,29 @@ fn launch(events: &[&str]) -> Result<Counts> {
     use std::time::{Duration, Instant};
     let mut now = Instant::now();
     let mut pending = Handoff::offer(now);
-    let mut counts = Counts::from([
-        ("bound", 0),
-        ("handed_over", 0),
-        ("stopped", 0),
-        ("wrong_attempt", 0),
-    ]);
+    let mut counts = Counts::new();
     for e in events {
         match *e {
             "bind" => {
+                watch(&mut counts, &["bound"]);
                 if pending.bind("take", 2, now) {
                     increment(&mut counts, "bound");
                 }
             }
             "accept" => {
+                watch(&mut counts, &["handed_over"]);
                 if pending.accept("take", 2, now) {
                     increment(&mut counts, "handed_over");
                 }
             }
             "old_attempt" => {
+                watch(&mut counts, &["wrong_attempt"]);
                 if pending.accept("take", 1, now) {
                     increment(&mut counts, "wrong_attempt");
                 }
             }
             "other_job" => {
+                watch(&mut counts, &["wrong_attempt"]);
                 if pending.accept("other", 2, now) {
                     increment(&mut counts, "wrong_attempt");
                 }
@@ -218,6 +219,7 @@ fn launch(events: &[&str]) -> Result<Counts> {
             "last_second" => pending.restrict(now + Duration::from_secs(1)),
             "credential_delay" => now += Duration::from_secs(2),
             "cancel" => {
+                watch(&mut counts, &["stopped", "wrong_attempt"]);
                 if let Some((job, n)) = pending.cancel() {
                     increment(
                         &mut counts,
@@ -239,12 +241,7 @@ fn launch(events: &[&str]) -> Result<Counts> {
 // or native hardware, so no such counters are asserted by these cases.
 fn soundcheck(events: &[&str]) -> Result<Counts> {
     use moteshift_core::soundcheck::{Check, Event, Reading, Stage};
-    let mut counts = Counts::from([
-        ("authorizations", 0),
-        ("reports", 0),
-        ("nonzero", 0),
-        ("retired", 0),
-    ]);
+    let mut counts = Counts::new();
     let mut test = Check::default();
     let sample = Reading {
         packets: 4,
@@ -286,6 +283,10 @@ fn soundcheck(events: &[&str]) -> Result<Counts> {
             _ => return Err("unknown sound check step"),
         };
         let before = test.stage();
+        watch(
+            &mut counts,
+            &["authorizations", "reports", "nonzero", "retired"],
+        );
         let after = test.apply(now, current, event);
         if after != before {
             match after {
@@ -314,11 +315,12 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     if setup == "remote_handoff" {
         let mut current = 1;
         let mut take = moteshift_core::audio::RemoteTake::new(current);
-        let mut counts = Counts::from([("accepted", 0), ("refused", 0)]);
+        let mut counts = Counts::new();
         for event in events {
             match *event {
                 "inventory_change" => current += 1,
                 "seal_pcm" => {
+                    watch(&mut counts, &["accepted", "refused"]);
                     let key = if take.accept(current) {
                         "accepted"
                     } else {
@@ -346,22 +348,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
         now: 0,
         revoked: false,
     };
-    let mut results = Counts::from([
-        ("new_upload", 0),
-        ("late_delivery", 0),
-        ("mixed_frame", 0),
-        ("drafts", 0),
-        ("tail_words", 0),
-        ("opened", 0),
-        ("closed", 0),
-        ("premature_stop", 0),
-        ("host_submit", 0),
-        ("reported_sent", 0),
-        ("host_handoff", 0),
-        ("hotkey_trigger", 0),
-        ("forbidden_payload", 0),
-        ("forwarded_secret", 0),
-    ]);
+    let mut results = Counts::new();
     let host = match setup {
         "buffered" => {
             path.begin()?;
@@ -399,6 +386,12 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 while path.read(&mut results) {}
             }
             "final" | "late_final" => {
+                watch(&mut results, &["drafts"]);
+                if path.revoked {
+                    // Probe the independent receiver before testing the
+                    // late final. The sender cannot revoke a queued frame.
+                    path.read(&mut results);
+                }
                 if path.tx.accept_final(ORIGINAL) {
                     if !path.revoked && !path.rx.finish(ORIGINAL, 8, path.now) {
                         return Err("receiver has unresolved audio");
@@ -428,6 +421,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 path.read(&mut results);
             }
             "start_next" => {
+                watch(&mut results, &["mixed_frame"]);
                 if !path.tx.start(NEXT, Mode::Hold)
                     || !path.rx.open(NEXT, path.now + 1, path.now + 301)
                 {
@@ -461,6 +455,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
             "confirm_direct" => confirmed = true,
             "choose_host" => confirmed = false,
             "start_external" | "request_dictation" => {
+                watch(&mut results, &["hotkey_trigger", "host_handoff"]);
                 let mode = host.ok_or("missing external mode")?;
                 if mode.may_trigger(confirmed) {
                     path.begin()?;
@@ -477,6 +472,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 }
             }
             "release_owned_key" => {
+                watch(&mut results, &["host_submit"]);
                 if owned && prefix && host == Some(HostMode::Direct) {
                     increment(&mut results, "host_submit");
                 }
@@ -484,7 +480,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 path.read(&mut results);
             }
             "host_sent" => {
-                if results["host_submit"] == 0 {
+                if results.get("host_submit").copied().unwrap_or(0) == 0 {
                     return Err("receipt lacks host delivery");
                 }
                 increment(&mut results, "reported_sent");
@@ -500,6 +496,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 }
             }
             "elapsed_15s" => {
+                watch(&mut results, &["premature_stop"]);
                 path.now += 15_000;
                 if path.tx.state() != State::Recording {
                     increment(&mut results, "premature_stop");
@@ -511,6 +508,7 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
                 }
             }
             "redirect_307" | "redirect_308" => {
+                watch(&mut results, &["forbidden_payload", "forwarded_secret"]);
                 if permits_payload(1, 2, true) {
                     increment(&mut results, "forbidden_payload");
                     increment(&mut results, "forwarded_secret");
