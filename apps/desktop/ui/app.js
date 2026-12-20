@@ -17,7 +17,7 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const urgentAudio=new Map();
 function native(type,data={}){
-    const key=type==='voice_unlist'?data.list:type==='voice_cancel'?data.job:['live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','history_drop','prompt_drop'].includes(type)?data.token:['task_command_drop','task_window_drop'].includes(type)?data.owner:null;
+    const key=type==='voice_unlist'?data.list:type==='voice_cancel'?data.job:['live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','history_drop','prompt_drop'].includes(type)?data.token:['task_command_drop','task_window_drop','task_open_drop'].includes(type)?data.owner:null;
     if(!key)return postNative(type,data,false);
     const id=type+'-'+key;
     if(urgentAudio.has(id))return urgentAudio.get(id);
@@ -29,9 +29,9 @@ function native(type,data={}){
 }
 const postNative=(type,data,retire)=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','history_drop','prompt_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
+    const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','history_drop','prompt_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_open_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
     if(!retire&&!['practice_stop','routine_stop','player_stop','speech_stop','emergency','lock','task_abort'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
-    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:['voice_adopt','voice_group_adopt','undo_draft','correct_apply','draft_check','draft'].includes(type)?6000:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
+    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:['voice_adopt','voice_group_adopt','undo_draft','correct_apply','draft_check','draft','task_open_prepare','task_open_confirm'].includes(type)?6000:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
     calls.set(id,{resolve,reject,timeout});
     window.ipc.postMessage(JSON.stringify({...data,inventory:inventoryVersion.toString(),type,seq:id}));
 });
@@ -132,6 +132,7 @@ function confirmDialog(name,body,accept,run,destructive=false,owner=null){
     if(restoreView&&owner!=='restore')dropRestore();
     cancelPendingVoice();clearWordConsent();
     if(rehearsal&&owner!=='rehearsal')endRehearsal();
+    if(appOpening&&owner!=='open-app')cancelOpening();
     if(taskWindow&&owner!=='task-window')forgetTaskWindow();
     if(inventoryFollow&&owner!=='inventory')endInventory();
     if(batterySheet&&owner!=='battery')closeBattery();
@@ -149,12 +150,12 @@ function confirmDialog(name,body,accept,run,destructive=false,owner=null){
     if(!dom.dialog.open)dom.dialog.showModal();
     newDialogFocus();
 }
-function dismiss(){closeTemplate();closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
-dom.dialog.addEventListener('cancel',()=>{closeTemplate();closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
+function dismiss(){closeTemplate();closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(appOpening)cancelOpening();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
+dom.dialog.addEventListener('cancel',()=>{closeTemplate();closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(appOpening)cancelOpening();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
     closeTemplate();closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();forgetFlowSheet();dropEquipment();
-    if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();
+    if(rehearsal)endRehearsal();if(appOpening)cancelOpening();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();
     if(commandPanel)closeCommand();
     if(livePrompt)closeLivePrompt();
     focusCycle++;cancelGestures();
@@ -210,7 +211,7 @@ function render(){
     let inner=locking?empty('lock','正在请求停止','等待本机确认，请勿继续操作。'):state.locked?empty('lock','轻遥已锁定','自定义动作和录音已暂停。系统仍可能响应遥控器原键。',lockedHelp()):
         ({home,remote,windows,agents,voice,settings,peer,routines,players,pointer,cable})[page]();
     dom.page.innerHTML='<div class="wrap">'+peerBanner()+layerMark()+inner+'</div>';
-    if(!state.locked&&page==='agents')paintTasks();
+    if(!state.locked&&page==='agents'){paintTasks();bindLaunchRows();}
     if(!state.locked&&page==='pointer')bindWindowRows($$('#page [data-action=pointChoose]'),pointing.windows,'id');
     if(!state.locked&&page==='peer')bindWindowRows($$('#page [data-action=chooseWindow]'),peers.choices,'pos',true);
     if(!state.locked&&page==='remote')paintInventory();
@@ -237,9 +238,10 @@ function go(key){
     if(page==='peer'&&key!=='peer'&&(windowGrantPending||peers.offering||peers.sharing?.length||peers.choices?.length)){
         windowGrantPending=null;peerDo('stop').catch(report);
     }
-    if(page==='agents'){if(key!==page)abortTask();clearTasks();}
+    if(page==='agents'){if(key!==page)abortTask();clearTasks(true);}
     cancelGestures();
     dismiss();page=key;activeView++;
+    if(page==='agents')installed={};
     render();dom.page.scrollTop=0;dom.page.focus({preventScroll:true});
     if(state.locked)return;
     if(page==='voice'||page==='agents')syncTemplate();
@@ -249,7 +251,7 @@ function go(key){
     if(page==='windows')listWindows().catch(report);
     if(page==='peer'&&peerReady())peerDo('state').catch(report);
     if(page==='routines')listRoutines().catch(report);
-    if(page==='agents'){apps().catch(report);loadBoard().catch(report);}
+    if(page==='agents'&&!state.private){apps().catch(report);loadBoard().catch(report);remindOpening();}
 }
 let refreshCycle=0;
 async function refresh(){
@@ -326,21 +328,31 @@ function remote(){
         btn('viewBattery','查看电量','refresh','',state.private||batterySheet?'disabled':'')+jump('settings','检查权限')+'</div></div>'+inventoryPanel()+'</section></div>';
 }
 async function apps(){
-    const gen=activeView;
-    const data=await api('apps');
-    if(gen!==activeView)return;
-    installed=data.installed;
-    if($('#agentLaunchers'))$('#agentLaunchers').innerHTML=agentLaunchers();
+    const gen=activeView,turn=++appRead,ctx=contextVersion,rev=state.revision;
+    if(page!=='agents'||state.locked||state.private)return;
+    const data=await api('apps').catch(()=>null);
+    if(turn!==appRead||gen!==activeView||ctx!==contextVersion||rev!==state.revision||state.private||state.locked||page!=='agents')return;
+    installed=data?.installed||{};
+    if($('#agentLaunchers')){$('#agentLaunchers').innerHTML=agentLaunchers();bindLaunchRows();}
+    if(dom.dialog.open&&$('#openIdentity')){
+        const b=dom.dialog.querySelector('[data-action=taskOpen]');
+        const source=launchRows.get(b);
+        if(source)b.disabled=installed[source.choice.app]!==true;
+    }
 }
 function agentLaunchers(){
-    return Object.entries(agentNames).map(([k,v])=>
-        row('launch','agents',v,installed[k]?'打开应用':'未找到应用','data-key="'+k+'" '+(installed[k]?'':'disabled'),'violet')).join('');
+    if(state.private)return '<p>隐私模式暂停查看和打开助手。</p>';
+    return Object.entries(openNames()).map(([k,v])=>
+        row('launch','agents',v,installed[k]?'核对并打开应用':'未找到或不可用','data-key="'+k+'" '+(installed[k]?'':'disabled'),'violet')).join('');
 }
 
 function agents(){
     return title('助手','先找到正在等你的会话，再决定下一步。',btn('promptNew','新建提示词','plus','',state.private?'disabled':''))+
+        '<p role="status" class="'+(appUncertain?'alert':'tip')+'" id="openOutcome" '+(appOutcome&&!state.private?'':'hidden')+'>'+h(state.private?'':appOutcome)+'</p>'+
         '<section id="taskArea" class="panel">'+taskRows()+'</section><div class="spacer"></div>'+
-        '<div class="cols"><section class="panel"><h2>本机应用</h2><div id="agentLaunchers">'+agentLaunchers()+'</div></section>'+
+        '<div class="cols"><section class="panel"><div class="spread"><h2>本机应用</h2>'+
+        btn('reloadApps','刷新','refresh','quiet chip',state.private?'disabled':'')+'</div>'+
+        '<div id="agentLaunchers">'+agentLaunchers()+'</div></section>'+
         '<div class="stack">'+promptPanel()+'</div></div>';
 }
 function voice(){
@@ -456,7 +468,7 @@ const actions={
     },true),
     ...switchActions(),
     equipmentSource:()=>audioSettings('general'),equipmentService:()=>audioSettings('service'),equipmentCable:()=>audioSettings('cable'),
-    guide:inspectGuide,guideNext,help:b=>openSystemSetting(b.dataset.key),launch:async b=>{await api('launch',{app:b.dataset.key});notify('已请求打开应用');},
+    guide:inspectGuide,guideNext,help:b=>openSystemSetting(b.dataset.key),launch:openAssistant,reloadApps:apps,
     ...layerActions(),
     timing:()=>saveKeyPart('timing',()=>update({double_ms:Number($('#double').value),hold_ms:Number($('#hold').value)})),
     generalSave:()=>update({theme:$('#theme').value,scale:Number($('#scale').value),microphone:$('#mic').value,reduce_motion:$('#motion').checked}),

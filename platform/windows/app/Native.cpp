@@ -448,18 +448,25 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
     if(kind==L"targetCopy"&&check)return copyText(std::wstring(request.GetNamedString(L"text")),check);
     if(kind==L"copy")return copyText(std::wstring(request.GetNamedString(L"text")));
     if(kind==L"export" || kind==L"import")return fileDialog(request,kind==L"export",check);
-    if(kind==L"apps"){
-        JsonObject installed,out;
-        for(const auto& item:appPaths)
-            installed.SetNamedValue(item.first,JsonValue::CreateBooleanValue(!executable(item.first).empty()));
-        out.SetNamedValue(L"installed",installed);
+    if(kind==L"appIdentity"||kind==L"openReviewedApp"){
+        const auto origin=GetForegroundWindow();
+        if(!isFront()||!request.HasKey(L"private"))return error(L"请先核对前台和私密清单");
+        const auto path=executable(std::wstring(request.GetNamedString(L"app")));
+        launchers::ApplicationFile file;
+        if(path.empty()||!file.inspect(path)||excluded(path.c_str(),fs::path(path).stem().wstring(),request.GetNamedArray(L"private"))||
+           !isFront()||origin!=GetForegroundWindow())return error(L"无法核对这个应用，或已列入私密清单");
+        if(kind==L"appIdentity"){
+            JsonObject info;put(info,L"path",path);put(info,L"stamp",file.stamp);return info;
+        }
+        if(!check||request.GetNamedBoolean(L"link",true)||request.HasKey(L"reference")||
+           path!=std::wstring(request.GetNamedString(L"path"))||file.stamp!=std::wstring(request.GetNamedString(L"stamp")))
+            return error(L"应用或用途已变化，请重新核对");
+        auto out=launchers::startFile(path,check,origin);
+        if(!out.HasKey(L"error")){
+            out.SetNamedValue(L"requested",JsonValue::CreateBooleanValue(true));
+            out.SetNamedValue(L"linked",JsonValue::CreateBooleanValue(false));
+        }
         return out;
-    }
-    if(kind==L"launch"||kind==L"open_task"){
-        auto file=executable(std::wstring(request.GetNamedString(L"app")));
-        if(file.empty())return error(L"未找到此应用");
-        return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",file.c_str(),nullptr,nullptr,SW_NORMAL))>32?
-            done():error(L"应用启动失败");
     }
     if(kind==L"help"){
         auto key=request.GetNamedString(L"key");

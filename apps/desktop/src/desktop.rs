@@ -89,6 +89,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/task-window.js"),
     "\n",
+    include_str!("../ui/locate.js"),
+    "\n",
     include_str!("../ui/dsh.js"),
     "\n",
     include_str!("../ui/claude.js"),
@@ -499,6 +501,7 @@ fn open_view(
                                 | "task_abort"
                                 | "task_command_drop"
                                 | "task_window_drop"
+                                | "task_open_drop"
                                 | "task_watch_cancel"
                                 | "task_watch_stop"
                                 | "task_watch_end"
@@ -1535,6 +1538,17 @@ pub fn launch() -> Result<()> {
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
                     return;
                 }
+                if cmd=="task_watch_cancel"{
+                    // The scoped notice was retired at IPC entry. A late
+                    // acknowledgement must not cancel a new app review.
+                    inbox.expire(session);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));return;
+                }
+                if cmd=="task_open_drop"{
+                    inbox.drop_open(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
                 if cmd=="task_window_drop"{
                     inbox.drop_window(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
@@ -1642,6 +1656,28 @@ pub fn launch() -> Result<()> {
                     };
                     tell(&view,match reply{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
                     return;
+                }
+                if cmd=="apps"{
+                    let result=crate::inbox::Inbox::available_apps(session);
+                    tell(&view,match result{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
+                    return;
+                }
+                if matches!(cmd,"task_open_prepare"|"task_open_confirm"){
+                    let result=if cancelled||closing==Some(epoch)||service_epoch!=service_gate.epoch()||before||
+                        keys.deadline().is_some()||!media.command_ready()||cable.deadline().is_some()||
+                        pointer.deadline().is_some()||players.deadline().is_some()||actions.deadline().is_some(){
+                        inbox.drop_open(&request);
+                        Err("请先结束验键、听写、双机或控制操作")
+                    }else{
+                        let actions=barrier.clone();
+                        let services=service_gate.clone();
+                        inbox.open_request(session,&request,move||entered==actions.current()&&service_epoch==services.epoch())
+                    };
+                    tell(&view,match result{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
+                    return;
+                }
+                if !matches!(cmd,"task_list"|"task_hints"|"snapshot"|"voice_state"|"key_profile"|"shortcut_state"){
+                    inbox.forget_open();
                 }
                 // These local requests must see existing work before the
                 // generic input router retires an incompatible mode.

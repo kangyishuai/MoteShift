@@ -19,6 +19,22 @@ async function checkLocalView(){
     for(const cmd of ['windows','leave_windows','focus','switch_list','switch_focus','pointer_list','pointer_action']){
         await denied(cmd,{confirmed:true,read:true,revision:state.revision,id:'offline'});
     }
+    {
+        const baseOpen={config:state.revision,editorView:state.editorView,choice:{app:'codex',link:false,task:null}};
+        await denied('launch',{app:'codex'});
+        await denied('task_open',{id:'test',revision:1});
+        const openingId=newOpenOwner();
+        check(/^open-[0-9a-f]{32}$/.test(openingId)&&newOpenOwner()!==openingId,'opening-address');
+        await denied('task_open_prepare',{...baseOpen,owner:openingId,review:true});
+        await api('task_open_drop',{owner:openingId});
+        await denied('task_open_confirm',{...baseOpen,owner:'open-'+'a'.repeat(32),confirmed:true});
+        check(Object.values((await api('apps')).installed).every(v=>!v),'app-check-offline');
+        const taskStub={id:'stub',revision:1,provider:'codex',reference:'item',title:'示例',state:'unknown',project:'项目'};
+        const choice=openChoice('codex',taskStub);
+        check(choice.link===(state.platform==='macos')&&!openChoice('codex',{...taskStub,pinned:true}).link&&
+            !openChoice('codex').link&&!sameOpening(choice,{...choice,extra:'a'}),'local-app-intent');
+        check(openingMatches({choice},{items:[taskStub]})&&!openingMatches({choice},{items:[{...taskStub,revision:2}]}),'app-original-task');
+    }
     await checkDictionaryBridge(check,denied);
     await checkRestoreBridge(check,denied);
     await checkHistoryBridge(check,denied);

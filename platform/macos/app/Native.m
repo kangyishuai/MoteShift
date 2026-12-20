@@ -475,32 +475,44 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     if([cmd isEqual:@"windows"]||[cmd isEqual:@"peerWindows"])return @{@"items":listWindows(r[@"private"],nil)};
     if([cmd isEqual:@"peerPin"]||[cmd isEqual:@"peerFocus"])return sharedWindow(r,check);
     if([cmd isEqual:@"switchFocus"])return focusTarget(r,check);
-    if([cmd isEqual:@"apps"]){
-        NSMutableDictionary *state=[NSMutableDictionary dictionary];
-        for (NSString *name in knownApps()) state[name]=msFlag(appURL(name)!=nil);
-        return @{@"installed":state};
-    }
-    if([cmd isEqual:@"launch"]||[cmd isEqual:@"open_task"]){
-        NSURL *url=appURL(r[@"app"]);
-        if(!url)return fail(@"未找到这个应用");
-        if([cmd isEqual:@"open_task"] && [r[@"app"] isEqual:@"codex"]){
+    if([cmd isEqual:@"appIdentity"]||[cmd isEqual:@"openReviewedApp"]){
+        NSWindow *source=NSApp.keyWindow;
+        NSString *provider=r[@"app"];
+        if(!practiceFocus()||![provider isKindOfClass:NSString.class]||!knownApps()[provider])
+            return fail(@"请回到轻遥前台核对应用");
+        NSURL *url=appURL(provider).URLByResolvingSymlinksInPath;
+        NSDictionary *live=launchIdentity(url);
+        NSBundle *bundle=url?[NSBundle bundleWithURL:url]:nil;
+        NSString *name=[bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"];
+        if(![name isKindOfClass:NSString.class]||!name.length)name=url.lastPathComponent.stringByDeletingPathExtension;
+        if(!live[@"stamp"]||![knownApps()[provider] containsObject:bundle.bundleIdentifier]||
+           excludedApplication(bundle.bundleIdentifier,name,bundle.executableURL.path,url.path,r[@"private"])||
+           !practiceFocus()||source!=NSApp.keyWindow)return fail(@"无法核对这个应用，或已列入私密清单");
+        if([cmd isEqual:@"appIdentity"])return live;
+        if(![r[@"path"] isEqual:live[@"path"]]||![r[@"stamp"] isEqual:live[@"stamp"]])
+            return fail(@"应用已变化，请重新核对");
+        NSURL *link=nil;
+        if([r[@"link"] isEqual:@YES]){
             NSString *ref=r[@"reference"];
-            if(![ref isKindOfClass:NSString.class] || ref.length!=36 || ![[NSUUID alloc] initWithUUIDString:ref])
-                return fail(@"会话编号无效");
-            NSURL *link=[NSURL URLWithString:[@"codex://threads/" stringByAppendingString:ref]];
-            if(!link || ![knownApps()[@"codex"] containsObject:[NSBundle bundleWithURL:url].bundleIdentifier])
-                return fail(@"无法核对应用");
-            [NSWorkspace.sharedWorkspace openURLs:@[link] withApplicationAtURL:url
-                configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:^(NSRunningApplication *app,NSError *error){
+            if(![provider isEqual:@"codex"]||![ref isKindOfClass:NSString.class]||ref.length!=36||
+               ![[NSUUID alloc] initWithUUIDString:ref])return fail(@"会话编号无效");
+            link=[NSURL URLWithString:[@"codex://threads/" stringByAppendingString:ref]];
+            if(!link)return fail(@"无法生成会话链接");
+        }else if(![r[@"link"] isEqual:@NO]||r[@"reference"])return fail(@"请重新核对用途");
+        NSWorkspaceOpenConfiguration *config=[NSWorkspaceOpenConfiguration configuration];
+        if(!practiceFocus()||source!=NSApp.keyWindow||!check||!check())return fail(@"打开请求已失效");
+        if(link){
+            [NSWorkspace.sharedWorkspace openURLs:@[link] withApplicationAtURL:url configuration:config
+                completionHandler:^(NSRunningApplication *app,NSError *error){
                 if(error || !app)emitEvent(@{@"type":@"error",@"message":@"系统未能打开会话链接"});
             }];
-            return @{@"linked":@YES};
+        }else{
+            [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:config
+                completionHandler:^(NSRunningApplication *app,NSError *error){
+                if(error || !app)emitEvent(@{@"type":@"error",@"message":@"系统未能打开应用"});
+            }];
         }
-        [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:[NSWorkspaceOpenConfiguration configuration]
-            completionHandler:^(NSRunningApplication *app,NSError *error){
-            if(error || !app)emitEvent(@{@"type":@"error",@"message":@"系统未能打开应用"});
-        }];
-        return ok();
+        return @{@"requested":@YES,@"linked":msFlag(link!=nil)};
     }
     if([cmd isEqual:@"copy"]||[cmd isEqual:@"targetCopy"]){
         NSString *body=r[@"text"];

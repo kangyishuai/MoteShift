@@ -57,13 +57,14 @@ function resetTaskView(){
 }
 function coverTaskView(){
     if(page!=='agents')return;
+    if(appOpening)invalidateOpening(appOpening);
     resetTaskView();boardCovered=true;
     if($('#taskArea'))$('#taskArea').innerHTML=taskRows();
 }
 function revealTaskView(){
     if(!boardCovered||page!=='agents'||document.hidden||!document.hasFocus())return;
     boardCovered=false;
-    paintTasks();
+    apps().catch(report);paintTasks();remindOpening();
 }
 window.addEventListener('focus',revealTaskView);
 document.addEventListener('visibilitychange',()=>document.hidden?coverTaskView():revealTaskView());

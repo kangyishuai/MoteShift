@@ -2,6 +2,8 @@
 mod command;
 mod forms;
 mod models;
+#[cfg(any(target_os = "macos", windows))]
+mod navigation;
 mod observe;
 mod permissions;
 #[cfg(any(target_os = "macos", windows))]
@@ -51,17 +53,40 @@ impl Abort {
             g.gate.cancel();
         }
     }
+    // Commit exactly one scoped request at the native handoff. Do not
+    // hold this lock across a request to the OS.
+    #[cfg(any(target_os = "macos", windows))]
+    fn consume_navigation(&self, owner: &str, prefix: &str) -> bool {
+        if !owner.starts_with(prefix) {
+            return false;
+        }
+        let Ok(mut guard) = self.0.lock() else {
+            return false;
+        };
+        let Some(p) = guard.take_if(|p| p.owner.as_deref() == Some(owner)) else {
+            return false;
+        };
+        let valid = p.gate.valid();
+        p.gate.cancel();
+        valid
+    }
+
     pub fn incoming(&self, r: &Value) {
-        if r["type"] == "task_command_drop" || r["type"] == "task_window_drop" {
-            let window = r["type"] == "task_window_drop";
+        let prefix = match r["type"].as_str() {
+            Some("task_command_drop") => Some("command-"),
+            Some("task_window_drop") => Some("window-"),
+            Some("task_open_drop") => Some("open-"),
+            _ => None,
+        };
+        if let Some(prefix) = prefix {
             if let Some(active) = self
                 .0
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .take_if(|p| {
-                    p.owner.as_ref().is_some_and(|owner| {
-                        owner.starts_with("window-") == window && r["owner"] == *owner
-                    })
+                    p.owner
+                        .as_ref()
+                        .is_some_and(|owner| owner.starts_with(prefix) && r["owner"] == *owner)
                 })
             {
                 active.gate.cancel();
@@ -187,6 +212,8 @@ pub struct Inbox {
     pub abort: Abort,
     #[cfg(any(target_os = "macos", windows))]
     window: Option<window::Picker>,
+    #[cfg(any(target_os = "macos", windows))]
+    opening: Option<navigation::Offer>,
     recent: BTreeMap<String, Seen>,
     catalog: Option<models::Snapshot>,
     forms: Option<Box<forms::Sheet>>,
@@ -258,6 +285,7 @@ impl Inbox {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn busy(&self) -> bool {
         self.choosing_window()
+            || self.opening.is_some()
             || self.running.is_some()
             || self.permit.is_some()
             || self.command.is_some()
@@ -268,7 +296,10 @@ impl Inbox {
     }
     pub fn invalidate(&mut self) {
         #[cfg(any(target_os = "macos", windows))]
-        self.forget_windows();
+        {
+            self.forget_windows();
+            self.forget_open();
+        }
         self.abort.stop();
         self.command = None;
         self.recent.clear();
@@ -311,7 +342,10 @@ impl Inbox {
 
     pub fn expire(&mut self, session: &Session) {
         #[cfg(any(target_os = "macos", windows))]
-        self.expire_window(session);
+        {
+            self.expire_window(session);
+            self.expire_open(session);
+        }
         self.expire_command(session);
         if self.forms.as_ref().is_some_and(|v| !v.valid(session)) {
             self.forms = None;
@@ -367,6 +401,7 @@ impl Inbox {
             .into_iter()
             .chain(self.permit.as_ref().map(|p| p.expires))
             .chain(self.window.as_ref().map(|p| p.deadline()))
+            .chain(self.opening.as_ref().map(|p| p.deadline()))
             .chain(self.command.as_ref().map(|v| v.gate.deadline()))
             .chain(self.observation.as_ref().map(|w| w.until))
             .chain(self.turn.as_ref().map(|w| w.until))
@@ -1047,14 +1082,7 @@ impl Inbox {
                 session.store.unbind_task(id, rev)?;
                 self.stop_watch(id);
             }
-            "task_open" => {
-                let (id, rev) = args(r)?;
-                let task = session.store.task(id, rev)?;
-                let bound = session.store.task_scope(&task)?.is_some();
-                return session
-                    .call(navigation(&task, bound, cfg!(target_os = "macos")))
-                    .map(Some);
-            }
+            "task_open" => return Err("请从任务详情重新核对打开方式"),
             "task_view_forms" => return self.show_forms(session, r).map(Some),
             "task_prepare" => return self.prepare(session, r).map(Some),
             "task_confirm" => self.confirm(session, r, dir, send)?,
