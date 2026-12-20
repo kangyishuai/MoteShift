@@ -35,9 +35,9 @@ function checklist(data,d){
         single?'查看键位':kind==='changed'?'重新检查':'蓝牙配对',single?'remote':kind==='changed'?'refresh':'pairing',single);
     if(single){
         const readMissing=mac&&d.read!==true;
-        add('前台按键',readMissing?accessLabel(d.eventAccess):'待练习',
-            readMissing?'读设备事件需要输入监控权限。普通窗口导航仍可以先试用。':'练习时分开统计窗口和遥控器。能收到按键不代表可以拦截原动作。',
-            readMissing?'输入监控':'去练习',readMissing?'read':'practice');
+        add(readMissing?'按键来源':'前台按键',readMissing?'输入监控 · '+accessLabel(d.eventAccess):'待练习',
+            readMissing?'要核对按键来源，先在访达中找到正在运行的轻遥，再把它拖入「输入监控」列表，手动打开开关。':'练习时分开统计窗口和遥控器。能收到按键不代表可以拦截原动作。',
+            readMissing?'打开输入监控':'去练习',readMissing?'read':'practice');
     }
     if(pc&&!mac)add('电脑麦克风','权限未检测',
         '在语音草稿中准备听写时再列出可选设备。没有合适的输入时，可在系统的麦克风隐私设置中核对。','去语音草稿','voice');
@@ -48,8 +48,8 @@ function checklist(data,d){
         const permission=single&&mac&&d.bluetooth!==true;
         add('遥控器麦克风',!single?'等待连接':permission?'蓝牙 · '+accessLabel(d.radioAccess):'待试用',
             !single?'连接后再试，或在设置中手动改为电脑麦克风。':permission?
-            '配对和允许轻遥使用蓝牙是两件事。可从本地试音单独申请蓝牙权限。':
-            '先核对识别服务。之后在语音草稿页准备听写，看到提示再按住语音键。',
+            '配对后还需要允许蓝牙访问。'+(data.monitored?'可从本地试音单独申请。':'请先核对会话保护。'):
+            '听写前请先核对识别服务。'+(data.monitored?'只想确认遥控器有没有声音，可以单独做本地试音。':''),
             permission?'蓝牙权限':'查看音源',permission?'bluetooth':'general');
     }
     if(single&&data.monitored)add('只试遥控器','可选检查',
@@ -88,12 +88,22 @@ async function inspectGuide(button){
     updateGuideState(observations);
     showGuide();
 }
+const inputGuideLinks=new WeakMap();
+function guideCard(card){
+    const lead='<div class="line"><b>'+h(card.title)+'</b>'+badge(card.flag,card.ready?'good':'')+
+        '</div><small>'+h(card.explain)+'</small>';
+    const open=btn('guideNext',card.button,'right','chip','data-key="'+h(card.action)+'"');
+    if(card.action!=='read')return '<section class="check-item"><div>'+lead+'</div>'+open+'</section>';
+    return '<section class="check-item" id="guideInput"><div>'+lead+runningBuild()+
+        '<div class="actions">'+btn('guideNext','在访达中显示轻遥','folder','chip','data-key="show_app"')+open+'</div>'+
+        '<small>返回后可再开「使用前检查」。不授权也能练习，普通键盘同样计入窗口一列。</small>'+
+        btn('guideNext','先练窗口按键','remote','chip','data-key="windowPractice"')+'</div></section>';
+}
 function showGuide(){
     const cards=checklist(state,device);
     if(!cards.length)return;
     const body='<div id="guide" class="stack"><p class="small">这里只看本机状态和已保存的设置，不录音，不发送测试请求。系统权限由你决定。</p>'+
-        cards.map(c=>'<section class="check-item"><div><div class="line"><b>'+h(c.title)+'</b>'+badge(c.flag,c.ready?'good':'')+
-            '</div><small>'+h(c.explain)+'</small></div>'+btn('guideNext',c.button,'right','chip','data-key="'+h(c.action)+'"')+'</section>').join('')+'</div>';
+        cards.map(guideCard).join('')+'</div>';
     confirmDialog('使用前检查',body,'重新检查',async()=>{
         const view=activeView,context=contextVersion;
         const cycle=focusCycle;
@@ -103,10 +113,32 @@ function showGuide(){
             showGuide();notify('已更新本机状态');
         }
     });
+    for(const b of $$('#guideInput button')){
+        inputGuideLinks.set(b,{key:b.dataset.key,label:b.textContent,view:activeView,ctx:contextVersion,
+            revision:state.revision,device:inventoryVersion});
+    }
+}
+function validGuideInput(b){
+    const prior=inputGuideLinks.get(b);
+    return !!prior&&b.isConnected&&!!$('#guideInput')?.contains(b)&&prior.key===b.dataset.key&&prior.label===b.textContent&&
+        prior.view===activeView&&prior.ctx===contextVersion&&prior.revision===state.revision&&prior.device===inventoryVersion&&
+        !state.locked&&!state.private&&state.platform==='macos'&&deviceKind(device)==='single'&&device.read!==true;
 }
 async function guideNext(b){
-    if(!b.isConnected||state.locked||!$('#guide')||!dom.dialog.open)return;
+    if(!b.isConnected||b.disabled||state.locked||!$('#guide')?.contains(b)||!dom.dialog.open||
+        !document.hasFocus()||document.hidden)return;
     const k=b.dataset.key;
+    if(inputGuideLinks.has(b)||['windowPractice','show_app','read'].includes(k)){
+        if(!validGuideInput(b))throw Error('条件已经变化，请重新检查');
+        if(k==='windowPractice'){practice();return;}
+        if(k!=='show_app'&&k!=='read')return;
+        const buttons=$$('#guideInput button');
+        for(const item of buttons)item.disabled=true;
+        try{await openSystemSetting(k);}
+        catch(error){if(validGuideInput(b)&&dom.dialog.open)throw error;}
+        finally{for(const item of buttons)if(item.isConnected)item.disabled=false;}
+        return;
+    }
     if(!checklist(state,device).some(c=>c.action===k))throw Error('条件已经变化，请重新检查');
     if(k==='refresh'){
         dom.dialog.querySelector('[data-action="accept"]')?.click();return;
@@ -140,7 +172,8 @@ async function openSystemSetting(key){
     const mac=state.platform==='macos';
     if(mac&&key==='show_app'){
         if(state.private)throw Error('请先退出隐私模式');
-        await api('help',{key});
+        try{await api('help',{key});}
+        catch{throw Error('未能在访达中定位。请核对是否从 MoteShift.app 启动，再回到轻遥重试。');}
         return;
     }
     const destinations=mac?{pairing:'系统设置 → 蓝牙',bluetooth:'隐私与安全性 → 蓝牙',accessibility:'隐私与安全性 → 辅助功能',

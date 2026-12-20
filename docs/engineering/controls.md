@@ -40,7 +40,9 @@
 
 若只有窗口计数、设备列为横线，先看「练习按键」或「设置 → 通用」。只有窗口事件时，键盘和遥控器的按放都可能计入。「重新检查权限」只更新设备信息，不开始观察，不清空同一连接的计数。如果有多份同名应用，先在[当前开发包](desktop.md)核对编号。打开访达或系统设置会让练习失焦并结束，临时计数不会保留。
 
-1. 在通用设置中点「在访达中显示」。轻遥按[当前应用包](https://developer.apple.com/documentation/foundation/bundle/bundleurl)向[访达请求选中](https://developer.apple.com/documentation/appkit/nsworkspace/activatefileviewerselecting(_:))。有多份同名程序时，保留这个窗口。直接运行开发二进制时没有可选中的应用包。
+检测到唯一一只候选遥控器且还不能读取来源时，也可以先打开「主页 → 使用前检查 → 按键来源」。这里有当前开发包编号、访达定位和输入监控入口。选择「先练窗口按键」可以暂时跳过授权。只会显示前台事件，普通键盘也计入。需要按来源核对时再按下列步骤操作。
+
+1. 点「在访达中显示轻遥」，也可以在通用设置中点「在访达中显示」。轻遥按[当前应用包](https://developer.apple.com/documentation/foundation/bundle/bundleurl)向[访达请求选中](https://developer.apple.com/documentation/appkit/nsworkspace/activatefileviewerselecting(_:))。有多份同名程序时，保留这个窗口。直接运行开发二进制时没有可选中的应用包。
 2. 打开「隐私与安全 → [输入监控](https://support.apple.com/zh-cn/guide/mac-help/mchl4cedafb6/mac)」。若当前应用不在列表中，可将选中的应用拖入列表或通过加号选择。系统权限由使用者自己开启。只需要练习窗口按键时可以不授权。轻遥不会修改系统开关。
 3. 系统若要求重开，确认使用的是刚才的版本。回到前台重新检查，再手动开始。新一轮开始后再按指定的键。上一轮按住或等待时按下的键先松开，不拆成两轮。
 

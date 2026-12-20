@@ -54,6 +54,7 @@ async function checkLocalView(){
     check(guideItems({asrStatus:'missing'}).some(i=>i.flag==='未选择'),'guide-missing');
     showGuide();
     check(!!$('#guide [data-key=pairing]')&&!$('#guide [data-key=practice]'),'guide-action');
+    checkAccessGuide(check);
     dismiss();
     soundPanel={};
     const soundKey=down=>voiceKey(new KeyboardEvent(down?'keydown':'keyup',{code:'F5',key:'F5',cancelable:true}),down);
@@ -1359,5 +1360,40 @@ function checkHomeHints(check){
         chosen=original.chosen;keySource=original.keySource;layer=original.layer;
         state.preferences=original.preferences;state.private=original.private;
         refreshHomeHints(true);
+    }
+}
+
+function checkAccessGuide(check){
+    const initial=state,original=device;
+    try{
+        state={...initial,platform:'macos'};
+        device={matched:true,count:1,read:false,eventAccess:'denied'};
+        showGuide();
+        const controls=$$('#guideInput button');
+        check(controls.map(b=>b.dataset.key).join(',')==='show_app,read,windowPractice'&&
+            controls.every(validGuideInput)&&$('#guideInput').innerText.includes('输入监控'),'guide-read-options');
+        const [finder,settings,practiceButton]=controls;
+        practiceButton.dataset.key='show_app';
+        check(!validGuideInput(practiceButton),'guide-input-relabel');
+        settings.textContent='其他入口';
+        check(!validGuideInput(settings),'guide-input-renamed');
+        device.read=true;
+        check(!validGuideInput(finder),'guide-input-granted');
+        showGuide();
+        check(!$('#guideInput')&&!!$('#guide [data-key=practice]')&&!checkRun,'guide-granted-is-idle');
+        device.read=false;
+        showGuide();
+        check(!validGuideInput(finder),'guide-input-detached');
+        for(const next of [{count:0,matched:false},{matched:true,count:2},{matched:true,count:1,inventory_complete:false}]){
+            device=next;showGuide();
+            check(!$('#guideInput'),'guide-input-scope');
+        }
+        device={matched:true,count:1,read:false};
+        state={...initial,platform:'windows'};
+        showGuide();check(!$('#guideInput'),'guide-input-windows');
+        state={...initial,platform:'macos',private:true};
+        showGuide();check(!$('#guideInput')&&!$('#guide .running-build'),'guide-input-private');
+    }finally{
+        state=initial;device=original;
     }
 }
