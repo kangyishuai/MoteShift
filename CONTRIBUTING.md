@@ -15,6 +15,8 @@ python3 -B tools/dev.py doctor
 python3 -B tools/dev.py check
 ```
 
+Linux CI 从 [Node.js 24.22.3 官方发布页](https://nodejs.org/en/blog/release/v24.22.3)锁定 x64 归档和 SHA-256，按[专用脚本](tools/ci_node.py)只取本次任务使用的 Node。完整检查仍验证启动程序的权限。不会修改共享运行器或本机已有安装。替换版本时同步发布页、下载地址、摘要和负例。移除这一步前须确认运行器已有可信的 Node。
+
 Windows 将 `python3` 换为 `py -3 -X utf8`。工具脚本只依赖标准库。若本机有可信的项目独立工具链，脚本可使用 `local/tools/cargo` 和 `local/tools/rustup`。CI 忽略该目录。首次按固定版本安装组件需要访问 Rust 发行站点。不要运行来源不明的本地二进制。
 
 ## 日常命令

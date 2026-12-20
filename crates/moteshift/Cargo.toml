@@ -12,6 +12,7 @@ moteshift-core = { path = "../moteshift-core" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 semver = "1.0.28"
+time = { version = "0.3.55", default-features = false, features = ["parsing"] }
 same-file = "1.0.6"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled","fallible_uint"] }
 url = "2.5"

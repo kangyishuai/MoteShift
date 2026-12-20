@@ -2,6 +2,7 @@
 mod command;
 mod forms;
 mod models;
+mod observe;
 #[cfg(any(target_os = "macos", windows))]
 mod window;
 use crate::session::Session;
@@ -103,21 +104,6 @@ struct Seen {
     runtime: codex::Runtime,
 }
 
-struct ClaudeStatus {
-    origin: Origin,
-    info: claude::Status,
-    until: Instant,
-}
-impl ClaudeStatus {
-    fn valid(&self, s: &Session) -> bool {
-        !s.private_context()
-            && s.monitored
-            && s.view == self.origin.view
-            && s.revision == self.origin.config
-            && Instant::now() < self.until
-            && claude::allowed(&s.preferences.private_apps)
-    }
-}
 struct LastTurn {
     origin: Origin,
     info: codex::Turn,
@@ -134,7 +120,7 @@ impl LastTurn {
 
 struct Permit {
     task: Task,
-    claude: Option<Box<claude::Query>>,
+    lookup: Option<observe::Request>,
     models: Option<models::Read>,
     switch: Option<Box<models::Switch>>,
     gate: Gate,
@@ -204,7 +190,7 @@ pub struct Inbox {
     catalog: Option<models::Snapshot>,
     forms: Option<Box<forms::Sheet>>,
     turn: Option<LastTurn>,
-    claude: Option<ClaudeStatus>,
+    observation: Option<observe::Observation>,
     enrollment: Option<Enrollment>,
     watch: Option<Watch>,
     command: Option<command::Offer>,
@@ -243,7 +229,7 @@ pub enum Completion {
     Models(Result<Box<models::Snapshot>>),
     Forms(Result<Box<forms::Sheet>>),
     Turn(Origin, Instant, Result<codex::Turn>),
-    Claude(Origin, Instant, Result<claude::Status>),
+    Observation(Origin, Instant, Result<observe::Reading>),
 }
 
 fn navigation(task: &Task, bound: bool, mac: bool) -> Value {
@@ -285,7 +271,7 @@ impl Inbox {
         self.abort.stop();
         self.command = None;
         self.recent.clear();
-        self.claude = None;
+        self.observation = None;
         self.turn = None;
         self.forms = None;
         self.catalog = None;
@@ -329,8 +315,8 @@ impl Inbox {
         if self.forms.as_ref().is_some_and(|v| !v.valid(session)) {
             self.forms = None;
         }
-        if self.claude.as_ref().is_some_and(|w| !w.valid(session)) {
-            self.claude = None;
+        if self.observation.as_ref().is_some_and(|w| !w.valid(session)) {
+            self.observation = None;
         }
         if self.turn.as_ref().is_some_and(|w| !w.valid(session)) {
             self.turn = None;
@@ -381,7 +367,7 @@ impl Inbox {
             .chain(self.permit.as_ref().map(|p| p.expires))
             .chain(self.window.as_ref().map(|p| p.deadline()))
             .chain(self.command.as_ref().map(|v| v.gate.deadline()))
-            .chain(self.claude.as_ref().map(|w| w.until))
+            .chain(self.observation.as_ref().map(|w| w.until))
             .chain(self.turn.as_ref().map(|w| w.until))
             .chain(self.forms.as_ref().map(|w| w.until))
             .chain(self.catalog.as_ref().map(|m| m.expires))
@@ -410,14 +396,14 @@ impl Inbox {
         if muted
             || self.running.is_none()
             || s.private_context()
-            || matches!(&complete, Completion::Done(origin,_) | Completion::Turn(origin,_,_)| Completion::Claude(origin,_,_) if !origin.current(s))
+            || matches!(&complete, Completion::Done(origin,_) | Completion::Turn(origin,_,_)| Completion::Observation(origin,_,_) if !origin.current(s))
         {
             self.running = None;
             return None;
         }
-        if matches!(&complete, Completion::Claude(_, _, _))
+        if let Completion::Observation(_, _, result) = &complete
             && (!s.monitored
-                || !claude::allowed(&s.preferences.private_apps)
+                || result.as_ref().is_ok_and(|reading| !reading.allowed(s))
                 || !s.store.settings().is_ok_and(|(rev, _)| rev == s.revision))
         {
             self.running = None;
@@ -435,15 +421,18 @@ impl Inbox {
         // One worker at a time, including during cancellation.
         let gate = self.running.take();
         match complete {
-            Completion::Claude(origin, until, result) if gate.as_ref().is_some_and(Gate::valid) => {
+            Completion::Observation(origin, until, result)
+                if gate.as_ref().is_some_and(Gate::valid) =>
+            {
                 match result {
                     Ok(info) if until > Instant::now() => {
-                        self.claude = Some(ClaudeStatus {
+                        let note = info.note();
+                        self.observation = Some(observe::Observation {
                             origin,
                             info,
                             until,
                         });
-                        "已读取 Claude Code 本机状态，未更改任务或发送内容。"
+                        note
                     }
                     Ok(_) => "查询结果已过期，请重新核对",
                     Err(reason) => reason,
@@ -565,24 +554,7 @@ impl Inbox {
             {
                 value["turn"] = json!({"info":w.info,"remaining":w.until.saturating_duration_since(Instant::now()).as_millis() as u64});
             }
-            if task.entry.provider == "claude"
-                && !claude::allowed(&session.preferences.private_apps)
-            {
-                value["claudePrivate"] = json!(true);
-            }
-            if claude::supported(&task)
-                && claude::allowed(&session.preferences.private_apps)
-                && session.monitored
-            {
-                value["canReadClaude"] = json!(true);
-                if let Some(w) = &self.claude
-                    && w.valid(session)
-                    && w.origin.id == task.id
-                    && w.origin.revision == task.revision
-                {
-                    value["claude"] = json!({"info":w.info,"remaining":w.until.saturating_duration_since(Instant::now()).as_millis() as u64});
-                }
-            }
+            observe::show(session, &task, self.observation.as_ref(), &mut value);
             value["canQueue"] = json!(task.can_queue());
             if self.scope(&task).is_some()
                 && let Some((_, _, _, expires)) = &self.probe
@@ -610,20 +582,10 @@ impl Inbox {
         if self.running.is_some() || session.testing {
             return Err("当前只支持本机登记");
         }
-        let observation = if action == "claude_status" {
-            if !session.monitored
-                || !claude::allowed(&session.preferences.private_apps)
-                || !session
-                    .call(json!({"type":"foreground"}))
-                    .is_ok_and(|w| w["active"] == true)
-            {
-                return Err("请先核对隐私清单和系统保护，再回到轻遥前台");
-            }
-            self.claude = None;
-            Some(Box::new(claude::Query::prepare(&task, session.revision)?))
-        } else {
-            None
-        };
+        let observation = observe::Request::new(session, &task, r)?;
+        if observation.is_some() {
+            self.observation = None;
+        }
         let switch = if action == "switch_model" {
             Some(self.choose_model(session, &task, r)?)
         } else {
@@ -641,9 +603,8 @@ impl Inbox {
         };
         let blocked = session.store.journal()?.blocked(task.target()?);
         let body = match action {
-            "status" | "claude_status" | "models" | "forms" | "switch_model" | "turn" => {
-                String::new()
-            }
+            "status" | "claude_status" | "dsh_list" | "models" | "forms" | "switch_model"
+            | "turn" => String::new(),
             "probe"
                 if !blocked
                     && task.can_queue()
@@ -688,12 +649,14 @@ impl Inbox {
         if target.is_some() {
             expires = expires.min(old.ok_or("请先核对本机实例")?.3);
         }
-        let program = observation.as_ref().map(|q| q.program()).transpose()?;
-        let preview = json!({"token":nonce,"target":task,"body":body,"claudeProgram":program,
+        let mut preview = json!({"token":nonce,"target":task,"body":body,
                 "scope":target.as_ref().and_then(|v|v.scope.get(..12)),
                 "directory":target.as_ref().map(|v|&v.directory),"operation":receipt.as_ref().map(codex::Receipt::number),
                 "models":models.as_ref().map(models::Read::summary),"change":switch.as_ref().map(|c|c.summary()),
                 "remaining":expires.saturating_duration_since(Instant::now()).as_millis() as u64});
+        if let Some(read) = &observation {
+            read.describe(&mut preview)?;
+        }
         self.turn = None;
         self.forms = None;
         if action == "forms" {
@@ -701,7 +664,7 @@ impl Inbox {
         }
         let gate = self.abort.issue(expires)?;
         self.permit = Some(Permit {
-            claude: observation,
+            lookup: observation,
             task,
             models,
             switch,
@@ -752,30 +715,17 @@ impl Inbox {
         {
             return Err("目标或草稿已变更，请重新核对");
         }
-        if let Some(read) = permit.claude {
-            if permit.action != "claude_status"
-                || !session.monitored
-                || !claude::allowed(&session.preferences.private_apps)
-                || !claude::supported(&task)
-                || r["activeMetadata"] != true
-                || r["claudeProgram"] != read.program()?
-                || r["id"] != task.id
-                || r["revision"] != task.revision
-                || r["provider"] != "claude"
-                || r.get("text").is_some()
-            {
-                return Err("请重新确认本机程序和会话列表范围");
-            }
+        if let Some(read) = permit.lookup {
+            read.validate(session, &task, r)?;
             let authority = permit.gate.clone();
             let origin = Origin::new(&task, permit.view, permit.config);
             let until = permit.expires.min(Instant::now() + Duration::from_secs(40));
             let dir = dir.to_path_buf();
             std::thread::Builder::new()
-                .name("claude-observe".into())
+                .name("task-observe".into())
                 .spawn(move || {
-                    let result = Store::open(&dir)
-                        .and_then(|db| read.run(&db, &authority, moteshift_platform::read_pipe));
-                    send(Completion::Claude(origin, until, result));
+                    let result = Store::open(&dir).and_then(|db| read.run(&db, &authority));
+                    send(Completion::Observation(origin, until, result));
                 })
                 .map_err(|_| "无法开始状态核对")?;
             self.running = Some(permit.gate);
@@ -1251,7 +1201,7 @@ mod tests {
         let board = inbox.board(&s)?;
         assert!(!board.to_string().contains("synthetic directory"));
         let permit = Permit {
-            claude: None,
+            lookup: None,
             task: a,
             models: None,
             switch: None,
@@ -1332,7 +1282,7 @@ mod tests {
         let expires = Instant::now() + Duration::from_secs(10);
         let gate = inbox.abort.issue(expires)?;
         inbox.permit = Some(Permit {
-            claude: None,
+            lookup: None,
             task,
             models: None,
             switch: None,
@@ -1391,7 +1341,11 @@ mod tests {
         let mut inbox = Inbox::default();
         let until = Instant::now() + Duration::from_secs(40);
         let event = |s: &Session| {
-            Completion::Claude(Origin::new(&task, s.view, s.revision), until, Ok(parsed))
+            Completion::Observation(
+                Origin::new(&task, s.view, s.revision),
+                until,
+                Ok(observe::Reading::Claude(parsed)),
+            )
         };
         inbox.running = Some(Gate::until(until));
         assert!(inbox.receive_in(&s, event(&s)).is_some());
@@ -1404,9 +1358,9 @@ mod tests {
             assert!(!board.to_string().contains(denied));
         }
         assert!(inbox.permit.is_none() && inbox.probe.is_none());
-        inbox.claude.as_mut().ok_or("observation")?.until = Instant::now();
+        inbox.observation.as_mut().ok_or("observation")?.until = Instant::now();
         inbox.expire(&s);
-        assert!(inbox.claude.is_none());
+        assert!(inbox.observation.is_none());
         let stale = event(&s);
         s.end_view();
         inbox.running = Some(Gate::until(until));
@@ -1416,13 +1370,13 @@ mod tests {
         assert!(inbox.receive_in(&s, event(&s)).is_none());
         let hidden = inbox.board(&s)?;
         assert_eq!(hidden["items"][0]["claudePrivate"], true);
-        assert!(hidden["items"][0]["canReadClaude"].is_null() && inbox.claude.is_none());
+        assert!(hidden["items"][0]["canReadClaude"].is_null() && inbox.observation.is_none());
         s.preferences.private_apps.clear();
         inbox.running = Some(Gate::until(until));
         let last = event(&s);
         inbox.invalidate();
         assert!(inbox.receive_in(&s, last).is_none());
-        assert!(inbox.claude.is_none() && s.store.journal()?.blocked(target));
+        assert!(inbox.observation.is_none() && s.store.journal()?.blocked(target));
         assert_eq!(s.scratch, "local scratch");
         drop(s);
         std::fs::remove_dir_all(dir).map_err(|_| "fixture")
