@@ -11,7 +11,7 @@ function timeInfo(t={}){
 function grouping(){
     if(state.private)return '';
     const on=!!voiceStatus.group;
-    return '<div class="spread">'+btn('groupToggle',on?'结束本批':'连续口述','note',on?'primary chip':'chip',voiceStatus.phase!=='idle'?'disabled':'')+
+    return '<div class="spread">'+btn('groupToggle',on?'结束本批':'连续口述','note',on?'primary chip':'chip',voiceStatus.phase!=='idle'||!on&&segmentLimit()?'disabled':'')+
         '<small>'+(on?'本批 '+voiceStatus.rows.filter(s=>s.group===voiceStatus.group).length+' 段 · 结束本批后再合并':'默认每段独立。连续口述可按顺序合并。')+'</small></div>';
 }
 function groupRows(id){return voiceStatus.rows.filter(s=>s.group===id);}
@@ -75,6 +75,7 @@ function segmentActions(){return {
     commandOnce,
     groupToggle:async()=>{
         if(voiceStatus.group){voiceEvent(await api('voice_group',{enabled:false}));return;}
+        requireSegmentSpace();
         confirmDialog('开始连续口述','<p>后续片段按开始顺序组成一批。每段单独确认收音。改动草稿、离开此页或失去焦点时结束本批。</p>',
             '开始新一批',async()=>voiceEvent(await api('voice_group',{enabled:true,confirmed:true})));
     },

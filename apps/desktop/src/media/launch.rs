@@ -86,6 +86,11 @@ impl Media {
         {
             return Err(STALE);
         }
+        if take["type"] == "voice_start" {
+            self.new_slot(true)?;
+        } else {
+            self.work_room()?;
+        }
         let service = self.audio_service(s, take)?;
         let device = !words.is_null()
             || take["type"] != "voice_retry" && s.preferences.microphone == "remote";
@@ -184,9 +189,7 @@ impl Media {
             .ok_or(STALE)?;
         let mut launch = self.begin_launch(session, r)?;
         let (service, hotwords) = self.audio_target(session, r)?;
-        if self.workers.len() + usize::from(self.capture.is_some()) >= 4 {
-            return Err("请稍后重试");
-        }
+        self.work_room()?;
         let s = self
             .slots
             .iter_mut()
@@ -196,11 +199,11 @@ impl Media {
             return Err("请重说这一段");
         }
         let bytes = s.sample.clone().ok_or("音频未保留，请重说")?;
-        let token = self.gate.arm(self.entered, job, &service.id);
+        let attempt = s.attempt.checked_add(1).ok_or("重试已失效")?;
+        let token = self.gate.arm_take(self.entered, job, &service.id, attempt);
         if token.stopped() {
             return Err("处理已取消");
         }
-        let attempt = s.attempt.checked_add(1).ok_or("重试已失效")?;
         launch.handoff.restrict(s.started + KEEP);
         let mut pending = launch.link(&self.gate, self.entered, job, attempt, &token)?;
         // The original, already retained sample has its own scope.

@@ -1,6 +1,7 @@
 //! Local speech workspace. Audio never crosses into the WebView.
 mod backup;
 mod battery;
+mod cleanup;
 mod computer;
 mod destination;
 mod diagnostics;
@@ -147,6 +148,7 @@ impl Segment {
 
 #[derive(Default)]
 pub struct Media {
+    cleanup: Option<cleanup::Review>,
     edits: moteshift_core::draft::receipts::Receipts,
     observation: std::cell::Cell<u64>,
     reports: diagnostics::Reports,
@@ -236,7 +238,7 @@ impl Media {
                 "risk":risk,"changes":s.changes,"error":s.failure,"adopted":s.adopted,"capturing":self.capture.as_ref()==Some(&s.job),
                 "rememberable":s.verified_recognition(),"deferred":s.deferred(),"retry":!s.token.stopped()&&s.failure.is_some() && s.sample.is_some() && s.started.elapsed()<KEEP})
         }).collect();
-        json!({"type":"voice","live":self.live.status(),"observation":self.observation.get().to_string(),"computer":self.computer.as_ref().map(computer::Panel::info),"speech":self.narration.state(),"destination":self.destination.summary(),"probe":self.probe.as_ref().map(providers::Probe::status),"group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
+        json!({"type":"voice","capacity":self.capacity(),"live":self.live.status(),"observation":self.observation.get().to_string(),"computer":self.computer.as_ref().map(computer::Panel::info),"speech":self.narration.state(),"destination":self.destination.summary(),"probe":self.probe.as_ref().map(providers::Probe::status),"group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
             "label":self.label,"level":self.level,"rows":rows,"meter":self.meter.state()})
     }
     pub fn deadline(&self) -> Option<Instant> {
@@ -265,6 +267,7 @@ impl Media {
             .chain(self.prompt_deadline())
             .chain(self.history_deadline())
             .chain(self.switch_deadline())
+            .chain(self.cleanup_deadline())
             .chain(self.backups.deadline())
             .chain(self.dictionary_deadline())
             .chain(self.words_deadline())
@@ -307,6 +310,7 @@ impl Media {
         self.expire_prompt(session);
         self.expire_history(session);
         self.expire_switch(session);
+        self.expire_cleanup(session);
         self.backups.expire(session);
         self.expire_dictionary(session);
         self.expire_words(session);
@@ -412,6 +416,7 @@ impl Media {
         self.forget_prompt();
         self.forget_history();
         self.clear_switch();
+        self.retire_cleanup();
         self.backups = backup::Backups::default();
         self.reports = diagnostics::Reports::default();
     }
@@ -492,8 +497,13 @@ impl Media {
                 .iter()
                 .any(|s| s.ticket.batch() == old.ticket.batch())
             {
-                self.book.omit(old.ticket);
+                if !self.book.omit(old.ticket) && old.adopted {
+                    self.book.forget_consumed(old.ticket);
+                }
             } else {
+                if old.group.is_some() && self.group == old.group {
+                    self.close_group();
+                }
                 self.book.discard(old.ticket.batch());
             }
         }
@@ -515,6 +525,7 @@ impl Media {
         self.forget_prompt();
         self.forget_history();
         self.clear_switch();
+        self.retire_cleanup();
         self.backups = backup::Backups::default();
         self.launch = None;
         self.inspection.stop();
@@ -566,13 +577,9 @@ impl Media {
         hints: Vec<String>,
         original: String,
     ) -> Result<String> {
-        if self.slots.len() >= MAX_SLOTS
-            || self.workers.len() + usize::from(self.capture.is_some()) >= 4
-        {
-            return Err("请先整理已有片段或等待上一段处理结束");
-        }
+        self.new_slot(original.is_empty())?;
         let job = format!("{:016x}", local_ref()?);
-        let token = self.gate.arm(
+        let token = self.gate.arm_take(
             self.entered,
             &job,
             if service.is_realtime() {
@@ -580,6 +587,7 @@ impl Media {
             } else {
                 &service.id
             },
+            1,
         );
         if token.stopped() {
             return Err("处理已取消");
@@ -633,9 +641,7 @@ impl Media {
         payload: Source,
         callback: impl FnOnce(Reply) + Send + 'static,
     ) -> Result<()> {
-        if self.workers.len() + usize::from(self.capture.is_some()) >= 4 {
-            return Err("有四段正在处理，请稍后重试");
-        }
+        self.work_room()?;
         let launch_limit = self.launch.as_ref().and_then(|v| v.deadline_for(job));
         let slot = self
             .slots
@@ -713,7 +719,15 @@ impl Media {
         if self.book.preview(s.ticket).is_some() || s.failure.is_some() {
             return;
         }
-        if s.token.stopped()
+        let live = self.gate.finish_take(&s.token);
+        if s.token.discarded() {
+            self.cancel_take(&reply.job);
+            if self.capture.is_none() {
+                self.label = "已取消这段处理".into();
+            }
+            return;
+        }
+        if !live
             || s.revision != session.revision
             || session.no_retention()
             || session.locked
@@ -875,6 +889,7 @@ impl Media {
                             return Err(changed);
                         }
                         s.prior = None;
+                        self.gate.finish_take(&s.token);
                         self.book.fail(s.ticket);
                         s.failure = Some(e);
                         s.retaking = false;
@@ -1158,6 +1173,7 @@ impl Media {
                     return Err("请先完成本段");
                 }
                 if r["enabled"] == true {
+                    self.new_slot(false)?;
                     if self.group.is_some() || r["confirmed"] != true {
                         return Err("请明确开始新的多段草稿");
                     }
@@ -1218,9 +1234,19 @@ impl Media {
                 } else if self.slots.iter().any(|s| s.job == job && s.retaking) {
                     self.cancel_take(job);
                     self.label = "重说已撤销".into();
-                } else if cmd == "voice_discard" {
+                } else if cmd == "voice_discard"
+                    && self.slots.iter().any(|v| {
+                        v.job == job
+                            && v.attempt == r["attempt"]
+                            && !v.adopted
+                            && v.failure.is_none()
+                            && self.book.preview(v.ticket).is_none()
+                    })
+                {
+                    // Immediate stop is only for a pending job. A retained
+                    // result or failure needs its own reviewed removal.
                     self.remove(job);
-                } else {
+                } else if cmd != "voice_discard" || self.slots.iter().any(|v| v.job == job) {
                     return Err("原录音已结束");
                 }
             }
@@ -1279,6 +1305,7 @@ impl Media {
                     self.expire_launch(session);
                     self.launch = None;
                     if let Some(s) = self.slots.iter_mut().find(|s| s.job == job) {
+                        self.gate.finish_take(&s.token);
                         self.book.fail(s.ticket);
                         s.failure = Some(e);
                         s.retaking = false;
@@ -1292,6 +1319,7 @@ impl Media {
             }
             "rewrite_preview" => {
                 self.preview = None;
+                self.new_slot(false)?;
                 let service = selected(session, "llm")?;
                 let span = Scope::read(session, &r["span"])?;
                 let workflow = r["workflow"].as_str().ok_or("请先选择需要整理的工作流")?;

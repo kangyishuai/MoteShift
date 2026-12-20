@@ -1,7 +1,10 @@
 //! Interrupt live uploads as soon as a stop is observed, including while the
 //! application thread is inside a native credential prompt. No I/O under lock.
 use super::Cancel;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicBool, AtomicU32, Ordering},
+};
 
 #[derive(Default)]
 struct State {
@@ -18,6 +21,13 @@ pub(super) struct Permit {
     service: String,
     related: Option<String>,
     cancel: Cancel,
+    attempt: AtomicU32,
+    discarded: AtomicBool,
+}
+impl Permit {
+    pub(super) fn discarded(&self) -> bool {
+        self.discarded.load(Ordering::Acquire)
+    }
 }
 
 impl std::ops::Deref for Permit {
@@ -48,13 +58,33 @@ impl Gate {
         }
     }
     pub(super) fn arm(&self, epoch: u64, job: &str, service: &str) -> Arc<Permit> {
-        self.register(epoch, job, service, None, Cancel::default())
+        self.register(epoch, job, service, None, Cancel::default(), 0)
+    }
+    /// Only a live take accepts cancellation from a segment button.
+    /// Successful completion and retained failures keep their own data
+    /// permissions but are no longer in-flight attempts.
+    pub(super) fn arm_take(
+        &self,
+        epoch: u64,
+        job: &str,
+        service: &str,
+        attempt: u32,
+    ) -> Arc<Permit> {
+        self.register(epoch, job, service, None, Cancel::default(), attempt)
+    }
+    pub(super) fn finish_take(&self, p: &Permit) -> bool {
+        let Ok(_guard) = self.0.lock() else {
+            p.stop();
+            return false;
+        };
+        p.attempt.store(0, Ordering::Release);
+        !p.stopped()
     }
 
     // During confirmation the UI knows the preview ID before it can know
     // the native job ID. Both must revoke exactly the same pending writes.
     pub(super) fn continue_stream(&self, epoch: u64, preview: &Permit, job: &str) -> Arc<Permit> {
-        self.register(epoch, job, "@realtime", None, preview.cancel.clone())
+        self.register(epoch, job, "@realtime", None, preview.cancel.clone(), 1)
     }
 
     pub(super) fn arm_review(
@@ -70,6 +100,7 @@ impl Gate {
             scope,
             Some(service.to_owned()),
             Cancel::default(),
+            0,
         )
     }
 
@@ -82,6 +113,7 @@ impl Gate {
             &old.service,
             old.related.clone(),
             actual.cancel.clone(),
+            0,
         );
         if old.stopped() || old.related.as_deref() != Some(actual.service.as_str()) {
             alias.stop();
@@ -108,12 +140,15 @@ impl Gate {
         service: &str,
         related: Option<String>,
         cancel: Cancel,
+        attempt: u32,
     ) -> Arc<Permit> {
         let permit = Arc::new(Permit {
             job: job.into(),
             service: service.into(),
             related,
             cancel,
+            attempt: AtomicU32::new(attempt),
+            discarded: AtomicBool::new(false),
         });
         if let Ok(mut state) = self.0.lock()
             && state.epoch == epoch
@@ -168,6 +203,7 @@ impl Gate {
                     | "@practice-report"
                     | "@equipment"
                     | "@window-list"
+                    | "@segments"
                     | "@hotwords"
                     | "@device-launch"
             )
@@ -179,6 +215,31 @@ impl Gate {
     }
 
     pub fn incoming(&self, r: &serde_json::Value) {
+        if matches!(
+            r["type"].as_str(),
+            Some(
+                "voice_edit"
+                    | "voice_undo"
+                    | "voice_cancel"
+                    | "voice_discard"
+                    | "voice_start"
+                    | "voice_retake"
+                    | "voice_retry"
+                    | "voice_leave"
+                    | "voice_split"
+                    | "voice_group"
+                    | "voice_adopt"
+                    | "voice_group_adopt"
+                    | "segments_review"
+                    | "draft"
+                    | "undo_draft"
+                    | "correct_apply"
+                    | "peer_adopt"
+                    | "ime_adopt"
+            )
+        ) {
+            self.invalidate(false, |p| p.service == "@segments");
+        }
         if matches!(
             r["type"].as_str(),
             Some("ime_begin" | "ime_adopt" | "editor_begin")
@@ -226,6 +287,9 @@ impl Gate {
             }
             Some("history_open" | "history_save_review") => {
                 self.invalidate(false, |p| p.service == "@history")
+            }
+            Some("segments_drop") => {
+                self.invalidate(false, |p| p.service == "@segments" && r["token"] == p.job)
             }
             Some("switch_list") => self.invalidate(false, |p| p.service == "@window-list"),
             Some("switch_drop") => self.invalidate(false, |p| {
@@ -291,9 +355,24 @@ impl Gate {
                     )
                 });
             }
-            Some("voice_cancel" | "voice_discard" | "service_stop") => {
-                self.invalidate(false, |p| r["job"] == p.job)
+            Some("voice_cancel" | "voice_discard") => {
+                self.invalidate(false, |p| {
+                    let n = p.attempt.load(Ordering::Acquire);
+                    // A recording (including a retake) has a fresh job
+                    // and ordinal 1. Retried uploads share the job id.
+                    let matches = r["job"] == p.job
+                        && n != 0
+                        && (r["attempt"] == n
+                            || r["type"] == "voice_cancel" && r["attempt"].is_null() && n == 1);
+                    if matches && r["type"] == "voice_discard" {
+                        p.discarded.store(true, Ordering::Release);
+                    }
+                    matches
+                })
             }
+            Some("service_stop") => self.invalidate(false, |p| {
+                r["job"] == p.job && p.attempt.load(Ordering::Acquire) == 0
+            }),
             Some("vault_save" | "vault_remove") if r["confirmed"] == true => {
                 self.invalidate(false, |p| {
                     p.related.as_ref().is_some_and(|id| r["id"] == *id)

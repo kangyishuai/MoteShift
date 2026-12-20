@@ -296,3 +296,51 @@ fn crossing_hosts_and_completing_both_batches_delivers_only_the_new_text() {
         assert_eq!(writes, vec![(b, "live B".to_string())]);
     }
 }
+
+#[test]
+fn removed_positions_never_reset_the_continuous_batch_limit() {
+    let mut book = Book::default();
+    assert_eq!(book.open_remaining(), None);
+    let first = record(&mut book, target());
+    assert!(book.complete(first, "first"));
+    for n in 1..32 {
+        assert_eq!(book.open_remaining(), Some(32 - n));
+        let t = record(&mut book, target());
+        assert!(book.omit(t));
+        assert!(!book.complete(t, "late"));
+    }
+    assert_eq!(book.open_remaining(), Some(0));
+    assert!(book.begin(target(), Mode::Continuous).is_none());
+    book.finish();
+    assert_eq!(book.open_remaining(), None);
+    assert_eq!(
+        book.ready(first.batch()).as_deref(),
+        Some(["first"].as_slice())
+    );
+    let another = record(&mut book, target());
+    assert_ne!(first.batch(), another.batch());
+    assert_eq!(book.open_remaining(), Some(31));
+}
+
+#[test]
+fn local_removal_never_reopens_a_consumed_batch_or_reassigns_its_old_ticket() {
+    let mut book = Book::default();
+    let a = record(&mut book, target());
+    let b = record(&mut book, target());
+    assert!(book.complete(a, "A") && book.complete(b, "B"));
+    assert!(!book.forget_consumed(a));
+    book.finish();
+    assert_eq!(
+        book.write(a.batch(), Writer::Conditional, |_, _| WriteResult::Applied),
+        WriteResult::Applied
+    );
+    assert!(book.forget_consumed(a));
+    assert!(book.preview(a).is_none());
+    assert!(!book.forget_consumed(a) && !book.complete(a, "late"));
+    assert_eq!(book.preview(b), Some("B"));
+    assert!(book.ready(a.batch()).is_none());
+    assert_eq!(
+        book.write(a.batch(), Writer::Conditional, |_, _| panic!("replayed")),
+        WriteResult::Refused
+    );
+}

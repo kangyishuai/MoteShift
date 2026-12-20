@@ -446,7 +446,7 @@ fn all_five_step_alias_orders_keep_the_cancel_boundary() {
             code /= 7;
             match step {
                 0 if !issued => {
-                    let token = g.arm(0, "job", "asr");
+                    let token = g.arm_take(0, "job", "asr", 1);
                     alias = alias.map(|p| g.link_take(0, &p, &token));
                     job = Some(token);
                     issued = true;

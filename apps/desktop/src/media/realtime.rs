@@ -265,6 +265,7 @@ impl Media {
     }
 
     fn can_stream(&self, s: &Session) -> Result<()> {
+        self.new_slot(false)?;
         if s.private_context()
             || !s.monitored
             || s.preferences.microphone != "remote"

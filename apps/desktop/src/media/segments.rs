@@ -57,13 +57,13 @@ impl Media {
         if self.slots[i].service.kind != "asr"
             || self.slots[i].service.is_realtime()
             || self.capture.is_some()
-            || self.workers.len() >= 4
         {
             return Err(STALE);
         }
+        self.work_room()?;
         let s = &mut self.slots[i];
         let id = format!("{:016x}", local_ref()?);
-        let permit = self.gate.arm(self.entered, &id, &s.service.id);
+        let permit = self.gate.arm_take(self.entered, &id, &s.service.id, 1);
         if permit.stopped() {
             return Err(STALE);
         }

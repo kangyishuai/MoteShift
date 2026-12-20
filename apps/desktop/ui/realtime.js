@@ -90,8 +90,8 @@ function registerRealtime(id,copy=false){
 }
 function liveControls(){
     if(voiceStatus.live||!state.capture||state.private||state.locked||state.preferences.microphone!=='remote'||!liveEndpoints().length)return '';
-    const allowed=state.monitored&&!voiceStatus.group&&!voiceStatus.destination?.bound&&voiceStatus.phase==='idle'&&!peerActive();
-    const reason=!state.monitored?'请先在通用设置里核对系统会话保护。':allowed?'仅用遥控器，边说边传给本机服务。':'请先结束听写、连续口述、双机和返回窗口。';
+    const allowed=!segmentLimit()&&state.monitored&&!voiceStatus.group&&!voiceStatus.destination?.bound&&voiceStatus.phase==='idle'&&!peerActive();
+    const reason=segmentLimit()||(!state.monitored?'请先在通用设置里核对系统会话保护。':allowed?'仅用遥控器，边说边传给本机服务。':'请先结束听写、连续口述、双机和返回窗口。');
     return '<div class="spread">'+btn('chooseLive','实时听写','wave','chip',allowed?'':'disabled')+'<small>'+h(reason)+'</small></div>';
 }
 function liveView(){
@@ -103,7 +103,7 @@ function liveView(){
 }
 function refreshLive(previous){
     const controls=$('#liveControls');
-    if(controls&&(!!previous.live!==!!voiceStatus.live||previous.phase!==voiceStatus.phase||previous.group!==voiceStatus.group||previous.destination?.bound!==voiceStatus.destination?.bound)){
+    if(controls&&(segmentLimit(previous)!==segmentLimit()||!!previous.live!==!!voiceStatus.live||previous.phase!==voiceStatus.phase||previous.group!==voiceStatus.group||previous.destination?.bound!==voiceStatus.destination?.bound)){
         controls.innerHTML=liveControls();controls.hidden=!controls.firstElementChild;
     }
     if(JSON.stringify(previous.live)===JSON.stringify(voiceStatus.live))return;
@@ -111,6 +111,7 @@ function refreshLive(previous){
     if(section){section.innerHTML=liveView();section.hidden=!section.firstElementChild;}
 }
 function chooseLive(){
+    requireSegmentSpace();
     const hosts=liveEndpoints(),view=activeView,ctx=contextVersion,dirty=userEdit,edit=state.edit,revision=state.revision,seq=++liveIntent;
     const valid=()=>page==='voice'&&seq===liveIntent&&!state.private&&!state.locked&&state.monitored&&
         state.preferences.microphone==='remote'&&ctx===contextVersion&&dirty===userEdit&&view===activeView&&edit===state.edit&&

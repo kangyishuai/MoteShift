@@ -81,6 +81,7 @@ function dropRewrite(){
     api('rewrite_drop',{token}).catch(()=>{});
 }
 async function rewriteRange(){
+    requireSegmentSpace();
     const span=editorSpan(),frame=focusCycle,workflow=activeFlow(),visibility=flowVisibility,until=performance.now()+60000;
     if(state.private||localFlows.includes(workflow))throw Error('请先核对当前工作流和处理范围');
     const preview=await api('rewrite_preview',{span,workflow});

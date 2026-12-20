@@ -288,6 +288,23 @@ async function checkLocalView(){
     check(editorSpan().selected&&editorSpan().text==='设置','delayed-selected-result');
     $('#editor').setSelectionRange(0,0);rememberRange();selectionHint();
     const savedStatus=voiceStatus;
+    check((await api('voice_state')).capacity?.remaining===16,'segment-capacity');
+    for(const type of ['segments_review','segments_apply'])await denied(type,{token:'never',confirmed:true});
+    const syntheticRows=Array.from({length:16},(_,i)=>({job:'example-'+i,order:i+1,attempt:1,kind:'asr',
+        service:'示例',text:'段落 '+(i+1),adopted:i%2===0}));
+    voiceStatus={phase:'idle',rows:syntheticRows,destination:{tag:'1'},capacity:{active:0,concurrency:4,limit:16,remaining:0}};
+    const segmentFrame=document.createElement('div');
+    segmentFrame.innerHTML=mediaRows()+mediaButtons();
+    check(segmentFrame.querySelectorAll('#usedTakes article').length===8&&!segmentFrame.querySelector('#usedTakes').open&&
+        segmentFrame.querySelectorAll('[data-action=adopt]').length===8&&segmentFrame.querySelector('[data-action=record]')?.disabled&&
+        segmentFrame.querySelector('[data-action=cleanSegments]')?.textContent.includes('8'),'segment-mixed-full');
+    const version=segmentList();
+    syntheticRows[3].attempt=2;
+    check(!sameSegments(version,segmentList())&&sameSegments(version,version),'segment-list-changed');
+    voiceStatus.phase='capturing';const captureEnabled=state.capture;state.capture=true;
+    segmentFrame.innerHTML=mediaButtons();
+    check(segmentFrame.querySelector('[data-action=cancelAudio]:enabled'),'segment-full-can-stop');
+    state.capture=captureEnabled;
     voiceStatus={phase:'idle',rows:[{job:'line',order:1,text:'\n先留空行\r\n再核对'}]};
     editTake({dataset:{key:'line'}});
     check($('#takeBody').value==='\n先留空行\n再核对','review-keeps-initial-blank');
