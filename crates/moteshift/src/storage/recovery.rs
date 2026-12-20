@@ -197,7 +197,7 @@ impl Store {
         next: &Preferences,
         stamp: &str,
     ) -> Result<u64> {
-        self.save_configuration(revision, next, Some(stamp))
+        self.save_configuration(revision, next, Some(stamp), None, || true)
     }
 }
 #[cfg(test)]

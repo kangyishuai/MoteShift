@@ -108,6 +108,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/models.js"),
     "\n",
+    include_str!("../ui/backup.js"),
+    "\n",
     include_str!("../ui/updates.js"),
     "\n",
     include_str!("../ui/app.js")
@@ -134,6 +136,8 @@ enum LocalSettings {
     Equipment,
     Hotwords,
     VoiceOffer,
+    BackupRead,
+    BackupWrite,
 }
 impl LocalSettings {
     fn parse(cmd: &str, request: &Value) -> Option<Self> {
@@ -144,6 +148,9 @@ impl LocalSettings {
             "workflow_default" => Some(Self::Workflow),
             "hotwords_preview" => Some(Self::Hotwords),
             "voice_offer" => Some(Self::VoiceOffer),
+            "restore_choose" | "restore_preview" | "restore_page" | "restore_review"
+            | "backup_export" => Some(Self::BackupRead),
+            "restore_apply" => Some(Self::BackupWrite),
             "recognizer_point" if request["operation"] == "restore" => Some(Self::Restore),
             "recognizer_point" => Some(Self::Remember),
             "equipment_prepare" | "equipment_check" => Some(Self::Equipment),
@@ -151,7 +158,10 @@ impl LocalSettings {
         }
     }
     fn changes_defaults(self) -> bool {
-        matches!(self, Self::Workflow | Self::Restore | Self::DictionarySave)
+        matches!(
+            self,
+            Self::Workflow | Self::Restore | Self::DictionarySave | Self::BackupWrite
+        )
     }
     fn admit(
         self,
@@ -429,6 +439,7 @@ fn open_view(
                                 | "hotwords_drop"
                                 | "voice_offer_drop"
                                 | "dictionary_drop"
+                                | "restore_drop"
                                 | "equipment_drop"
                                 | "battery_drop"
                                 | "voice_unlist"
@@ -570,6 +581,13 @@ fn verify_bridge() -> Result<()> {
     if crate::session::native(json!({"type":"batteryTest"}))?["ok"] != true {
         return Err("电量与设备标识解码自测未通过");
     }
+    let sample = moteshift_platform::backup_document(Some(moteshift::storage::local_ref()?))?;
+    let envelope: Value = serde_json::from_str(&sample).map_err(|_| "备份容量自测响应不完整")?;
+    let text = envelope["text"].as_str().ok_or("未读到合成备份")?;
+    let local = moteshift::config::Preferences::default();
+    if text.len() != moteshift::config::MAX_CONFIG || local.restore(text)? != local {
+        return Err("备份转义容量自测失败");
+    }
     let probe = json!({"type":"guardTest"});
     for granted in [true, false] {
         let raw = moteshift_platform::guarded(&probe.to_string(), move || granted)?;
@@ -577,12 +595,23 @@ fn verify_bridge() -> Result<()> {
         if value["accepted"] != granted || value["again"] != false {
             return Err("原生一次许可未隔离");
         }
-        let report =
-            json!({"type":"reportTest","serial":moteshift::storage::local_ref()?.to_string()});
-        let raw = moteshift_platform::guarded(&report.to_string(), move || granted)?;
-        let result: Value = serde_json::from_str(&raw).map_err(|_| "摘要自测响应异常")?;
-        if result["saved"] != granted || result["verified"] != true {
-            return Err("临时摘要写入或取消未通过");
+    }
+    for name in ["report", "backup"] {
+        for accepted in 0..=2 {
+            let sample = json!({"type":"reportTest","name":name,"serial":moteshift::storage::local_ref()?.to_string()});
+            let checkpoints = std::rc::Rc::new(std::cell::Cell::new(0));
+            let seen = checkpoints.clone();
+            let raw = moteshift_platform::guarded_export(&sample.to_string(), move || {
+                seen.set(seen.get() + 1);
+                seen.get() <= accepted
+            })?;
+            let result: Value = serde_json::from_str(&raw).map_err(|_| "临时文件自测响应异常")?;
+            if result["saved"] != (accepted == 2)
+                || result["verified"] != true
+                || checkpoints.get() != (accepted + 1).min(2)
+            {
+                return Err("临时摘要或备份写入、取消未通过");
+            }
         }
     }
     if crate::session::native(probe)?["accepted"] != false {
@@ -657,7 +686,7 @@ pub fn launch() -> Result<()> {
         moteshift_platform::listen(|_| {});
         verify_bridge()?;
         println!(
-            "Native platform: JSON round trip, temporary report allow/deny, no device operation"
+            "Native platform: JSON round trip, bounded import, report and backup allow/cancel, no device operation"
         );
         return Ok(());
     }
@@ -1446,6 +1475,10 @@ pub fn launch() -> Result<()> {
                     media.drop_words(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));return;
                 }
+                if cmd=="restore_drop"{
+                    media.drop_restore(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));return;
+                }
                 if cmd=="dictionary_drop"{
                     media.drop_dictionary(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));return;
@@ -1496,9 +1529,11 @@ pub fn launch() -> Result<()> {
                             let notify=proxy.clone();
                             return media.inspect_audio(session,&request,move|reply|{let _=notify.send_event(Message::Equipment(reply));});
                         }
-                        let result=if matches!(action,LocalSettings::DictionaryReview|LocalSettings::DictionarySave){media.dictionary_request(session,&request)?}
+                        let result=if matches!(action,LocalSettings::BackupRead|LocalSettings::BackupWrite){media.backup_request(session,&request)?}
+                            else if matches!(action,LocalSettings::DictionaryReview|LocalSettings::DictionarySave){media.dictionary_request(session,&request)?}
                             else if action==LocalSettings::Workflow{media.workflow_default(session,&request)?}
                             else{media.recognizer_point(session,&request)?};
+                        if action==LocalSettings::BackupWrite{keys.purge_counts();keys.forget_context();}
                         if action.changes_defaults(){
                             inbox.end();session.inventory.end();
                             tell(&view,media.state());
@@ -1844,6 +1879,12 @@ mod local_settings_tests {
             ("workflow_default", "", LocalSettings::Workflow),
             ("hotwords_preview", "", LocalSettings::Hotwords),
             ("voice_offer", "", LocalSettings::VoiceOffer),
+            ("restore_choose", "", LocalSettings::BackupRead),
+            ("restore_preview", "", LocalSettings::BackupRead),
+            ("restore_page", "", LocalSettings::BackupRead),
+            ("restore_review", "", LocalSettings::BackupRead),
+            ("backup_export", "", LocalSettings::BackupRead),
+            ("restore_apply", "", LocalSettings::BackupWrite),
             ("equipment_prepare", "", LocalSettings::Equipment),
             ("equipment_check", "", LocalSettings::Equipment),
             ("recognizer_point", "restore", LocalSettings::Restore),
@@ -1869,6 +1910,7 @@ mod local_settings_tests {
                                     | LocalSettings::Remember
                                     | LocalSettings::Hotwords
                                     | LocalSettings::VoiceOffer
+                                    | LocalSettings::BackupRead
                             ));
                     assert_eq!(result.is_ok(), active_ok);
                 }

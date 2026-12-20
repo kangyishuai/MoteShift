@@ -95,7 +95,7 @@ impl Media {
             return Err(STALE);
         }
         let revision = s.store.save(checked.revision, &next)?;
-        self.retire_defaults(s);
+        self.retire_defaults();
         let result = s.snapshot()?;
         self.expire(s);
         if revision != s.revision || s.preferences != next || s.private_context() {

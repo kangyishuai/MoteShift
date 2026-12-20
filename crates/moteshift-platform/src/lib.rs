@@ -87,14 +87,50 @@ mod abi {
         let _clear = Clear;
         dispatch(input, decide)
     }
+    /// File exports alone have two ordered admission points. Authorize
+    /// creating a private temporary file first, then replacing the selected
+    /// document after the write. Failure, early return or a third call denies.
+    pub fn guarded_export(
+        input: &str,
+        live: impl Fn() -> bool + 'static,
+    ) -> Result<String, &'static str> {
+        guarded(input, move || {
+            if !live() {
+                return false;
+            }
+            // decide() took the first callback out of CHECK. Only re-arm
+            // after the first grant. Clear still owns the outer lifetime.
+            CHECK.with_borrow_mut(|slot| *slot = Some(Box::new(live)));
+            true
+        })
+    }
+    /// Read one user-selected JSON file or a native, temporary test sample.
+    /// JSON quoting can expand a byte to six ASCII bytes. Restrict the
+    /// larger return capacity to this command, never to device callbacks.
+    pub fn backup_document(sample: Option<u64>) -> Result<String, &'static str> {
+        let request = match sample {
+            Some(serial) => {
+                format!(r#"{{"type":"reportTest","name":"limit","serial":"{serial}"}}"#)
+            }
+            None => r#"{"type":"import"}"#.to_owned(),
+        };
+        bounded(&request, deny, 6 * 262144 + 64)
+    }
     fn dispatch(input: &str, check: extern "C" fn() -> i32) -> Result<String, &'static str> {
+        bounded(input, check, 512 * 1024)
+    }
+    fn bounded(
+        input: &str,
+        check: extern "C" fn() -> i32,
+        capacity: usize,
+    ) -> Result<String, &'static str> {
         if OWNER.get() != Some(&std::thread::current().id()) || CALLBACK.get().is_none() {
             return Err("系统操作只能在已注册的主线程调用");
         }
         if input.len() > 4 * 1024 * 1024 {
             return Err("请求过大");
         }
-        let mut output = vec![0u8; 512 * 1024];
+        let mut output = vec![0u8; capacity];
         // SAFETY: ms_dispatch is linked from this crate's matching platform source,
         // reads exactly len bytes and bounds its copy by capacity. Neither span escapes.
         let n = unsafe {
@@ -115,7 +151,7 @@ mod abi {
     }
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub use abi::{call, guarded, listen, window_owner};
+pub use abi::{backup_document, call, guarded, guarded_export, listen, window_owner};
 
 /// Portable test environments cannot invoke native actions.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

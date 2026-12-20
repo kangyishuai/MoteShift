@@ -121,7 +121,7 @@ impl Media {
                     .select_remembered(s.revision, &prefs, &point.stamp)?;
                 // This idle-only action cannot start audio. Discard expired
                 // configuration-bound permissions even when the draft stays.
-                self.retire_defaults(s);
+                self.retire_defaults();
                 (revision, point.clone())
             }
             _ => return Err(CHANGED),

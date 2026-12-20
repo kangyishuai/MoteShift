@@ -132,7 +132,6 @@ pub struct Session {
     undo: Option<Undo>,
     restored: Option<(usize, usize)>,
     correction: Option<Correction>,
-    import: Option<(u64, Preferences)>,
     pub testing: bool,
     pub monitored: bool,
     pub lightweight: bool,
@@ -156,7 +155,6 @@ impl Session {
             undo: None,
             restored: None,
             correction: None,
-            import: None,
             testing,
             monitored: false,
             inventory: crate::inventory::Inventory::default(),
@@ -207,10 +205,6 @@ impl Session {
             |(start, end)| json!({"start":start,"end":end,"edit":self.edit.to_string()}),
         )
     }
-    #[cfg(any(target_os = "macos", windows))]
-    pub fn invalidate_import(&mut self) {
-        self.import = None;
-    }
     pub fn cancel_correction(&mut self) {
         self.correction = None;
     }
@@ -249,7 +243,6 @@ impl Session {
         self.cancel_correction();
         self.cancel_unlock();
         self.view = self.view.saturating_add(1);
-        self.import = None;
         if self.no_retention() {
             self.clear_draft();
         }
@@ -326,10 +319,7 @@ impl Session {
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn clean_workspace(&self) -> bool {
-        !self.private_context()
-            && self.scratch.is_empty()
-            && self.undo.is_none()
-            && self.import.is_none()
+        !self.private_context() && self.scratch.is_empty() && self.undo.is_none()
     }
     pub fn no_retention(&self) -> bool {
         self.sensitive || self.listed()
@@ -525,7 +515,6 @@ impl Session {
                 }
                 if next != self.sensitive {
                     self.clear_draft();
-                    self.import = None;
                 }
                 self.sensitive = next;
                 self.snapshot()
@@ -639,7 +628,6 @@ impl Session {
                 }
                 self.store.save(revision, &next)?;
                 self.undo = None;
-                self.import = None;
                 self.snapshot()
             }
             "history" => {
@@ -681,36 +669,6 @@ impl Session {
             "clear_history" => {
                 self.store.clear_history()?;
                 Ok(Value::Null)
-            }
-            "backup" => {
-                if self.no_retention() {
-                    return Err("隐私模式中不导出");
-                }
-                self.call(
-                    json!({"type":"export","name":"backup","text":self.preferences.backup()?}),
-                )
-            }
-            "import_preview" => {
-                self.import = None;
-                let data = self.call(json!({"type":"import"}))?;
-                if data["cancelled"] == true {
-                    return Ok(data);
-                }
-                let incoming = self.preferences.restore(value(&data, "text", 262144)?)?;
-                let summary = json!({"terms":incoming.dictionaries.len(),"prompts":incoming.prompts.len(),
-                    "bindings":incoming.bindings.len(),"theme":incoming.theme});
-                self.import = Some((self.revision, incoming));
-                Ok(summary)
-            }
-            "import_apply" => {
-                let (rev, next) = self.import.take().ok_or("请重新预览备份")?;
-                self.store.save(rev, &next)?;
-                self.snapshot()
-            }
-            "rollback" => {
-                self.store.rollback(self.revision)?;
-                self.import = None;
-                self.snapshot()
             }
             "diagnostics" => {
                 if self.private_context() {

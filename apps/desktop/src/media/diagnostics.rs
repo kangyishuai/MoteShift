@@ -243,7 +243,7 @@ impl Media {
                 Self::require_front(session)?;
                 let changes = session.inventory.changes.clone();
                 let request = json!({"type":"export","name":"report","text":job.body}).to_string();
-                let response = moteshift_platform::guarded(&request, move || {
+                let response = moteshift_platform::guarded_export(&request, move || {
                     !job.permit.stopped()
                         && Instant::now() < job.expires
                         && job.device.is_none_or(|d| changes.matches(d))

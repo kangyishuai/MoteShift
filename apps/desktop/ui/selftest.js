@@ -16,6 +16,7 @@ async function checkLocalView(){
     testRecognizerPoint(check);
     checkVoiceOffers(check);
     await checkDictionaryBridge(check,denied);
+    await checkRestoreBridge(check,denied);
     await checkFlows(check,denied);
     await denied('recognizer_point',{operation:'remember',confirmed:true,revision:state.revision});
     check(deviceKind(device)==='absent'&&deviceKind({})==='uncertain'&&deviceKind({matched:true,count:2})==='multiple','guide-device');
@@ -303,7 +304,7 @@ async function checkLocalView(){
     try{
         const a=native('voice_unlist',{list:'synthetic'}),b=native('voice_unlist',{list:'synthetic'});
         check(a===b,'voice-cancel-dedup');await a;
-        for(const cmd of ['voice_offer_drop','hotwords_drop']){
+        for(const cmd of ['voice_offer_drop','hotwords_drop','restore_drop']){
             const release=native(cmd,{token:'synthetic'});
             check(release===native(cmd,{token:'synthetic'}),'voice-offer-dedup');
             await release;
@@ -683,4 +684,33 @@ function checkVoiceOffers(check){
     const retry={type:'voice_retry',service:'asr',attempt:1,job:'one',destination:'1'};
     check(!voiceReceipt(retry,token,event)&&voiceReceipt(retry,token,{...event,job:null,computer:null,
         rows:[{job:'one',attempt:2,serviceId:'asr'}],handoff:{token,job:'one',attempt:2}}),'voice-retry-attempt');
+}
+
+async function checkRestoreBridge(check,denied){
+    const before=state.preferences,rev=state.revision;
+    for(const cmd of ['backup','rollback','import_preview','import_apply','backup_export','restore_choose']){
+        await denied(cmd,{revision:rev,choose:true,confirmed:true});
+    }
+    await denied('restore_preview',{revision:rev,source:'file',selection:'not-a-choice'});
+    const snapshot=()=>api('restore_preview',{revision:state.revision,source:'previous'});
+    const select=v=>api('restore_review',{...restoreBase(v),groups:['dictionary']});
+    const apply=(v,proof)=>api('restore_apply',{...restoreBase(v),proof,confirmed:true});
+    const dropped=await snapshot();
+    check(validRestoreSummary(dropped.summary)&&dropped.summary.groups.length===1&&dropped.summary.groups[0].id==='dictionary','backup-scope');
+    const detail=await api('restore_page',{...restoreBase(dropped),group:'dictionary',page:0});
+    check(detail.token===dropped.token&&detail.data.rows.some(v=>v.key==='__proto__')&&
+        !detail.data.rows.map(restoreDiff).join('').includes('<b>例</b>'),'backup-detail-escaped');
+    await denied('restore_page',{...restoreBase(dropped),group:'services',page:0});
+    await denied('restore_review',{...restoreBase(dropped),groups:['workflow']});
+    const first=await select(dropped);
+    await api('restore_drop',{token:dropped.token});
+    await denied('restore_apply',{...restoreBase(dropped),proof:first,confirmed:true});
+    const v=await snapshot(),proof=await select(v);
+    state=await apply(v,proof);
+    check(state.revision===rev+1&&state.preferences.dictionary==='__proto__'&&Object.hasOwn(state.preferences.dictionaries,'__proto__'),'backup-apply-once');
+    await denied('restore_apply',{...restoreBase(v),proof,confirmed:true});
+    const undo=await snapshot();
+    state=await apply(undo,await select(undo));
+    check(state.revision===rev+2&&JSON.stringify(state.preferences)===JSON.stringify(before),'backup-undo');
+    render();
 }

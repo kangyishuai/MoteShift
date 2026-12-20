@@ -1,4 +1,5 @@
 //! Local speech workspace. Audio never crosses into the WebView.
+mod backup;
 mod battery;
 mod computer;
 mod destination;
@@ -151,6 +152,7 @@ pub struct Media {
     mics: Option<computer::Menu>,
     versions: updates::Versions,
     inspection: equipment::Inspection,
+    backups: backup::Backups,
     dictionary: Option<dictionary::Pending>,
     word_review: Option<hotwords::Review>,
     launch: Option<launch::Pending>,
@@ -250,6 +252,7 @@ impl Media {
             .chain(self.reports.deadline())
             .chain(self.versions.deadline())
             .chain(self.inspection.deadline())
+            .chain(self.backups.deadline())
             .chain(self.dictionary_deadline())
             .chain(self.words_deadline())
             .chain(self.launch_deadline())
@@ -288,6 +291,7 @@ impl Media {
         self.reports.expire(session, &self.gate);
         self.versions.expire(session);
         self.inspection.expire(session);
+        self.backups.expire(session);
         self.expire_dictionary(session);
         self.expire_words(session);
         self.expire_launch(session);
@@ -383,14 +387,14 @@ impl Media {
             && self.slots.iter().all(|v| v.adopted)
     }
 
-    fn retire_defaults(&mut self, s: &mut Session) {
+    fn retire_defaults(&mut self) {
         self.gate.revoke();
         self.stop_probe(None);
         self.versions.stop();
         self.dictionary = None;
         self.word_review = None;
+        self.backups = backup::Backups::default();
         self.reports = diagnostics::Reports::default();
-        s.invalidate_import();
     }
 
     pub fn workflow_default(&mut self, s: &mut Session, r: &Value) -> Result<Value> {
@@ -416,7 +420,7 @@ impl Media {
         let mut prefs = s.preferences.clone();
         prefs.workflow = next.to_string();
         let rev = s.store.save(s.revision, &prefs)?;
-        self.retire_defaults(s);
+        self.retire_defaults();
         let fresh = s.snapshot()?;
         self.expire(s);
         if fresh["revision"] != rev || s.preferences != prefs || s.private_context() {
@@ -426,7 +430,10 @@ impl Media {
     }
 
     pub fn has_local_work(&self) -> bool {
-        self.needs_foreground() || !self.slots.is_empty() || self.group.is_some()
+        self.needs_foreground()
+            || !self.slots.is_empty()
+            || self.group.is_some()
+            || self.backups.deadline().is_some()
     }
 
     pub fn needs_foreground(&self) -> bool {
@@ -486,6 +493,7 @@ impl Media {
         self.versions.stop();
         self.dictionary = None;
         self.word_review = None;
+        self.backups = backup::Backups::default();
         self.launch = None;
         self.inspection.stop();
         let _ = self.narration.stop(session, true);
