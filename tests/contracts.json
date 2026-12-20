@@ -1253,6 +1253,65 @@
       }
     },
     {
+      "id": "remove-adopted",
+      "rule": "batch",
+      "scenario": "T18",
+      "context": "已消费的结果被单独清理后，旧回调或重复确认不能补写",
+      "setup": "editor",
+      "events": [
+        "precheck",
+        "commit_editor",
+        "forget_result",
+        "forget_result",
+        "delayed_result",
+        "commit_editor"
+      ],
+      "expect": {
+        "editor_writes": 1,
+        "forgotten": 1,
+        "late_results": 0,
+        "old_draft": 0
+      }
+    },
+    {
+      "id": "keep-unadopted",
+      "rule": "batch",
+      "scenario": "T10",
+      "context": "尚未消费的结果不能被已采用清理通路移除",
+      "setup": "editor",
+      "events": [
+        "precheck",
+        "forget_result",
+        "delayed_result"
+      ],
+      "expect": {
+        "editor_writes": 0,
+        "forgotten": 0,
+        "late_results": 0,
+        "old_draft": 1
+      }
+    },
+    {
+      "id": "remove-unknown",
+      "rule": "batch",
+      "scenario": "T09",
+      "context": "即使调用方明确释放了无回执结果的正文，也不能再次调用原写入回调",
+      "setup": "editor",
+      "events": [
+        "precheck",
+        "commit_no_ack",
+        "forget_result",
+        "delayed_result",
+        "commit_editor"
+      ],
+      "expect": {
+        "editor_writes": 1,
+        "forgotten": 1,
+        "late_results": 0,
+        "old_draft": 0
+      }
+    },
+    {
       "id": "draft-merge-lost",
       "rule": "batch",
       "scenario": "T10",

@@ -28,6 +28,8 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     let mut results = Counts::from([
         ("wrong_recipient", 0),
         ("editor_writes", 0),
+        ("forgotten", 0),
+        ("late_results", 0),
         ("early_write", 0),
         ("auto_write", 0),
         ("revived_batch", 0),
@@ -97,6 +99,16 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
             "focus_changed" => focus.window += 1,
             "move_cursor" => focus.selection += 1,
             "edit_document" => focus.edit += 1,
+            "forget_result" if setup == "editor" => {
+                if book.forget_consumed(first.ok_or("missing reviewed edit")?) {
+                    increment(&mut results, "forgotten");
+                }
+            }
+            "delayed_result" if setup == "editor" => {
+                if book.complete(first.ok_or("missing prior edit")?, "late") {
+                    increment(&mut results, "late_results");
+                }
+            }
             "commit_editor" | "commit_no_ack" if setup == "editor" => {
                 let batch = first.ok_or("missing editor selection")?.batch();
                 book.write(batch, writer, |bound, _| {

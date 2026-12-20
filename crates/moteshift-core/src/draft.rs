@@ -158,6 +158,16 @@ impl Batch {
 }
 
 impl Book {
+    const BATCH_LIMIT: usize = 32;
+
+    /// Remaining starts in the current continuous batch. Omitted positions
+    /// are never reused. None means there is no open batch.
+    pub fn open_remaining(&self) -> Option<usize> {
+        self.batches
+            .get(&self.open?)
+            .map(|b| Self::BATCH_LIMIT.saturating_sub(b.segments.len()))
+    }
+
     /// End collection across any change of context, including permission revision.
     pub fn focus(&mut self, target: Target) {
         for (id, batch) in &mut self.batches {
@@ -207,7 +217,7 @@ impl Book {
             id
         };
         let batch = self.batches.get_mut(&id)?;
-        if batch.segments.len() >= 32 {
+        if batch.segments.len() >= Self::BATCH_LIMIT {
             return None;
         }
         let ticket = Ticket {
@@ -252,6 +262,24 @@ impl Book {
         };
         s.previous = None;
         s.state = State::Omitted;
+        true
+    }
+
+    /// Forget one result in an already consumed batch after a local
+    /// removal. This cannot reopen the batch or allow another delivery.
+    pub fn forget_consumed(&mut self, ticket: Ticket) -> bool {
+        let Some(batch) = self.batches.get_mut(&ticket.batch).filter(|b| b.consumed) else {
+            return false;
+        };
+        let Some(row) = batch
+            .segments
+            .get_mut(ticket.index)
+            .filter(|row| row.ticket == ticket && matches!(row.state, State::Ready(_)))
+        else {
+            return false;
+        };
+        row.previous = None;
+        row.state = State::Omitted;
         true
     }
 

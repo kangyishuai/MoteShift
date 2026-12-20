@@ -60,6 +60,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/command.js"),
     "\n",
+    include_str!("../ui/cleanup.js"),
+    "\n",
     include_str!("../ui/segments.js"),
     "\n",
     include_str!("../ui/recovery.js"),
@@ -481,6 +483,7 @@ fn open_view(
                                 | "restore_drop"
                                 | "prompt_drop"
                                 | "history_drop"
+                                | "segments_drop"
                                 | "switch_drop"
                                 | "equipment_drop"
                                 | "battery_drop"
@@ -1544,6 +1547,11 @@ pub fn launch() -> Result<()> {
                     inbox.expire(session);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));return;
                 }
+                if cmd=="segments_drop"{
+                    media.drop_cleanup(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
                 if cmd=="task_open_drop"{
                     inbox.drop_open(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
@@ -1655,6 +1663,19 @@ pub fn launch() -> Result<()> {
                         media.switch_request(session,&request)
                     };
                     tell(&view,match reply{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
+                    return;
+                }
+                if matches!(cmd,"segments_review"|"segments_apply"){
+                    let result=if cancelled||closing==Some(epoch)||service_epoch!=service_gate.epoch()||before||
+                        keys.deadline().is_some()||inbox.busy()||cable.deadline().is_some()||
+                        pointer.deadline().is_some()||players.deadline().is_some()||actions.deadline().is_some(){
+                        media.drop_cleanup(&request);
+                        Err("请先结束其他控制操作")
+                    }else{
+                        media.entered=service_epoch;
+                        media.cleanup_request(session,&request)
+                    };
+                    tell(&view,match result{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
                     return;
                 }
                 if cmd=="apps"{

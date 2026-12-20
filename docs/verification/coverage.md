@@ -126,6 +126,6 @@
 | I05 | 接入 | [单段重试与手动回切已用服务](../engineering/dictation.md) | 重试不延长录音期限，不自动切云，已交付内容无法承诺召回 | T10 T16 T30 |
 | I06 | 有限 | [应用清单、手动隐私与失焦停止并清理](../../apps/desktop/src/session.rs) | 无法识别的远程内容仍须人工限制 | T16 T27 T30 T34 |
 | I07 | 接入 | [分项核对代码词、数字和否定等变化](../../apps/desktop/ui/review.js) | 不保证识别纠错覆盖所有术语 | T17 |
-| I08 | 接入 | [按段改写、重说、撤销和补齐](../../apps/desktop/src/media/segments.rs) | 复核交错完成、原尝试迟到、隐私清除 | T10 T18 |
+| I08 | 接入 | [按段修订、撤销与原清单清理](../engineering/dictation.md) | 复核交错完成、原尝试迟到、隐私清除 | T10 T18 |
 | I09 | 有限 | [分列连接、服务自报及本机刷新间隔](../../apps/desktop/src/media/diagnostics.rs) | 不推断纯网络耗时和外部应用显示 | T35 T37 |
 | I10 | 有限 | [单机筛选与临时跨机标注](../decisions/0019-task-view.md) | 对方需主动打开原登记，不远程控制助手，百次实机跳转待验 | T25 |

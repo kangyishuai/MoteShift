@@ -8,25 +8,22 @@ function audioRoute(){
 }
 function mediaButtons(){
     const live=voiceStatus.phase!=='idle',mic=state.preferences.microphone;
-    const wait=!live&&mic==='remote'&&state.capture&&!voiceStatus.destination?.bound?btn('standby','等下一句','','quiet',state.private?'disabled':''):'';
-    return wait+btn(live?'cancelAudio':'record',live?'取消':state.capture?'准备听写':'音源未就绪',live?'stop':'voice',live?'danger':'primary',state.private||!state.capture?'disabled':'');
+    const unavailable=state.private||!live&&!!segmentLimit(voiceStatus,true);
+    const wait=!live&&mic==='remote'&&state.capture&&!voiceStatus.destination?.bound?btn('standby','等下一句','','quiet',unavailable?'disabled':''):'';
+    return wait+btn(live?'cancelAudio':'record',live?'取消':state.capture?'准备听写':'音源未就绪',live?'stop':'voice',live?'danger':'primary',unavailable||!state.capture?'disabled':'');
 }
 const visibleSegment=s=>!s.realtime||!s.capturing;
 const hasSegments=()=>voiceStatus.rows?.some(visibleSegment);
-function mediaRows(){
-    if(!hasSegments()||state.private||state.locked)return '';
-    return '<section class="panel stack"><div class="spread"><h2>待核对的片段</h2><span class="small">按开始顺序排列</span></div>'+
-        voiceStatus.rows.filter(visibleSegment).map(s=>{
-            const data='data-key="'+h(s.job)+'"';
-            const body=s.deferred?'<p class="tip">'+h(s.error)+'</p>':s.error?'<p class="badtext">'+h(s.error)+'</p>':s.text?'<p class="limit" dir="auto">'+markedText(s.text)+'</p>':'<p class="small">'+(s.capturing?'收音中':'处理中…')+'</p>';
-            const before=s.original?'<details><summary>处理前</summary><p class="limit" dir="auto">'+markedText(s.original)+'</p></details>':'';
-            const risk=s.risk?.length?'<div class="alert">'+h((s.risk||[]).join('、'))+'</div>':'';
-            const locate=s.original&&!s.adopted&&s.span?btn('findSource',s.span.selected?'定位原选区':'回到全文','note','quiet chip',data):'';
-            const adopt=s.text&&!s.adopted&&!s.group?btn('adopt',s.moved?'核对去向':s.original?'核对改写':'添加到草稿','plus','chip',data):s.adopted?badge('已采用','good'):'';
-            return (s.group?groupActions(s):'')+'<article class="panel inset stack"><div class="spread"><strong>第 '+h(s.order)+' 段</strong><small>'+h(s.service)+'</small></div>'+
-                (s.moved&&!s.adopted?'<p class="alert">原去向 · '+h(s.intended)+'，当前去向已变。</p>':'')+before+body+risk+timeInfo(s.time)+'<div class="actions">'+adopt+savePointButton(s)+locate+takeControls(s,data)+(s.retry?btn('retryAudio',s.deferred?'确认识别':'重新识别','refresh','chip',data):'')+
-                btn(s.retaking?'cancelRetake':'discardAudio',s.retaking?'取消重说':s.text||s.error?'移除':'取消此段','close','quiet chip',data)+'</div></article>';
-        }).join('')+'</section>';
+function takeRow(s){
+    const data='data-key="'+h(s.job)+'"';
+    const body=s.deferred?'<p class="tip">'+h(s.error)+'</p>':s.error?'<p class="badtext">'+h(s.error)+'</p>':s.text?'<p class="limit" dir="auto">'+markedText(s.text)+'</p>':'<p class="small">'+(s.capturing?'收音中':'处理中…')+'</p>';
+    const before=s.original?'<details><summary>处理前</summary><p class="limit" dir="auto">'+markedText(s.original)+'</p></details>':'';
+    const risk=s.risk?.length?'<div class="alert">'+h((s.risk||[]).join('、'))+'</div>':'';
+    const locate=s.original&&!s.adopted&&s.span?btn('findSource',s.span.selected?'定位原选区':'回到全文','note','quiet chip',data):'';
+    const adopt=s.text&&!s.adopted&&!s.group?btn('adopt',s.moved?'核对去向':s.original?'核对改写':'添加到草稿','plus','chip',data):s.adopted?badge('已采用','good'):'';
+    return (s.group?groupActions(s):'')+'<article class="panel inset stack" data-job="'+h(s.job)+'" data-attempt="'+s.attempt+'"><div class="spread"><strong>第 '+h(s.order)+' 段</strong><small>'+h(s.service)+'</small></div>'+
+        (s.moved&&!s.adopted?'<p class="alert">原去向 · '+h(s.intended)+'，当前去向已变。</p>':'')+before+body+risk+timeInfo(s.time)+'<div class="actions">'+adopt+savePointButton(s)+locate+takeControls(s,data)+(s.retry?btn('retryAudio',s.deferred?'确认识别':'重新识别','refresh','chip',data):'')+
+        btn(s.retaking?'cancelRetake':'discardAudio',s.retaking?'取消重说':s.text||s.error?'移除':'取消此段','close','quiet chip',data)+'</div></article>';
 }
 let lastVoiceObservation=0n;
 function voiceEvent(event){
@@ -49,12 +46,15 @@ function voiceEvent(event){
         $('#level').style.width=Math.min(100,Math.max(0,event.level||0))+'%';
         // Keep the same stop button between down and up, including the
         // listening -> finishing transition. A new job must replace it.
+        const space=JSON.stringify(previous.capacity)!==JSON.stringify(event.capacity);
         if(previous.job!==event.job||(previous.phase==='idle')!==(event.phase==='idle')||
-            (event.phase==='idle'&&previous.destination?.tag!==event.destination?.tag))$('#captureButtons').innerHTML=mediaButtons();
-        if($('#grouping')&&(previous.group!==event.group||previous.phase!==event.phase||previous.rows?.length!==event.rows?.length))$('#grouping').innerHTML=grouping();
-        if(previous.group!==event.group||previous.phase!==event.phase||JSON.stringify(previous.rows)!==JSON.stringify(event.rows))$('#segments').innerHTML=mediaRows();
-        $('#segments').hidden=!hasSegments();
+            (event.phase==='idle'&&(space||previous.destination?.tag!==event.destination?.tag)))$('#captureButtons').innerHTML=mediaButtons();
+        if($('#grouping')&&(space||previous.group!==event.group||previous.phase!==event.phase||previous.rows?.length!==event.rows?.length))$('#grouping').innerHTML=grouping();
+        if(space||previous.speech?.phase!==event.speech?.phase||previous.group!==event.group||previous.phase!==event.phase||JSON.stringify(previous.rows)!==JSON.stringify(event.rows))$('#segments').innerHTML=mediaRows();
+        $('#segments').hidden=!!cleanupRead||!hasSegments();
+        if(space&&$('#flowAction')?.dataset.action==='rewrite')$('#flowAction').disabled=state.private||!!segmentLimit();
         refreshLive(previous);
+        updateCleanup();
     }
     batteryNotice(event.meter);
     return true;
@@ -66,6 +66,7 @@ function sourceSummary(kind){
     return serviceSummary(item);
 }
 async function transferPrompt(kind,job){
+    if(kind==='voice_start')requireSegmentSpace(true);
     const rev=state.revision,context=contextVersion,view=activeView;
     const remoteVersion=inventoryVersion;
     const retry=kind==='voice_retry',retake=kind==='voice_retake';
@@ -157,8 +158,10 @@ function manageKey(id){
         });
 }
 function mediaActions(){return {
+    cleanSegments,reloadSegments:checkCleanup,
     record:()=>transferPrompt('voice_start'),
     standby:()=>{
+        requireSegmentSpace();
         const revision=state.revision;
         if(state.private||state.locked||state.preferences.microphone!=='remote'||!state.capture)throw Error('请回到前台并选择遥控器麦克风');
         if(!state.monitored)throw Error('请在设置里重新检查系统休眠和会话通知');
@@ -180,12 +183,18 @@ function mediaActions(){return {
         catch(e){voiceEvent(await api('voice_state'));throw e;}
     },
     discardAudio:async b=>{
+        const card=b.closest('article[data-job]');
         const target=voiceStatus.rows.find(t=>t.job===b.dataset.key);
-        if(!target)return;
-        const run=async()=>voiceEvent(await api('voice_discard',{job:target.job}));
-        if(target.retaking)return;
-        if(!target.adopted&&target.group)confirmDialog('从这批中移除','<p>第 '+target.order+' 段将从合并结果中跳过。其他段顺序不变。</p>','移除这段',run,true);
-        else await run();
+        if(!target||!b.isConnected||target.retaking||dom.dialog.open||cleanupRead||
+            card?.dataset.job!==target.job||card.dataset.attempt!==String(target.attempt))return;
+        if(target.text||target.error)return cleanSegments(b,target.job);
+        const command=target.capturing?'voice_cancel':'voice_discard';
+        try{voiceEvent(await api(command,{job:target.job,attempt:target.attempt}));}
+        catch(e){
+            if(!draftVisible())return;
+            voiceEvent(await api('voice_state').catch(()=>null));
+            if(draftVisible()&&!dom.dialog.open)notify(e.message,true);
+        }
     },
     rewrite:rewriteRange,
     read:async()=>{const span=editorSpan();await api('speak',{span});notify(span.selected?'已请求朗读选区':'已请求朗读全文');},

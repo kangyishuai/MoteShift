@@ -16,7 +16,7 @@ function workflowPicker(){
 function workflowControl(){
     const id=activeFlow();
     if(localFlows.includes(id))return btn('correct',id==='W05'?'核对技术词':'词表纠错','star','','id="flowAction"');
-    return btn('rewrite',workflowOptions[id],'star','','id="flowAction"'+(state.private?' disabled':''));
+    return btn('rewrite',workflowOptions[id],'star','','id="flowAction"'+(state.private||segmentLimit()?' disabled':''));
 }
 function paintWorkflow(){
     if(page!=='voice'||state.locked)return;

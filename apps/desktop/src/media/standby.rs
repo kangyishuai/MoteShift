@@ -32,6 +32,7 @@ impl Media {
         {
             return Err("请确认使用遥控器，系统会话保护已就绪，其他操作已结束");
         }
+        self.new_slot(false)?;
         selected(session, "asr")?;
         Ok(())
     }
@@ -102,6 +103,7 @@ impl Media {
             || bytes.len() > 65 * 32000
             || !bytes.len().is_multiple_of(2)
             || s.seal_input(session).is_err()
+            || !self.gate.finish_take(&s.token)
         {
             self.cancel_standby(session, job);
             return Err("本次等待已取消或未收到完整语音");
