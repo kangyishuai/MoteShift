@@ -5,8 +5,8 @@ const serviceRoles={asr:serviceKinds.asr,llm:serviceKinds.llm,tts:serviceKinds.t
 const typeDefaults=kind=>({file:'file',hints:'hotwords',language:'',request_json:true,result:kind==='asr'?'/text':'/choices/0/message/content'});
 function serviceSummary(s){
     const place=s.boundary==='local'?hostName()+'回环地址':modeNames[s.boundary];
-    return '<div class="tip service-summary"><b>'+h(s.name)+'</b> · '+h(place)+
-        '<p class="small">'+h(s.url)+'</p>'+(s.model?'<p class="small">模型 '+h(s.model)+'</p>':'')+'</div>';
+    return '<div class="tip service-summary"><b><bdi>'+markedText(s.name)+'</bdi></b> · '+h(place)+
+        '<p class="small">'+h(s.url)+'</p>'+(s.model?'<p class="small">模型 <bdi>'+markedText(s.model)+'</bdi></p>':'')+'</div>';
 }
 function probeResult(){
     const test=voiceStatus.probe;
@@ -19,8 +19,8 @@ function probeResult(){
         h(test.pending?'只提交确认过的测试样本。已发出的部分无法收回。':test.message)+'</p></div>';
 }
 function serviceList(p){
-    return '<section class="panel"><div class="spread"><h2>本机与外部服务</h2><div class="actions">'+btn('addModelHost','添加 OpenCode','agents','chip')+btn('addLive','添加实时识别','wave','chip')+btn('serviceEdit','添加语音服务','plus','primary')+'</div></div>'+
-        '<div id="probeStatus" role="status">'+probeResult()+'</div>'+
+    return '<section id="servicePanel" class="panel"><div class="spread"><h2>本机与外部服务</h2><div class="actions">'+btn('addModelHost','添加 OpenCode','agents','chip')+btn('addLive','添加实时识别','wave','chip')+btn('serviceEdit','添加语音服务','plus','primary')+'</div></div>'+
+        servicePoint()+'<div id="probeStatus" role="status">'+probeResult()+'</div>'+
         p.services.map(s=>{
             const usable=Object.hasOwn(serviceRoles,s.kind),active=p.selected[s.kind]===s.id;
             const key='data-key="'+h(s.id)+'"';
@@ -105,6 +105,7 @@ function serviceDialog(id,copy=false){
     });
 }
 function serviceActions(){return {
+    ...recoveryActions(),
     serviceEdit:b=>serviceDialog(b.dataset.key),
     serviceCopy:b=>serviceDialog(b.dataset.key,true),
     serviceStandard:()=>{

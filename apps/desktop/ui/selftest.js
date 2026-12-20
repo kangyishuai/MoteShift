@@ -13,6 +13,8 @@ async function checkLocalView(){
         check($$('button[data-action]').every(b=>typeof actions[b.dataset.action]==='function'),'button-'+key);
     }
     check(state.asrStatus==='configured','guide-config');
+    testRecognizerPoint(check);
+    await denied('recognizer_point',{operation:'remember',confirmed:true,revision:state.revision});
     check(deviceKind(device)==='absent'&&deviceKind({})==='uncertain'&&deviceKind({matched:true,count:2})==='multiple','guide-device');
     const found={matched:true,count:1};
     const guideItems=(extra,d=found)=>checklist({...state,platform:'macos',...extra},d);
@@ -580,4 +582,26 @@ function testPermissionCounts(check,list){
     observePermissionCounts(listView,performance.now());
     check(!t.permissions,'permission-lifetime');
     state.preferences.services=prior;
+}
+
+function testRecognizerPoint(check){
+    const saved=state;
+    const p=state.preferences;
+    const item={...p.services.find(v=>v.id===p.selected.asr),id:'tested',name:'<img src=x>'};
+    const point={id:item.id,allowed:true,stamp:'0000000000000001'};
+    state={...state,monitored:true,recognizerPoint:point,preferences:{...p,services:[...p.services,item]}};
+    check(!servicePoint().includes('<img')&&servicePoint().includes('restoreAsr'),'recognizer-choice');
+    check(checklist(state,{}).some(x=>x.button==='查看记录'),'recognizer-guide');
+    const previous={revision:state.revision,previous:null,service:item};
+    const result={recognizerPoint:point,revision:state.revision,pointReceipt:{...point,revision:state.revision}};
+    check(matchesReceipt(result,'remember',previous)&&!matchesReceipt({...result,pointReceipt:{...result.pointReceipt,stamp:'0000000000000002'}},'remember',previous),'recognizer-receipt');
+    state.recognizerPoint={...point,allowed:false};
+    check(!servicePoint().includes('restoreAsr')&&servicePoint().includes('forgetAsr'),'recognizer-policy');
+    state.recognizerPoint={id:null,stamp:point.stamp,allowed:false};
+    check(!servicePoint().includes('restoreAsr')&&!servicePoint().includes('forgetAsr'),'recognizer-forgotten');
+    const row={adopted:true,kind:'asr',serviceId:item.id,job:'example',attempt:1,rememberable:true};
+    check(savePointButton(row).includes('rememberAsr')&&!savePointButton({...row,adopted:false})&&!savePointButton({...row,rememberable:false}),'recognizer-adopted');
+    state.private=true;
+    check(!savePointButton(row)&&!servicePoint(),'recognizer-private');
+    state=saved;
 }

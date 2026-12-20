@@ -57,6 +57,12 @@ function checklist(data,d){
     if(!service||data.asrStatus==='missing')add('语音识别','未选择','选择一个识别服务。没有服务时仍可在本机手动编辑。','选择服务','services');
     else if(data.asrStatus==='blocked')add('语音识别','设置不匹配','核对服务地址、字段映射和处理范围。不会自动改用另一项服务。','检查设置','services');
     else add('语音识别','已配置',service.name+' · '+modeNames[service.boundary]+'。未检查当前连接。服务测试需要另行确认，可能收费。','核对服务','services');
+    const saved=data.recognizerPoint;
+    if(saved?.id&&saved.id!==service?.id){
+        const previous=p.services.find(v=>v.kind==='asr'&&v.id===saved.id);
+        if(previous)add('记住的识别服务',saved.allowed?'可核对':'范围受限',
+            previous.name+' · 只在确认后切换，不补发旧录音。','查看记录','services');
+    }
     if(mac&&d.accessibility!==true)add('窗口定位','可选权限','可以先浏览应用。要定位到具体窗口，需在系统设置里允许辅助功能。','辅助功能','accessibility');
     return list;
 }
@@ -67,7 +73,7 @@ async function guideObservations(){
 }
 function updateGuideState({fresh,checked}){
     acceptInventory(checked);
-    state.monitored=fresh.monitored;state.asrStatus=fresh.asrStatus;
+    state.monitored=fresh.monitored;state.asrStatus=fresh.asrStatus;state.recognizerPoint=fresh.recognizerPoint;
     if(page==='home')render();else paintInventory();
 }
 async function inspectGuide(button){
