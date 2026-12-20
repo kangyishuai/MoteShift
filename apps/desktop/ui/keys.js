@@ -22,6 +22,90 @@ function captionForKey(n,active){
     if(n.hold)issues.push('长按 '+n.hold);
     return issues.join(' · ')||(n.pairs?'按放完整':'未收到');
 }
+// The practice illustration remains inert. A table link can open a
+// setting only after an explicit click and a fresh read of the stopped run.
+const practiceLinks=new WeakMap();
+function recordedKey(hid,key){
+    if(!hid||hid.active!==false||hid.reviewable!==true||hid.uncertain||!keyOrder.includes(key)||!Array.isArray(hid.rows))return null;
+    const rows=hid.rows.filter(v=>v.key===key),r=rows[0];
+    return rows.length===1&&r.held===false&&Number.isSafeInteger(r.pairs)&&r.pairs>0&&r.pairs===r.press&&r.orphan===0?r:null;
+}
+function canOpenRecorded(run){
+    const origin=run?.origin;
+    return !!origin&&run===checkRun&&run.generation===inventoryVersion&&origin.view===activeView&&
+        origin.ctx===contextVersion&&origin.editor===state.editorView&&origin.revision===state.revision&&
+        origin.page===page&&(page==='home'||page==='remote')&&device.matched===true&&!needsKeyAccess()&&
+        !releaseBlocked&&!savingKeyForm&&!savingPrefs&&
+        !state.locked&&!state.private&&dom.dialog.open&&!!$('#practice');
+}
+function measuredPosition(run,key){
+    const name=h(positionNames[key]);
+    if(!canOpenRecorded(run)||run.waiting||!recordedKey(run.hid,key))return name;
+    return '<button type="button" data-action="measuredKey" data-position="'+key+'" class="measured-key" aria-label="查看'+name+'的键位设置">'+
+        '<span>'+name+'</span>'+icon('right',13)+'</button>';
+}
+function matchingObservation(previous,fresh,key){
+    const a=recordedKey(previous,key),b=recordedKey(fresh,key);
+    return !!a&&!!b&&fresh.type==='practice'&&fresh.epoch===previous.epoch&&fresh.run===previous.run&&
+        fresh.sequence===previous.sequence&&a.pairs===b.pairs&&a.hold===b.hold&&a.repeats===b.repeats;
+}
+function intervalRemaining(remaining,elapsed,wall){
+    return Number.isSafeInteger(remaining)&&remaining>0&&remaining<=90000&&
+        Number.isFinite(elapsed)&&Number.isFinite(wall)&&elapsed>=0&&wall>=0&&
+        Math.max(elapsed,wall)<remaining;
+}
+function focusMeasuredSetting(){
+    const field=$('#bind-tap');
+    if(!field)return;
+    // Keep navigation inside the editor. The next direction should move
+    // focus, not silently change the highlighted option.
+    field.setAttribute('aria-describedby','currentPosition');
+    fromPad=true;
+    lastFocus=field;
+    field.focus({preventScroll:true});
+    field.scrollIntoView({block:'nearest'});
+}
+async function openRecordedKey(button){
+    const selected=practiceLinks.get(button);
+    if(!selected||button.disabled)return;
+    const {run,hid,key}=selected;
+    const current=()=>canOpenRecorded(run)&&run.hid===hid&&!!recordedKey(hid,key)&&
+        document.hasFocus()&&!document.hidden&&button.isConnected&&$('#keyCounts')?.contains(button)&&
+        button.dataset.position===key&&button.textContent===positionNames[key];
+    if(run.waiting||!current())return;
+    const request={kind:'position'};
+    $('#practiceHint').textContent='正在核对这轮的设备计数…';
+    run.waiting=request;
+    for(const b of $$('#keyCounts .measured-key'))b.disabled=true;
+    practiceAvailability(run);
+    try{
+        const start=performance.now(),wall=Date.now();
+        const sample=await api('practice_summary',{run:run.id,epoch:hid.epoch});
+        if(run.waiting!==request||!current())return;
+        if(!matchingObservation(hid,sample,key)||
+            !intervalRemaining(sample.remaining,performance.now()-start,Date.now()-wall)){
+            hid.reviewable=false;
+            run.hint='无法复核这轮的设备计数，请重新验键。';
+            return;
+        }
+        run.waiting=null;
+        closePractice();
+        chosen=key;
+        go('remote');
+        focusMeasuredSetting();
+    }catch{
+        if(run.waiting===request&&current())run.hint='未收到核对结果，仍在练习页。可以稍后重试。';
+    }finally{
+        if(run===checkRun&&run.waiting===request){
+            run.waiting=null;
+            refreshPractice();
+            if(run.hid===hid&&dom.dialog.open&&document.hasFocus()){
+                const retry=$('#keyCounts [data-position="'+key+'"]');
+                (retry||$('#practice'))?.focus({preventScroll:true});
+            }
+        }
+    }
+}
 function checkRows(highlight){
     if(!checkRun)return '';
     const hid=checkRun.hid;
@@ -30,7 +114,7 @@ function checkRows(highlight){
         seen.map(k=>{
             const raw=hid?.rows?.find(v=>v.key===k),data=checkRun.window[k];
             const odd=data&&((data.press>data.pairs&&!data.held)||data.orphan||data.repeats);
-            return '<tr '+(highlight===k?'class="latest"':'')+'><th scope="row">'+h(positionNames[k])+'</th>'+
+            return '<tr '+(highlight===k?'class="latest"':'')+'><th scope="row">'+measuredPosition(checkRun,k)+'</th>'+
                 '<td>'+h(data?.pairs??0)+(odd?'<small>'+h(captionForKey(data,!hid||hid.active))+'</small>':'')+'</td>'+
                 '<td>'+h(raw?.pairs??'—')+'</td><td>'+h(captionForKey(raw,hid?.active))+'</td></tr>';
         }).join('')+'</tbody></table>';
@@ -121,9 +205,14 @@ function refreshPractice(){
     if(!checkRun||!$('#practice'))return;
     const hid=checkRun.hid,key=paintPracticeFace(checkRun);
     $('#keyCounts').innerHTML=checkRows(key);
+    const links=$$('#keyCounts .measured-key');
+    for(const button of links)practiceLinks.set(button,{run:checkRun,hid,key:button.dataset.position});
+    $('#practiceFooter').textContent=links.length?'带箭头的位置有完整设备按放。查看不会改键。如需保存计数，请先预览。':
+        '图示仅显示位置，不能点击。设备观察最多 60 秒。停止后可单独预览设备计数。';
     $('#keyOverview').innerHTML=practiceOverview();
     const raw=hid?.rows?.find(v=>v.key===key);
-    $('#practiceHint').textContent=checkRun.hint;
+    $('#practiceHint').textContent=checkRun.hint||(links.length?
+        '已停止。点表中位置可查看键位设置，离开后清空本轮计数。':'已停止计数。两列只比较完整按放。');
     const gap=$('#practiceGap'),interval=shortPressGap(checkRun,key);
     gap.hidden=!interval;gap.textContent=interval;
     const complete=raw?.duration!=null&&!raw.held&&raw.pairs===raw.press;
@@ -192,6 +281,7 @@ function practiceEvent(data){
         // once, on the first accepted observation, never on a button click.
         clearTimeout(run.expiry);
         run.id=start.run;run.generation=start.generation;run.window={};run.last=null;run.hid=null;
+        run.origin={page,view:activeView,ctx:contextVersion,editor:state.editorView,revision:state.revision};
         run.hint='设备已确认，窗口与遥控器分别计数。';
         if($('#modalError'))$('#modalError').textContent='';
     }
@@ -210,7 +300,7 @@ function practiceEvent(data){
     if(!data.active){
         if(data.uncertain){run.hint='未确认停止，请从托盘或菜单栏退出轻遥。';refreshPractice();return;}
         closeWindowPresses(run);
-        run.hint=data.reviewable===false?'已停止计数。本轮不能导出。':'已停止计数。两列只比较完整按放。';
+        run.hint=data.reviewable===false?'已停止计数。本轮不能导出。':'';
         clearTimeout(run.expiry);
         run.expiry=setTimeout(()=>{
             if(checkRun!==run||run.hid!==data)return;
@@ -303,7 +393,7 @@ function practice(){
         '<div class="actions">'+btn('help','在访达中显示轻遥','folder','chip','data-key="show_app"')+
         btn('help','打开输入监控','right','chip','data-key="read"')+'</div></div>'+
         '<div id="keyOverview" class="tip"></div><div id="keyCounts"></div>'+
-        '<p class="small">图示仅显示位置，不能点击。设备观察最多 60 秒。停止后可单独预览设备计数。</p></div></div>',null,null);
+        '<p id="practiceFooter" class="small"></p></div></div>',null,null);
     dom.dialog.querySelector('.dialog-body>.actions').insertAdjacentHTML('afterbegin',
         btn('observeKeys','只读核对遥控器','','primary','id="practiceAction"'));
     refreshPractice();$('#practice').focus({preventScroll:true});
@@ -379,7 +469,7 @@ async function recheckKeyAccess(run,afterFailure=false){
     }
 }
 function keyActions(){return {
-    practice,keyReport:reviewKeys,
+    practice,keyReport:reviewKeys,measuredKey:openRecordedKey,
     observeKeys:async()=>{
         const run=checkRun;
         if(!run||releaseBlocked||practiceRelease||run.waiting||run.hid?.uncertain)return;

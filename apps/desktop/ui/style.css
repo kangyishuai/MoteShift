@@ -343,6 +343,13 @@ kbd{white-space:nowrap}
 .keyCounts th:first-child{text-align:left;padding-left:.5rem}
 .keyCounts th{font-weight:560}
 .keyCounts thead{color:var(--muted)}
+.keyCounts th:has(.measured-key){padding-block:.1rem}
+.measured-key{padding:.08rem .22rem;min-height:1.68rem;max-width:100%;gap:.12rem;font-size:inherit;font-weight:inherit;
+ background:transparent;color:var(--accent2);border:1px solid transparent;border-radius:6px;text-align:start;white-space:normal}
+.measured-key span{min-width:0;text-decoration:underline;text-underline-offset:.24em;overflow-wrap:anywhere}
+.measured-key svg{flex:none}
+.measured-key:hover{border-color:var(--accent);background:var(--wash)}
+@media(pointer:coarse){.measured-key{min-height:2.6rem}}
 .keyCounts .latest{color:var(--accent2);background:var(--soft)}
 #practice{min-height:5rem;text-align:center}
 #practice h2{margin-bottom:.35rem}
@@ -541,7 +548,15 @@ dialog:has(#practice) .dialog-body>.stack{gap:.73rem}
 .keyCounts td small{display:block;font-size:.78rem}
 .key-trial{flex-wrap:wrap}
 .key-trial .actions{flex-wrap:wrap;max-width:100%}
-@media(max-width:40rem){.keyCounts{table-layout:fixed}.keyCounts th:last-child{width:36%}.keyCounts td,.keyCounts th{padding:.3rem .12rem}}
+@media(max-width:40rem){
+ .keyCounts{table-layout:fixed}
+ .keyCounts th:first-child{width:34%;padding-left:.22rem}
+ .keyCounts thead th:nth-child(2){width:15%}
+ .keyCounts thead th:nth-child(3){width:21%}
+ .keyCounts :is(th,td):last-child{width:30%;padding-left:.28rem}
+ .keyCounts td,.keyCounts th{padding:.3rem .12rem}
+ .measured-key{padding-inline:.1rem}
+}
 
 dialog:has(#rosterSheet){max-width:min(96vw,43rem)}
 .roster-description{display:grid;gap:.2rem;overflow-wrap:anywhere}

@@ -318,7 +318,7 @@ function home(){
 function remote(){
     const p=state.preferences;
     return title('遥控器','轻按图上的位置查看键位。系统原键可能仍有作用。',btn('soundCheck','本地试音','voice','',state.private||!state.monitored?'disabled':'')+btn('rehearse','屏幕演练','remote','',state.private?'disabled':'')+btn('practice','练习按键','play','primary'))+
-    '<div class="cols remote-detail"><section class="panel stack"><div class="spread"><h2>'+h(positionNames[chosen])+'</h2>'+badge('前台面板')+'</div>'+
+    '<div class="cols remote-detail"><section class="panel stack"><div class="spread"><h2 id="currentPosition">'+h(positionNames[chosen])+'</h2>'+badge('前台面板')+'</div>'+
     '<div id="keyChanges" class="key-changes" hidden></div>'+keyEditor()+
     '<div class="split"></div><div class="line">'+field('双击间隔（毫秒）',input('double',p.double_ms,'','type="number" min="150" max="500"'))+field('长按阈值（毫秒）',input('hold',p.hold_ms,'','type="number" min="300" max="1500"'))+'</div>'+
     btn('timing','保存按压时长','','',state.private?'disabled':'')+'</section><section class="panel"><div class="spread"><h2>RC003</h2><span id="remoteBadge">'+hardwareBadge()+'</span></div>'+handset()+
