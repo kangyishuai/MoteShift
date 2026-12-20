@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+from dev_env import workspace_environment
 import history
 import project_checks
 import release
@@ -18,16 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def environment() -> dict[str, str]:
-    env = dict(os.environ)
+    env = workspace_environment(ROOT)
     env.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
     env.setdefault("CARGO_BUILD_JOBS", "2")
-    local = ROOT / "local" / "tools"
-    # This machine may use an isolated rustup installation. CI only trusts its runner.
-    if not env.get("CI") and (local / "rustup" / "toolchains").is_dir():
-        env.update(CARGO_HOME=str(local / "cargo"), RUSTUP_HOME=str(local / "rustup"))
-        bin_dir = str(local / "cargo" / "bin")
-        if env["PATH"].split(os.pathsep, 1)[0] != bin_dir:
-            env["PATH"] = os.pathsep.join([bin_dir, env["PATH"]])
     return env
 
 
@@ -46,14 +39,22 @@ def verify(staged: bool) -> None:
     print("OK: scope, evidence links, scenarios, contracts, repository hygiene and CI references")
 
 
-def lean(action: str = "build") -> None:
-    """Use the same isolated symbol settings for development builds and tests."""
-    if action not in ("build", "test"):
+LEAN_ACTIONS = {"lean": "build", "lean-test": "test", "lean-check": "check"}
+
+
+def lean(action: str = "build", *, line_tables_only: bool = False) -> None:
+    """Use matching, isolated symbol settings for the same development loop."""
+    if action not in LEAN_ACTIONS.values():
         raise ValueError("Unsupported lean action")
-    flags = ["--config", 'profile.dev.package."*".debug=0',
-             "--config", 'profile.test.package."*".debug=0']
-    run("cargo", *flags, action, "--workspace", "--locked", "--offline",
-        extra={"CARGO_TARGET_DIR": str(ROOT / "target" / "lean")})
+    flags = []
+    for profile in ("dev", "test"):
+        flags += ["--config", f'profile.{profile}.package."*".debug=0']
+        if line_tables_only:
+            flags += ["--config", f'profile.{profile}.debug="line-tables-only"']
+    scope = ["--workspace"] + (["--all-targets"] if action == "check" else [])
+    target = "lean-lines" if line_tables_only else "lean"
+    run("cargo", *flags, action, *scope, "--locked", "--offline",
+        extra={"CARGO_TARGET_DIR": str(ROOT / "target" / target)})
 
 
 def editor_tests() -> None:
@@ -94,10 +95,14 @@ def rust() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=["doctor", "verify", "staged", "test", "fast", "lean", "lean-test", "rust", "check", "m0",
+    parser.add_argument("task", choices=["doctor", "verify", "staged", "test", "fast", *LEAN_ACTIONS, "rust", "check", "m0",
                                         "history-check", "pre-push", "source-check", "release-check"])
     parser.add_argument("--manifest", type=Path, help="local evidence manifest for release-check")
+    parser.add_argument("--line-tables-only", action="store_true",
+                        help="lean commands only: keep line numbers but omit detailed project debug information")
     args = parser.parse_args()
+    if args.line_tables_only and args.task not in LEAN_ACTIONS:
+        parser.error("--line-tables-only is restricted to lean, lean-test and lean-check")
     try:
         task = args.task
         if task == "history-check":
@@ -119,8 +124,8 @@ def main() -> int:
             run("cargo", "clippy", "--version")
         if task in {"verify", "staged", "check", "m0", "source-check", "release-check"}:
             verify(task == "staged")
-        if task in {"lean", "lean-test"}:
-            lean("test" if task == "lean-test" else "build")
+        if task in LEAN_ACTIONS:
+            lean(LEAN_ACTIONS[task], line_tables_only=args.line_tables_only)
         if task == "fast":
             fast()
             print("Local feedback only. Run check before committing.")
