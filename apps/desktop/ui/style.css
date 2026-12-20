@@ -150,12 +150,12 @@ dialog::backdrop{background:rgba(9,32,37,.36);backdrop-filter:blur(3px)}
  background:repeating-linear-gradient(113deg,#fff1 0 .35px,#142e5307 .5px .9px,transparent 1.05px 1.9px),
    repeating-linear-gradient(31deg,#13284309 0 .45px,#ffffff08 .55px .92px,transparent 1px 1.7px),
    linear-gradient(104deg,#e7f3ff17 14%,transparent 38%,#192e500c 66%,transparent 88%)}
-.handset button,.handset .rocker,.handset .ring{position:absolute;border:0;margin:0;min-width:0;min-height:0;
+.handset .keycap,.handset .rocker,.handset .ring{position:absolute;border:0;margin:0;min-width:0;min-height:0;
  padding:0;display:flex;align-items:center;justify-content:center;outline:none;width:34.6%;aspect-ratio:1;
  background:var(--button);color:var(--print);border-radius:50%;box-shadow:var(--bevel)}
-.handset button{touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-.handset button:active:not(:disabled){transform:none}
-.handset button svg{pointer-events:none;display:block;width:36%;height:auto}
+.handset .keycap{touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.handset .keycap:active:not(:disabled){transform:none}
+.handset .keycap svg{pointer-events:none;display:block;width:36%;height:auto}
 .handset [data-key=power],.handset [data-key=voice]{
  width:23%;top:3.45%;color:#15273d;
  background:linear-gradient(125deg,#cfdeeb,#aabdce 65%,#bccde0);
@@ -167,16 +167,16 @@ dialog::backdrop{background:rgba(9,32,37,.36);backdrop-filter:blur(3px)}
 .handset .ring{width:85.2%;top:10.2%;left:7.4%;overflow:hidden;isolation:isolate;
  background:linear-gradient(130deg,#182433,#0e1824 68%,#131f2b);
  box-shadow:var(--bevel)}
-.handset .ring button:not([data-key=ok]){aspect-ratio:auto;border-radius:0;background:transparent;box-shadow:none}
+.handset .ring .keycap:not([data-key=ok]){aspect-ratio:auto;border-radius:0;background:transparent;box-shadow:none}
 /* Four sectors share the diagonal edges, with a circular OK key above
-   their inner corners. The centre of each button belongs to that key. */
+   their inner corners. The centre of each .keycap belongs to that key. */
 .handset .ring :is([data-key=up],[data-key=down]){left:0;width:100%;height:36%}
 .handset .ring :is([data-key=left],[data-key=right]){top:0;height:100%;width:36%}
 .handset [data-key=up]{top:0;clip-path:polygon(0 0,100% 0,64% 100%,36% 100%)}
 .handset [data-key=down]{bottom:0;clip-path:polygon(0 100%,36% 0,64% 0,100% 100%)}
 .handset [data-key=left]{left:0;clip-path:polygon(0 0,100% 36%,100% 64%,0 100%)}
 .handset [data-key=right]{right:0;clip-path:polygon(100% 0,0 36%,0 64%,100% 100%)}
-.handset .ring button svg{position:absolute;width:15%;opacity:0}
+.handset .ring .keycap svg{position:absolute;width:15%;opacity:0}
 .handset [data-key=up] svg{top:11%}
 .handset [data-key=down] svg{bottom:11%}
 .handset .ring :is([data-key=left],[data-key=right]) svg{width:42%}
@@ -194,40 +194,40 @@ dialog::backdrop{background:rgba(9,32,37,.36);backdrop-filter:blur(3px)}
 .handset .rocker{right:11.1%;top:31.8%;height:17.82%;border-radius:50% / 23.65%;overflow:hidden;
  background:radial-gradient(ellipse 120% 63% at 71% 116%,#0b131f 12%,#1c2938 75%,#28354557 97%,transparent),
     linear-gradient(158deg,#1d2a38,#0c1622 58%,#1b2936)}
-.handset .rocker button{left:0;width:100%;height:50%;aspect-ratio:auto;border-radius:0;box-shadow:none;background:transparent}
+.handset .rocker .keycap{left:0;width:100%;height:50%;aspect-ratio:auto;border-radius:0;box-shadow:none;background:transparent}
 .handset .rocker [data-key=volumeUp]{top:0;border-radius:50% 50% 0 0 / 47.3% 47.3% 0 0}
 .handset .rocker [data-key=volumeDown]{bottom:0;border-radius:0 0 50% 50% / 0 0 47.3% 47.3%}
 .handset .contact-mark,.handset .maker-mark{position:absolute;pointer-events:none;color:#172941}
 .handset .contact-mark{width:10.2%;left:44.9%;top:72.15%}
 .handset .maker-mark{width:39%;left:30.5%;top:90.35%;fill:currentColor}
 .handset .maker-mark text{font:600 21px "Avenir Next","Segoe UI",sans-serif;letter-spacing:1.5px}
-.handset button:is(:hover,.chosen,.pressed,:focus-visible)::after{content:"";position:absolute;inset:0;border-radius:inherit;
+.handset .keycap:is(:hover,.chosen,.pressed,:focus-visible)::after{content:"";position:absolute;inset:0;border-radius:inherit;
  pointer-events:none;box-shadow:inset 0 0 0 2px var(--selection),inset 0 0 0 3px #084635bb}
 .handset :is([data-key=power],[data-key=voice]):is(:hover,.chosen,.pressed,:focus-visible)::after{
  box-shadow:inset 0 0 0 2px #006757,0 0 0 1px #abfff0}
-.handset .ring button:not([data-key=ok]):is(:hover,.chosen,.pressed,:focus-visible),
-.handset .rocker button:is(:hover,.chosen,.pressed,:focus-visible){background:#145d5a;color:#e4fff9}
-.handset .ring button:not([data-key=ok])::after{box-shadow:none}
-.handset .ring button:is(:hover,.chosen,.pressed,:focus-visible) svg{opacity:1}
-.handset .ring:has(button:not([data-key=ok]):focus-visible)::after{
+.handset .ring .keycap:not([data-key=ok]):is(:hover,.chosen,.pressed,:focus-visible),
+.handset .rocker .keycap:is(:hover,.chosen,.pressed,:focus-visible){background:#145d5a;color:#e4fff9}
+.handset .ring .keycap:not([data-key=ok])::after{box-shadow:none}
+.handset .ring .keycap:is(:hover,.chosen,.pressed,:focus-visible) svg{opacity:1}
+.handset .ring:has(.keycap:not([data-key=ok]):focus-visible)::after{
  content:"";position:absolute;inset:1px;border:2px solid var(--selection);border-radius:50%;pointer-events:none}
-.handset button:is(:active,.pressed){filter:brightness(1.22)}
-.handset button:focus-visible{outline:2px solid #006052;outline-offset:2px}
-.handset button:focus-visible::after{inset:3px;border:1.5px dashed #fff;box-shadow:none}
+.handset .keycap:is(:active,.pressed){filter:brightness(1.22)}
+.handset .keycap:focus-visible{outline:2px solid #006052;outline-offset:2px}
+.handset .keycap:focus-visible::after{inset:3px;border:1.5px dashed #fff;box-shadow:none}
 .handset :is([data-key=power],[data-key=voice]):focus-visible::after{
  inset:2px;border-color:#004a43;box-shadow:none}
-.handset .ring button:not([data-key=ok]):focus-visible,.handset .rocker button:focus-visible{
+.handset .ring .keycap:not([data-key=ok]):focus-visible,.handset .rocker .keycap:focus-visible{
  background:#defff6;color:#083f3a;outline:none}
-.handset .ring button:not([data-key=ok]):focus-visible::after{border:0}
-.handset .rocker button:focus-visible::after{border-color:#073a38}
+.handset .ring .keycap:not([data-key=ok]):focus-visible::after{border:0}
+.handset .rocker .keycap:focus-visible::after{border-color:#073a38}
 @media(any-pointer:coarse){
  .handset{width:clamp(124px,13.4vh,132px)}
 }
 @media(forced-colors:active){
- .handset,.handset .ring,.handset .rocker,.handset button{border:1px solid ButtonText}
- .handset .ring button svg{opacity:1}
- .handset button:is(:focus-visible,.chosen,:hover){outline:3px solid Highlight;outline-offset:-4px}
- .handset button:is(:focus-visible,.chosen,:hover)::after{border:3px solid Highlight}
+ .handset,.handset .ring,.handset .rocker,.handset .keycap{border:1px solid ButtonText}
+ .handset .ring .keycap svg{opacity:1}
+ .handset .keycap:is(:focus-visible,.chosen,:hover){outline:3px solid Highlight;outline-offset:-4px}
+ .handset .keycap:is(:focus-visible,.chosen,:hover)::after{border:3px solid Highlight}
 }
 .keyhelp{text-align:center;margin-top:.65rem}
 .keyhelp .actions{justify-content:center;margin-top:1rem}
@@ -741,3 +741,41 @@ dialog:has(#soundPanel) #modalError:empty{display:none}
 .sound-numbers dt{color:var(--sub);font-size:.84rem}
 .sound-numbers dd{margin:.26rem 0 0;color:var(--ink);font-weight:640;font-variant-numeric:tabular-nums}
 @media(max-width:32rem){.sound-numbers{grid-template-columns:1fr}}
+
+/* Passive practice display. The only selectable keys remain in the
+   configuration screen and rehearsal, never in this observation. */
+dialog:has(#practice){max-width:min(94vw,53rem)}
+.practice-board{display:grid;grid-template-columns:clamp(120px,15vw,164px) minmax(0,1fr);
+ grid-template-rows:auto 1fr;gap:.86rem 1.25rem;min-width:0}
+#practiceFace{grid-row:1/3;align-self:start;position:sticky;top:0;pointer-events:none;user-select:none}
+#practiceFace .remote-frame{padding:.5rem 0 .9rem}
+#practiceFace .handset{width:clamp(85px,11.8vh,108px)}
+#practiceFace .handset .pressed{filter:brightness(1.35)}
+#practiceFace .handset .pressed::after{background:#23c8aa45}
+#practice{display:grid;gap:.45rem;padding:.85rem 1rem;outline-offset:2px;min-width:0}
+#practice .spread{font-size:.84rem;color:var(--sub);flex-wrap:wrap;gap:.3rem}
+#practice .spread b{color:var(--accent2)}
+#practiceFive{font-variant-numeric:tabular-nums}
+#practice h2{font-size:1.35rem;line-height:1.25}
+.practice-detail{min-width:0;align-self:start;gap:.7rem}
+@media(max-width:42rem){
+ .practice-board{grid-template-columns:minmax(68px,1fr) minmax(0,3fr);gap:.65rem .8rem;align-items:start}
+ .key-source-intro{display:none}
+ #practiceFace{grid-row:1;align-self:start;position:static}
+ #practiceFace .handset{width:min(74px,17vw)}
+ #practiceFace .remote-frame{padding:.24rem 0}
+ #practice{padding:.5rem;gap:.28rem}
+ #practice h2{font-size:1.1rem}
+ #practice .spread{justify-content:center}
+ .practice-detail{grid-column:1/-1}
+}
+@media(max-height:600px){#practiceFace{position:static}}
+
+dialog:has(#practice) .dialog-body>.actions{justify-content:space-between}
+@media(max-width:46rem),(max-height:700px){
+ dialog:has(#practice) .dialog-body{display:flex;flex-direction:column;max-height:85vh}
+ dialog:has(#practice) .dialog-body>.stack{overflow-y:auto;min-height:0;padding-inline:min(1rem,4vw)}
+ dialog:has(#practice) .dialog-body>.spread,dialog:has(#practice) .dialog-body>.actions{
+   padding:min(.45rem,3vw) min(1rem,4vw);gap:.45rem;flex:none}
+ dialog:has(#practice) .dialog-body>.actions button{font-size:.89rem;min-height:2.35rem;padding:.4rem .58rem}
+}
