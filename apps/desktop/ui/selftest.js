@@ -81,6 +81,16 @@ async function checkLocalView(){
         !audioRows({status:'changed',items:[sampleDevice]},true).includes('48 kHz')&&
         inspectFormat({...sampleDevice,format:{hz:1,channels:0}})==='默认格式未知','audio-change');
     page='settings';tab='general';render();
+    const macBuild={source:'0123456789abcdef'.repeat(4),platform:'macos',profile:'release',arch:'aarch64'};
+    const pcBuild={source:null,platform:'windows',profile:'debug',arch:'x86_64'};
+    check(developmentLabel(macBuild,'macos')==='提交 0123456789ab · Mac arm64 · 优化版'&&
+        developmentLabel(pcBuild,'windows')==='本地源码 · 未标注提交 · Windows x64 · 调试版','running-build-label');
+    check(developmentLabel({...macBuild,source:'<img>'.repeat(8)},'macos').startsWith('本地源码')&&
+        developmentLabel(macBuild,'windows')==='构建信息未核对'&&
+        developmentLabel({...pcBuild,profile:'other'},'windows')==='构建信息未核对','running-build-invalid');
+    check(developmentLabel({...pcBuild,source:'local-0123456789ab'},'windows').startsWith('本地编号 0123456789ab'),'running-build-local');
+    const running=developmentLabel(state.build,state.platform);
+    check(running!=='构建信息未核对'&&(!runningBuild()||$('#page .running-build')?.textContent.includes(running)),'running-build-general');
     const pickedMic=$('#mic'),oldValue=pickedMic.value;
     pickedMic.value=oldValue==='remote'?'computer':'remote';
     showGuide();guideLocation('general');
@@ -92,6 +102,7 @@ async function checkLocalView(){
     await denied('help',{key:'show_app'});
     check(!!$('#page [data-key=show_app]')===(state.platform==='macos'),'reveal-own-package');
     page='settings';tab='data';render();
+    check(state.version!=='0.0.0'||$('#page .running-build')?.textContent.includes(running),'running-build-versions');
     check($('[data-action="updateOnline"]').disabled&&!$('[data-action="updateLocal"]').disabled,'manual-check');
     for(const kind of ['online','local','other']){
         await denied('update_prepare',{kind,revision:state.revision,current:state.version,version:'1.2.3',digest:'1'.repeat(64),choose:true});
@@ -191,6 +202,7 @@ async function checkLocalView(){
     device={...device,matched:true,read:false};
     refreshPractice();
     check($('#practiceAccess').hidden===(state.platform!=='macos'),'practice-read-scope');
+    check(state.version!=='0.0.0'||$('#practiceAccess .running-build')?.textContent.includes(running),'running-build-practice');
     device=sampleDeviceBefore;
     // A pending start keeps the preceding display. Input begun in that
     // interval stays outside the new observation until released.

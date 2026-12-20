@@ -6,11 +6,27 @@ function stopVersionCheck(){
     updateReview=null;
     if(token)api('update_drop',{token}).catch(()=>{});
 }
+function developmentLabel(build,platform){
+    const arch=platform==='macos'?'aarch64':platform==='windows'?'x86_64':null;
+    if(!arch||build?.platform!==platform||build.arch!==arch||!['debug','release'].includes(build.profile))
+        return '构建信息未核对';
+    const chip=arch==='aarch64'?'Mac arm64':'Windows x64';
+    const mode=build.profile==='debug'?'调试版':'优化版';
+    const id=build.source;
+    const source=typeof id==='string'&&[40,64].includes(id.length)&&!(/[^0-9a-f]/.test(id))?
+        '提交 '+id.slice(0,12):typeof id==='string'&&id.length===18&&/^local-[0-9a-f]{12}$/.test(id)?
+        '本地编号 '+id.slice(6):'本地源码 · 未标注提交';
+    return [source,chip,mode].join(' · ');
+}
+function runningBuild(){
+    if(state.locked||state.private||state.version!=='0.0.0')return '';
+    return '<p class="small running-build"><b>当前开发包</b> · '+h(developmentLabel(state.build,state.platform))+'</p>';
+}
 function versionPanel(){
     const here=state.version==='0.0.0'?'开发构建 · 0.0.0':'v'+state.version;
     const online=!state.private&&state.preferences.boundary==='cloud';
     const caption=state.private?'隐私模式下暂停版本核对':online?'仅在你确认时查询公开稳定版':'当前处理范围不允许外网查询，可在本机核对安装包';
-    return '<section class="panel"><div class="spread"><h2>版本与更新</h2>'+badge(here)+'</div>'+
+    return '<section class="panel"><div class="spread"><h2>版本与更新</h2>'+badge(here)+'</div>'+runningBuild()+
         '<p class="small">'+h(caption)+'。轻遥不会自动下载或安装。</p><div class="actions">'+
         btn('updateOnline','检查更新','refresh','',online?'':'disabled')+
         btn('updateLocal','核对本地安装包','folder','',state.private?'disabled':'')+'</div></section>';

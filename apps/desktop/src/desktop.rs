@@ -821,6 +821,14 @@ pub fn launch() -> Result<()> {
     }
     let mode = std::env::args().nth(1);
     if mode.as_deref() == Some("--native-test") {
+        if let Some(expected) = std::env::args().nth(2)
+            && let Err(reason) = crate::build_info::check(&expected)
+        {
+            // Deliberately distinct from launch failures. Packaging tests
+            // an incorrect identity first to reject older, unaware hosts.
+            eprintln!("MoteShift: {reason}");
+            std::process::exit(65);
+        }
         moteshift_platform::listen(|_| {});
         verify_bridge()?;
         println!(

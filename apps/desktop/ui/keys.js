@@ -277,7 +277,7 @@ function practice(){
         '<div class="spread key-trial"><div><b>设备核对</b><p id="deviceHint" class="small"></p></div><div class="actions">'+
         btn('keyReport','预览设备计数','note','chip','id="practiceReport" hidden')+'</div></div>'+
         '<div id="practiceAccess" class="tip stack" hidden><b id="practiceAccessTitle">仅窗口计数，普通键盘也会计入</b>'+
-        '<p class="small">这份轻遥缺少输入监控权限。把访达中选中的应用拖入「输入监控」，由你确认授权。离开窗口会清空本页计数。</p>'+
+        '<p class="small">这份轻遥缺少输入监控权限。把访达中选中的应用拖入「输入监控」，由你确认授权。离开窗口会清空本页计数。</p>'+runningBuild()+
         '<div class="actions">'+btn('help','在访达中显示轻遥','folder','chip','data-key="show_app"')+
         btn('help','打开输入监控','right','chip','data-key="read"')+'</div></div>'+
         '<div id="keyOverview" class="tip"></div><div id="keyCounts"></div>'+
