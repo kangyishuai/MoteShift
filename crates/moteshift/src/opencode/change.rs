@@ -55,6 +55,9 @@ impl Change {
             return Err(CANCEL);
         }
         let (rev, p) = db.settings()?;
+        if !allowed(&p.private_apps) {
+            return Err(CHANGED);
+        }
         if p.boundary != Boundary::Cloud {
             return Err(CLOUD);
         }

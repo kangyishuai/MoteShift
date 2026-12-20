@@ -135,12 +135,12 @@ function refreshProjectChoices(){
 function taskRow({task:t,index},labels){
     if(t.remote)return remoteTaskRow(t);
     const kind=taskGroup(t),approval=kind==='approval',question=kind==='question';
-    const hint=t.pending?(t.pending.queued?'已入队，未结束':'回执未知'):((t.runtime||t.turn||t.claude||t.dsh||t.watching)?'手动 · ':'')+taskStates[t.state];
+    const hint=t.pending?(t.pending.queued?'已入队，未结束':'回执未知'):((t.runtime||t.turn||t.claude||t.dsh||t.permissions||t.watching)?'手动 · ':'')+taskStates[t.state];
     const wait=question||approval?'<small data-wait-since="'+h(t.since)+'">'+waitTime(t.since)+'</small>':'';
     const model=t.catalog?'<small class="activity" data-model="'+h(t.id)+'">已选 · '+h(modelLabel(t.catalog.models.selected))+'</small>':'';
     return '<button type="button" class="row" data-action="taskShow" '+taskAttributes({task:t,index})+(board.sending?' disabled':'')+'>'+
         tile(t.pending?'lock':approval?'warn':question?'agents':'note',approval||t.pending?'orange':'violet')+
-        '<span class="body"><b><bdi>'+markedText(t.title)+'</bdi></b><small>'+labels(t)+'</small>'+model+runtimeLine(t)+turnView(t)+claudeLine(t)+dshLine(t)+questionRow(t)+activityLine(t)+'</span>'+
+        '<span class="body"><b><bdi>'+markedText(t.title)+'</bdi></b><small>'+labels(t)+'</small>'+model+runtimeLine(t)+turnView(t)+claudeLine(t)+dshLine(t)+permissionCount(t)+questionRow(t)+activityLine(t)+'</span>'+
         '<span class="task-tag">'+badge(hint,t.pending||approval?'warn':question?'good':'')+wait+'</span>'+icon('right',16)+'</button>';
 }
 function taskRows(){

@@ -84,6 +84,12 @@ function expireRuntimes(){
                 for(const n of $$('[data-turn]'))if(n.dataset.turn===task.id)n.textContent='轮次查询已过期';
             }else delay=Math.min(delay,task.turn.until-now);
         }
+        if(task.permissions){
+            if(task.permissions.until<=now){
+                delete task.permissions;
+                for(const n of $$('[data-permissions]'))if(n.dataset.permissions===task.id)n.textContent='待审批查询已过期';
+            }else delay=Math.min(delay,task.permissions.until-now);
+        }
         if(task.dsh){
             if(task.dsh.until<=now){
                 delete task.dsh;
@@ -113,6 +119,7 @@ function clearTasks(){
     taskPreview=null;
 }
 function abortTask(){
+    forgetPermissionCounts();
     forgetTaskWindow();
     clearQuestionList();
     boardVersion++;prepareSeq++;hintRequest++;clearTimeout(catalogExpiry);clearTimeout(probeTimer);clearTimeout(runtimeTimer);
@@ -132,6 +139,7 @@ async function loadBoard(){
         const fresh=list.items.find(t=>t.id===node.dataset.runtime);
         if(!fresh?.runtime)node.textContent='查询已过期';
     }
+    observePermissionCounts(list,began);
     for(const task of list.items)if(task.dsh){
         const left=task.dsh.remaining;
         if(!Number.isInteger(left)||left<=0||left>40000||!task.canReadDsh)delete task.dsh;
@@ -233,7 +241,7 @@ function showTask(i){
         (board.queue&&t.provider==='codex'&&t.pending?btn('taskCheck','查原回执','refresh','',attributes):'')+
         (board.queue&&!t.pending&&t.canQueue&&state.draft.trim()&&state.preferences.boundary==='cloud'?btn(t.scope?'taskQueue':'taskProbe',t.scope?'核对草稿':'检查会话','note','',attributes):'')+
         (t.pending?'':btn('taskRemove','移除登记','trash','quiet',attributes))+'</div>';
-    body+=dshSection(t,attributes)+claudeSection(t,attributes)+questionSection(t,attributes)+modelSection(t,attributes);
+    body+=dshSection(t,attributes)+claudeSection(t,attributes)+permissionSection(t,attributes)+questionSection(t,attributes)+modelSection(t,attributes);
     body+='<div class="spread"><div><b>本机状态提示</b>'+activityLine(t)+'</div><div class="actions">'+
         btn('taskWatch',t.watching?'接入说明':'接收提示','agents','chip',attributes)+
         (t.watching?btn('taskWatchStop','停止接收','stop','chip',attributes):'')+'</div></div>'+
@@ -269,6 +277,7 @@ function queueApproval(p){
 }
 async function prepareTask(b,action,extra={},target=null){
     const t=target||taskAt(b),view=activeView,version=boardVersion,send=action==='queue';
+    if(['permissions','forms','models','switch_model'].includes(action))forgetPermissionCounts();
     const request=++prepareSeq,ctx=contextVersion,started=performance.now(),edit=state.edit;
     const stale=()=>request!==prepareSeq||view!==activeView||version!==boardVersion||!dom.dialog.open||
         !b.isConnected||state.private||state.locked||ctx!==contextVersion||!document.hasFocus();
@@ -295,6 +304,7 @@ async function prepareTask(b,action,extra={},target=null){
     if(!Number.isFinite(left)||left<=0){
         taskPreview=null;await api('task_drop',{token:preview.token});throw Error('确认时间不足，请重新读取');
     }
+    if(action==='permissions')return reviewPermissions(preview,t,extra,left,ctx);
     const turn=action==='turn',forms=action==='forms';
     const warning=dsh?dshReview(preview.dsh):claude?claudeWarning(preview):forms?formReview(preview.models):turn?'<p>向本机 Codex 请求这个会话最近一轮的编号、状态和时间。不请求消息列表。基本信息可能附带预览，轻遥不展示或保存预览。</p><p>只读一次。答复和中断仍需回原助手确认。</p>':switching?modelChangePreview(preview.change):models?modelReview(preview.models):send?queueReview(preview,'草稿全文'):
         inspect||probe?'<p>通过本机 Codex 代理核对这一条已登记会话。只请求基本信息，不恢复会话、不查询历史轮次或提交文字。</p>'+
@@ -381,7 +391,7 @@ function taskActions(){
                 await api('task_remove',taskKey(t));await loadBoard();
             },true);
         },
-        taskDsh:offerDsh,taskClaude:b=>prepareTask(b,'claude_status'),taskTurn:b=>prepareTask(b,'turn'),taskLive:b=>prepareTask(b,'status'),taskProbe:b=>prepareTask(b,'probe'),
+        taskPermissions:b=>modelSource(b,'permissions'),taskDsh:offerDsh,taskClaude:b=>prepareTask(b,'claude_status'),taskTurn:b=>prepareTask(b,'turn'),taskLive:b=>prepareTask(b,'status'),taskProbe:b=>prepareTask(b,'probe'),
         taskQueue:b=>prepareTask(b,'queue'),taskCheck:b=>prepareTask(b,'check'),
         taskStop:async()=>{boardVersion++;hintRequest++;await stopAgentWork();notify('已请求停止。交付状态以回执为准。');await loadBoard();}
     };

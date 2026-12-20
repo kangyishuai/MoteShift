@@ -19,6 +19,7 @@ impl Sheet {
     }
     pub(super) fn valid(&self, s: &Session) -> bool {
         !s.private_context()
+            && opencode::allowed(&s.preferences.private_apps)
             && self.origin.view == s.view
             && self.origin.config == s.revision
             && self.gate.valid()

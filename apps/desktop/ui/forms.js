@@ -17,7 +17,7 @@ function questionRow(t){
     return t.forms?'<small class="activity" data-questions="'+h(t.forms.identity)+'">可查看选项 · '+t.forms.count+' 题</small>':'';
 }
 function questionSection(t,attrs){
-    if(t.provider!=='opencode'||!modelHosts().length)return '';
+    if(t.provider!=='opencode'||t.opencodePrivate||!modelHosts().length)return '';
     const sheet=t.forms;
     let result='<div class="spread"><b>待答问题</b>'+btn('taskForms','读取问题','refresh','chip',attrs)+'</div>';
     if(!sheet)return result+'<p class="small">只在本机临时勾选。答复与审批请回 OpenCode 处理。</p>';

@@ -3,6 +3,7 @@ mod command;
 mod forms;
 mod models;
 mod observe;
+mod permissions;
 #[cfg(any(target_os = "macos", windows))]
 mod window;
 use crate::session::Session;
@@ -583,7 +584,12 @@ impl Inbox {
             return Err("当前只支持本机登记");
         }
         let observation = observe::Request::new(session, &task, r)?;
-        if observation.is_some() {
+        if action == "permissions" && !permissions::ready(session, &task) {
+            return Err("请核对 OpenCode 编号、私密清单或锁定保护");
+        }
+        if observation.is_some()
+            || matches!(action, "permissions" | "forms" | "models" | "switch_model")
+        {
             self.observation = None;
         }
         let switch = if action == "switch_model" {
@@ -591,7 +597,7 @@ impl Inbox {
         } else {
             None
         };
-        let models = if matches!(action, "models" | "forms") {
+        let models = if matches!(action, "models" | "forms" | "permissions") {
             Some(models::Read::new(session, &task, r)?)
         } else if switch.is_some() || observation.is_some() {
             None
@@ -603,8 +609,8 @@ impl Inbox {
         };
         let blocked = session.store.journal()?.blocked(task.target()?);
         let body = match action {
-            "status" | "claude_status" | "dsh_list" | "models" | "forms" | "switch_model"
-            | "turn" => String::new(),
+            "status" | "claude_status" | "dsh_list" | "models" | "forms" | "permissions"
+            | "switch_model" | "turn" => String::new(),
             "probe"
                 if !blocked
                     && task.can_queue()
@@ -659,7 +665,7 @@ impl Inbox {
         }
         self.turn = None;
         self.forms = None;
-        if action == "forms" {
+        if matches!(action, "forms" | "permissions") {
             self.catalog = None;
         }
         let gate = self.abort.issue(expires)?;
@@ -741,10 +747,16 @@ impl Inbox {
             return Ok(());
         }
         if let Some(read) = permit.models {
-            if !matches!(permit.action.as_str(), "models" | "forms")
+            if !matches!(permit.action.as_str(), "models" | "forms" | "permissions")
                 || r["models"] != read.summary()
             {
                 return Err("连接参数已变化");
+            }
+            if permit.action == "permissions" {
+                if !permissions::permission_review(session, &task, r) {
+                    return Err("请重新核对只读范围");
+                }
+                return self.begin_permissions(read, session, task, permit.gate, dir, send);
             }
             if permit.action == "forms" {
                 return self.begin_forms(read, session, task, permit.gate, dir, send);
