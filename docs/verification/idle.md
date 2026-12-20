@@ -46,6 +46,35 @@ nice -n 18 "$root/host" --split-cycle-test 600 > "$root/light.jsonl"
 python3 -B tools/idle_report.py "$root/regular.jsonl" "$root/light.jsonl" --seconds 600
 ```
 
+## 静置后能否完成另一次工作区操作
+
+在两个离线命令的秒数后加 `--reopen`。静置结束后只再开一次，要求隐藏工作区完成自检并关闭。未指定时仍只有 30 次。秒数可取 5 到 86,400 的整数。验收正式的长期记录时仍要使用约定的检查点。
+
+2026-12-20 UTC，在 Apple Silicon Mac 上顺序运行[普通](reopen-regular.jsonl)和[轻量](reopen-light.jsonl)两种模式，各一次。两者使用同一份 Rust 1.100.1 调试构建，部署目标 macOS 14.0，进程优先级 `nice -n 18`，程序 SHA-256 为 `0778dab08bf1346ccddead77f2a33d933602fa8f65fff7a0f1e502b893a84776`。两种模式各完成 31 组相同的合成页面核对。首次启动单独排除。下表的各项均以毫秒计。
+
+| 模式 | 第 2 到 30 次的中位数 | 同组最小至最大 | 第 30 次关闭后的实际静置 | 第 31 次完整周期 |
+|---|---:|---:|---:|---:|
+| 普通 | 421.339 | 402.021 至 446.193 | 10,099.452 | 468.598 |
+| 轻量 | 646.098 | 614.685 至 681.724 | 10,001.395 | 629.407 |
+
+[计时器](../../apps/desktop/src/idle.rs)只用宿主的单调时钟。起点在准备再次打开时，终点在完成本轮关闭时。两次之间人为等待的 350 毫秒和最终静置不计入周期。普通模式包含打开网页组件、页面自检、打开时的资源采样和销毁。轻量模式包含校验程序文件、创建工作区进程、启动交接、页面自检及等待退出。两者都不包含本轮关闭后的资源采样。这组数字不表示首屏显示或第一次按键的响应速度。每种模式只有一个静置后样本，不能比较长期趋势。
+
+复算随附样本，或将下面的两个清单路径换成同一套程序的两次标准输出。
+
+```sh
+python3 -B tools/idle_report.py docs/verification/reopen-regular.jsonl docs/verification/reopen-light.jsonl --seconds 10 --reopen
+```
+
+复测时按上节构建独立程序。使用下面的命令替换原来两条测量命令。复算时要求程序退出成功、保留全部检查点、30 对完整周期时刻（第 2 到 31 次）和第 31 次实际关闭。若改动秒数，三条命令同步修改。标准错误中的合成自检步骤不写入公开文件。
+
+```sh
+nice -n 18 "$root/host" --cycle-test 10 --reopen > "$root/again-regular.jsonl"
+nice -n 18 "$root/host" --split-cycle-test 10 --reopen > "$root/again-light.jsonl"
+python3 -B tools/idle_report.py "$root/again-regular.jsonl" "$root/again-light.jsonl" --seconds 10 --reopen
+```
+
+上述例子沿用上节的优化构建。复测表中调试配置时去掉 `--release`，复制 `target/debug/moteshift-desktop`。[复算测试](../../tests/test_reopen_report.py)检查漏轮、重复记录、时间逆序、上轮采样未结束便开下一轮和延误整秒等反例。另在临时副本里让工作区在页面完成前主动关闭，轻量模式返回失败且只有基线，未计入一次成功关闭。未使用真实外设、桌面输入或识别服务。
+
 ## 早期调试构建
 
 2026-12-19，Apple Silicon，调试构建。
