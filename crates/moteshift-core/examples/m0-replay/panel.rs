@@ -38,8 +38,13 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
         }
         return Ok(counts);
     }
-    if setup == "one_window" {
-        let mut permit = moteshift_core::input::WindowPermit::offer(vec![1, 2]).ok_or("fixture")?;
+    if matches!(setup, "one_window" | "local_window") {
+        let choices = if setup == "local_window" {
+            vec![1]
+        } else {
+            vec![1, 2]
+        };
+        let mut permit = moteshift_core::input::WindowPermit::offer(choices).ok_or("fixture")?;
         let mut result = Counts::from([("selected", 0), ("wrong_window", 0), ("requested", 0)]);
         let mut live = true;
         for event in events {

@@ -584,3 +584,13 @@ dialog:has(#hintChoices){max-width:min(94vw,39rem)}
 #restoreProof .restore-line{padding:.38rem 0}
 .restore-find{display:flex;gap:.45rem;flex-wrap:wrap;align-items:center}
 .restore-find input{flex:1 1 9rem;min-width:0}
+
+#switchSheet>.spread{flex-wrap:wrap;gap:.7rem}
+#switchSheet .filter{flex:1 1 15rem;min-width:0;margin:0}
+#windowFilters{flex-wrap:wrap;margin:0}
+#windowFilters:empty,#windowRows:empty{display:none}
+#windowRows .body b{white-space:pre-wrap;overflow-wrap:anywhere}
+#windowRows .switch-row{padding:.84rem .25rem}
+#windowRows .switch-row:focus-visible{background:var(--wash)}
+#windowNotes{overflow-wrap:anywhere}
+#switchReview bdi{white-space:pre-wrap;overflow-wrap:anywhere}

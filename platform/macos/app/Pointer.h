@@ -103,6 +103,11 @@ static NSDictionary *pointerAction(NSDictionary *r){
     NSRunningApplication *app=ref[@"app"];
     id handle=ref[@"handle"];
     if(!handle||handle==NSNull.null||!app)return fail(@"需要可核对的窗口");
+    if(![app.localizedName isEqual:r[@"app"]]||
+       ![app.bundleIdentifier isEqual:r[@"bundle"]]||privateWindow(app,r[@"private"])||
+       ![attribute((__bridge AXUIElementRef)handle,kAXTitleAttribute) isEqual:r[@"title"]]){
+        clearPoint();return fail(@"窗口标题或授权已变化");
+    }
     AXUIElementRef window=(__bridge AXUIElementRef)handle;
     CGRect rect;CGPoint point;
     if(!pointGuard(window,app)||!pointRect(window,&rect)||!mousePoint(&point)||
@@ -142,14 +147,15 @@ static NSDictionary *pointerAction(NSDictionary *r){
             return fail(@"未收到窗口移动回执");
         point=rect.origin;verified=YES;
     }else if([op isEqual:@"probe"]||[op isEqual:@"press"]||[op isEqual:@"scroll"]){
-        if(!CGRectContainsPoint(rect,point))return fail(@"请先移动指针");
+        const BOOL checking=[op isEqual:@"probe"];
+        if(!CGRectContainsPoint(rect,point))return checking?@{@"ok":@NO,@"targetValid":@YES}:fail(@"请先移动指针");
         id item=atPoint(point,window,app.processIdentifier);
-        if(!item)return fail(@"指针下方的对象不属于所选窗口");
+        if(!item)return checking&&pointGuard(window,app)?@{@"ok":@NO,@"targetValid":@YES}:fail(@"指针下方的对象不属于所选窗口");
         if([op isEqual:@"scroll"]){
             if(!pointScroll(item,window,app,point,dy>0))return fail(@"目标没有可控滚动条");
         }else{
             label=pressLabel(item);
-            if(!label.length)return fail(@"未找到带名称的可点击控件");
+            if(!label.length)return checking&&pointGuard(window,app)?@{@"ok":@NO,@"targetValid":@YES}:fail(@"未找到带名称的可点击控件");
             if([op isEqual:@"probe"]){
                 pointElement=item;pointTitle=label;checkedPoint=point;
                 pointProofUntil=NSProcessInfo.processInfo.systemUptime+8;

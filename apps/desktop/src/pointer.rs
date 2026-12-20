@@ -5,12 +5,15 @@ use moteshift::storage::{Result, local_ref};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
+const ACTION_TIMEOUT: Duration = Duration::from_secs(4);
+const CONTROL: Duration = Duration::from_secs(90);
 const INVALID: &str = "目标已变化或不支持此动作。请重新核对。";
 const UNCERTAIN: &str = "动作结果未确认，请查看原窗口。不会自动重试。";
 const OFF: &str = "请先停止其他操作，保持轻遥在前台";
 struct Pending {
     job: String,
     action: String,
+    chosen: Option<String>,
     until: Instant,
 }
 struct Proof {
@@ -20,6 +23,8 @@ struct Proof {
 }
 #[derive(Default)]
 pub struct Pointer {
+    revision: Option<u64>,
+    observation: std::cell::Cell<u64>,
     windows: Vec<Value>,
     target: Option<String>,
     token: String,
@@ -54,16 +59,6 @@ pub(crate) fn eligible(window: &Value, private: &[String]) -> bool {
         "moteshift-desktop",
         "com.apple.securityagent",
         "com.apple.systempreferences",
-        "com.openai.codex",
-        "com.anthropic.claudefordesktop",
-        "com.deepseek.dsh",
-        "com.google.antigravity",
-        "ai.opencode.desktop",
-        "codex",
-        "claude",
-        "deepseek harness",
-        "antigravity",
-        "opencode",
         "consent",
         "logonui",
         "应用",
@@ -93,10 +88,10 @@ pub(crate) fn eligible(window: &Value, private: &[String]) -> bool {
         && printable(&app)
         && !own.contains(&identity.as_str())
         && !own.contains(&app.as_str())
-        && !private.iter().any(|v| {
-            let k = v.trim().to_lowercase();
-            k == identity || k == app || k == format!("{app}.exe")
-        })
+        && !crate::targets::task::assistant_alias(&app)
+        && !crate::targets::task::assistant_alias(&identity)
+        && !crate::targets::task::blocked(&app, private)
+        && !crate::targets::task::blocked(&identity, private)
 }
 fn named_button(label: &str) -> bool {
     let lower = label.to_lowercase();
@@ -166,7 +161,9 @@ impl Pointer {
             .min()
     }
     pub fn state(&self) -> Value {
-        json!({"type":"pointer","windows":if self.target.is_none(){self.windows.clone()}else{vec![]},
+        self.observation
+            .set(self.observation.get().saturating_add(1));
+        json!({"type":"pointer","observation":self.observation.get().to_string(),"windows":if self.target.is_none()&&self.pending.is_none(){self.windows.clone()}else{vec![]},
             "selected":self.windows.iter().find(|w|w["id"].as_str()==self.target.as_deref()),
             "token":self.token,"busy":self.pending.is_some(),"status":self.label,"point":self.point,
             "windowPosition":self.positioning,
@@ -181,6 +178,7 @@ impl Pointer {
         let _ = s.call(json!({"type":"pointer","action":"stop"}));
         let _ = s.call(json!({"type":"invalidate"}));
         *self = Self {
+            observation: self.observation.clone(),
             label: if unknown { UNCERTAIN } else { label },
             ..Default::default()
         };
@@ -212,11 +210,13 @@ impl Pointer {
         match r["action"].as_str() {
             Some("select") if self.target.is_none() && r["confirmed"] == true => {
                 let id = r["id"].as_str().ok_or(INVALID)?;
-                if !self.windows.iter().any(|w| w["id"] == id) {
+                if !self
+                    .windows
+                    .iter()
+                    .any(|w| w["id"] == id && r["choice"] == *w)
+                {
                     return Err(INVALID);
                 }
-                self.target = Some(id.to_string());
-                self.expiry = Some(Instant::now() + Duration::from_secs(90));
                 Ok(("select", 0, 0))
             }
             _ if self.target.is_none() || r["id"].as_str() != self.target.as_deref() => {
@@ -253,15 +253,34 @@ impl Pointer {
 
     fn finish(&mut self, r: &Value) -> Result<()> {
         let req = self.pending.take().ok_or(INVALID)?;
-        self.token = nonce()?;
-        if Instant::now() >= req.until || r["ok"] != true {
-            self.label = if req.action == "probe" {
-                "位置被遮挡或没有可核对的按钮"
-            } else {
-                UNCERTAIN
-            };
+        let now = Instant::now();
+        if now >= req.until || self.expiry.is_none_or(|d| now >= d) {
+            return Err(INVALID);
+        }
+        if req.action == "select" {
+            if r["ok"] != true || self.target.is_some() {
+                return Err(INVALID);
+            }
+            let id = req.chosen.ok_or(INVALID)?;
+            if !self.windows.iter().any(|w| w["id"] == id) {
+                return Err(INVALID);
+            }
+            self.target = Some(id);
+            // Count from dispatch so slow replies cannot extend native control.
+            self.expiry = Some(req.until + (CONTROL - ACTION_TIMEOUT));
+        }
+        if r["ok"] != true {
+            // A probe may miss without losing its original window. No
+            // other refusal can grant a new turn or restore a click proof.
+            if req.action != "probe" || r["ok"] != false || r["targetValid"] != true {
+                return Err(UNCERTAIN);
+            }
+            self.proof = None;
+            self.token = nonce()?;
+            self.label = "位置被遮挡或没有可核对的按钮";
             return Ok(());
         }
+        self.token = nonce()?;
         self.positioning = req.action == "window";
         self.point = r["x"].as_i64().zip(r["y"].as_i64());
         self.label = match req.action.as_str() {
@@ -290,13 +309,71 @@ impl Pointer {
         if msg["type"] != "pointer" || self.pending.as_ref().is_none_or(|p| msg["job"] != p.job) {
             return None;
         }
-        if !foreground(s) || self.finish(msg).is_err() {
+        if self.revision != Some(s.revision) || !foreground(s) || self.finish(msg).is_err() {
             return self.stop(s, UNCERTAIN);
         }
         Some(self.state())
     }
 
-    pub fn handle(&mut self, s: &Session, r: &Value, busy: bool) -> Result<Option<Value>> {
+    fn install(
+        &mut self,
+        list: &Value,
+        private: &[String],
+        revision: u64,
+        live: impl FnOnce() -> bool,
+    ) -> Result<()> {
+        use crate::targets::task::{display_key, hidden};
+        use std::collections::BTreeSet;
+        let items = list["items"]
+            .as_array()
+            .filter(|items| items.len() < 150)
+            .ok_or(INVALID)?;
+        let mut unique = BTreeSet::new();
+        let mut ambiguous = BTreeSet::new();
+        let mut ids = BTreeSet::new();
+        for item in items {
+            let key = display_key(item);
+            if !unique.insert(key.clone()) {
+                ambiguous.insert(key);
+            }
+            if !ids.insert(item["id"].as_str().ok_or(INVALID)?) {
+                return Err(INVALID);
+            }
+        }
+        let windows = items
+            .iter()
+            .filter(|v| {
+                eligible(v, private)
+                    && !ambiguous.contains(&display_key(v))
+                    && v["title"].as_str().is_some_and(|s| {
+                        !s.trim().is_empty() && s.len() <= 1024 && !s.chars().any(hidden)
+                    })
+            })
+            .cloned()
+            .collect();
+        let token = nonce()?;
+        if !live() {
+            return Err(OFF);
+        }
+        self.windows = windows;
+        self.token = token;
+        self.revision = Some(revision);
+        self.expiry = Some(Instant::now() + Duration::from_secs(30));
+        self.label = if self.windows.is_empty() {
+            "没有能准确核对的普通窗口。请检查权限、重名或私密清单。"
+        } else {
+            "请在 30 秒内选择一个窗口"
+        };
+        Ok(())
+    }
+
+    pub fn handle(
+        &mut self,
+        s: &Session,
+        r: &Value,
+        busy: bool,
+        live: impl Fn() -> bool,
+    ) -> Result<Option<Value>> {
         let kind = r["type"].as_str().unwrap_or("");
         if !kind.starts_with("pointer_") {
             return Ok(None);
@@ -305,52 +382,79 @@ impl Pointer {
             self.stop(s, "已停止指针控制");
             return Ok(Some(self.state()));
         }
-        if busy || !foreground(s) {
+        if busy || !live() || r["revision"] != s.revision || !foreground(s) {
             self.stop(s, OFF);
             return Err(OFF);
         }
         self.expire(s);
         if kind == "pointer_list" && r["confirmed"] == true {
             self.stop(s, "重新选择窗口");
-            let list = s.call(json!({"type":"windows"}))?;
-            let items = list["items"].as_array().ok_or(INVALID)?;
-            self.windows = items
+            let private = s
+                .preferences
+                .private_apps
                 .iter()
-                .filter(|t| eligible(t, &s.preferences.private_apps))
-                .cloned()
-                .collect();
-            self.token = nonce()?;
-            self.expiry = Some(Instant::now() + Duration::from_secs(30));
-            self.label = if self.windows.is_empty() {
-                "没有能准确核对的普通窗口。请检查窗口权限。"
-            } else {
-                "请在 30 秒内选择一个窗口"
-            };
+                .map(|v| v.trim())
+                .collect::<Vec<_>>();
+            let generation = s.inventory.stamp();
+            let result = s
+                .call(json!({"type":"windows","private":private}))
+                .and_then(|list| {
+                    self.install(&list, &s.preferences.private_apps, s.revision, || {
+                        foreground(s) && s.inventory.unchanged(generation) && live()
+                    })
+                });
+            if let Err(e) = result {
+                let _ = s.call(json!({"type":"invalidate"}));
+                return Err(e);
+            }
             return Ok(Some(self.state()));
         }
-        if kind != "pointer_action" {
+        if kind != "pointer_action" || self.revision != Some(s.revision) {
             return Err(INVALID);
         }
         let (action, dx, dy) = self.authorize(r)?;
         let job = nonce()?;
+        let chosen = if action == "select" {
+            Some(r["id"].as_str().ok_or(INVALID)?.to_owned())
+        } else {
+            None
+        };
+        let id = chosen
+            .as_ref()
+            .or(self.target.as_ref())
+            .ok_or(INVALID)?
+            .clone();
+        let window = self.windows.iter().find(|w| w["id"] == id).ok_or(INVALID)?;
+        let private = s
+            .preferences
+            .private_apps
+            .iter()
+            .map(|v| v.trim())
+            .collect::<Vec<_>>();
+        let request = json!({"type":"pointer","id":id,"action":action,"dx":dx,"dy":dy,"job":job,
+            "app":window["app"],"title":window["title"],"bundle":window["bundle"],"private":private});
         self.pending = Some(Pending {
+            chosen,
             job: job.clone(),
             action: action.to_string(),
-            until: Instant::now() + Duration::from_secs(4),
+            until: Instant::now() + ACTION_TIMEOUT,
         });
         self.token.clear();
         self.label = "正在核对位置";
-        let answer = s.call(
-            json!({"type":"pointer","id":self.target,"action":action,"dx":dx,"dy":dy,"job":job}),
-        );
-        match answer {
-            Ok(value) if value["async"] == true => {}
-            Ok(value) => self.finish(&value)?,
-            Err(_) if action != "select" => self.finish(&json!({"ok":false}))?,
-            Err(_) => {
-                self.stop(s, INVALID);
-                return Err(INVALID);
-            }
+        let answer = s.call(request);
+        if !live() || !foreground(s) {
+            self.stop(s, OFF);
+            return Err(OFF);
+        }
+        let receipt = match answer {
+            Ok(value) if value["async"] == true => Ok(()),
+            Ok(value) => self.finish(&value),
+            Err(_) if action == "select" => Err(INVALID),
+            Err(_) => Err(UNCERTAIN),
+        };
+        if let Err(e) = receipt {
+            self.stop(s, UNCERTAIN);
+            return Err(e);
         }
         Ok(Some(self.state()))
     }
@@ -400,6 +504,7 @@ mod tests {
             p.pending = Some(Pending {
                 job: "x".into(),
                 action: "probe".into(),
+                chosen: None,
                 until: Instant::now() + Duration::from_secs(1),
             });
             p.finish(&json!({"ok":true,"label":"下一页","x":18,"y":3}))?;
@@ -416,6 +521,126 @@ mod tests {
             press["id"] = json!("window1");
             assert!(p.authorize(&press).is_err());
         }
+        Ok(())
+    }
+    #[test]
+    fn only_an_explicit_probe_miss_on_a_verified_window_allows_another_turn() {
+        for action in ["probe", "move", "window", "scroll", "press"] {
+            for current in [true, false] {
+                let mut p = ready();
+                p.token.clear();
+                p.pending = Some(Pending {
+                    job: "j".into(),
+                    action: action.into(),
+                    chosen: None,
+                    until: Instant::now() + ACTION_TIMEOUT,
+                });
+                let allowed = action == "probe" && current;
+                assert_eq!(
+                    p.finish(&json!({"ok":false,"targetValid":current})).is_ok(),
+                    allowed
+                );
+                assert_eq!(!p.token.is_empty(), allowed);
+                assert!(p.proof.is_none());
+            }
+        }
+    }
+    #[test]
+    fn require_a_timely_positive_selection_before_any_control() {
+        for reason in [
+            "accepted",
+            "rejected",
+            "timeout",
+            "expired",
+            "unmatched",
+            "unknown",
+        ] {
+            let window = json!({"app":"Editor","title":"Note","bundle":"example","id":"one","exact":true,"hidden":false});
+            let mut p = Pointer::default();
+            assert!(
+                p.install(&json!({"items":[window]}), &[], 1, || true)
+                    .is_ok()
+            );
+            let pick = json!({"action":"select","choice":window,"confirmed":true,"token":p.token,"id":"one"});
+            let mut stale = pick.clone();
+            stale["choice"]["title"] = json!("replaced");
+            assert!(p.authorize(&stale).is_err());
+            assert!(p.authorize(&pick).is_ok());
+            assert!(p.target.is_none());
+            assert!(
+                p.authorize(&json!({"id":"one","action":"probe","token":p.token}))
+                    .is_err()
+            );
+            let now = Instant::now();
+            let until = if reason == "timeout" {
+                now
+            } else {
+                now + ACTION_TIMEOUT
+            };
+            if reason == "expired" {
+                p.expiry = Some(now);
+            }
+            p.pending = Some(Pending {
+                job: "choose".into(),
+                action: "select".into(),
+                chosen: Some(
+                    if reason == "unmatched" {
+                        "other"
+                    } else {
+                        "one"
+                    }
+                    .into(),
+                ),
+                until,
+            });
+            p.token.clear();
+            let status = p.state();
+            assert!(status["selected"].is_null() && status["windows"] == json!([]));
+            let result = if reason == "unknown" {
+                json!({})
+            } else {
+                json!({"ok":reason!="rejected"})
+            };
+            let accepted = reason == "accepted";
+            assert_eq!(p.finish(&result).is_ok(), accepted);
+            assert_eq!(p.target.is_some(), accepted);
+            if accepted {
+                assert_eq!(p.expiry, Some(now + CONTROL));
+            }
+            assert_eq!(
+                p.authorize(&json!({"id":"one","action":"probe","token":p.token}))
+                    .is_ok(),
+                accepted
+            );
+            assert_eq!(
+                p.authorize(
+                    &json!({"id":"one","action":"move","direction":"up","step":4,"token":p.token})
+                )
+                .is_ok(),
+                accepted
+            );
+            assert!(p.finish(&result).is_err());
+        }
+    }
+    #[test]
+    fn reject_expired_list_results_and_omit_ambiguous_or_private_rows() -> Result<()> {
+        let make = |id: &str, title: &str| json!({"app":"Editor","title":title,"bundle":"example","id":id,"exact":true,"hidden":false});
+        let items =
+            json!({"items":[make("0","README"),make("1","ＲＥＡＤＭＥ"),make("2","other")]});
+        let twins = json!({"items":[make("a","Café"),make("b","Café"),make("c","Cafe\u{301}")]});
+        let mut ids = Pointer::default();
+        ids.install(&twins, &[], 1, || true)?;
+        assert!(ids.windows.is_empty());
+        let mut p = Pointer::default();
+        assert!(p.install(&items, &[], 1, || false).is_err());
+        assert!(p.token.is_empty() && p.windows.is_empty() && p.deadline().is_none());
+        p.install(&items, &[], 1, || true)?;
+        assert_eq!(p.windows, vec![make("2", "other")]);
+        p = Pointer::default();
+        p.install(&items, &[r"C:\tools\Editor.exe".into()], 1, || true)?;
+        assert!(p.windows.is_empty());
+        let repeated = json!({"items":[make("x","A"),make("x","B")]});
+        assert!(p.install(&repeated, &[], 1, || true).is_err());
         Ok(())
     }
     #[test]

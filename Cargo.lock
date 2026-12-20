@@ -1638,6 +1638,7 @@ dependencies = [
  "cpal",
  "crossbeam-queue",
  "global-hotkey",
+ "icu_normalizer",
  "moteshift",
  "moteshift-core",
  "moteshift-platform",

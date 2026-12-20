@@ -11,6 +11,7 @@ struct Proof{
 struct Target{
     HWND owner{};
     std::wstring id;
+    std::wstring title;
     WindowRef ref{};
     Proof proof{};
     std::atomic<bool> closed{false},busy{false};
@@ -21,7 +22,10 @@ struct Target{
         for(int button:{VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2})
             if(GetAsyncKeyState(button)&0x8000)return false;
         DWORD pid=0;
-        return GetWindowThreadProcessId(ref.window,&pid)==ref.thread && pid==ref.pid;
+        wchar_t observed[256]{};
+        const int size=GetWindowTextLengthW(ref.window);
+        return GetWindowThreadProcessId(ref.window,&pid)==ref.thread && pid==ref.pid&&
+            size>0&&size<256&&GetWindowTextW(ref.window,observed,256)==size&&title==observed;
     }
     bool hit(POINT point,ULONGLONG expires) const{
         POINT now{};
@@ -141,6 +145,7 @@ static void execute(std::shared_ptr<Target> t,std::wstring action,POINT point,in
         put(report,L"type",L"pointer");put(report,L"job",job);put(report,L"label",label);
         report.SetNamedValue(L"verified",JsonValue::CreateBooleanValue(ok&&action==L"window"));
         report.SetNamedValue(L"ok",JsonValue::CreateBooleanValue(ok));
+        if(!ok&&action==L"probe")report.SetNamedValue(L"targetValid",JsonValue::CreateBooleanValue(t->live(deadline)));
         report.SetNamedValue(L"x",JsonValue::CreateNumberValue(point.x));
         report.SetNamedValue(L"y",JsonValue::CreateNumberValue(point.y));
         auto data=to_string(report.Stringify());
@@ -163,8 +168,12 @@ static JsonObject action(const JsonObject& request,Emitter emit){
     if(cmd==L"select"){
         clear();auto i=windows.find(id);
         if(!lifecycle||i==windows.end()||now>=i->second.until||!isFront())return error(L"窗口已过期");
+        const auto original=i->second;
+        if(!ms_share::allowed(original.window,original.pid,request)||!original.life->load()||
+           !isFront()||GetTickCount64()>=original.until)return error(L"窗口标题或权限已变化");
         selected=std::make_shared<Target>();
-        selected->ref=i->second;selected->id=id;selected->until=now+90000;
+        selected->ref=original;selected->id=id;selected->until=now+90000;
+        selected->title=std::wstring(request.GetNamedString(L"title"));
         selected->owner=GetForegroundWindow();
     }
     auto t=selected;
@@ -193,6 +202,12 @@ static JsonObject action(const JsonObject& request,Emitter emit){
         p=POINT{bounds.left+x,bounds.top+y};
     }else if(cmd!=L"probe"&&cmd!=L"press"&&cmd!=L"scroll"&&cmd!=L"select")return error(L"不支持此操作");
     if(cmd==L"probe"||cmd==L"press"||cmd==L"scroll"||cmd==L"window"){
+        if(cmd==L"probe"&&!PtInRect(&bounds,p)&&t->live(expires)){
+            JsonObject out;
+            out.SetNamedValue(L"ok",JsonValue::CreateBooleanValue(false));
+            out.SetNamedValue(L"targetValid",JsonValue::CreateBooleanValue(true));
+            return out;
+        }
         if(!emit||(cmd!=L"window"&&!PtInRect(&bounds,p)))return error(L"请先将指针移入窗口");
         t->busy=true;
         try{std::thread(execute,t,cmd,p,y,std::wstring(request.GetNamedString(L"job")),emit,expires,std::move(before)).detach();}

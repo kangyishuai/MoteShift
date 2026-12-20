@@ -16,15 +16,21 @@ fn provider_hosts(provider: &str) -> &'static [&'static str] {
         _ => &[],
     }
 }
-fn blocked(value: &str, private: &[String]) -> bool {
+pub(crate) fn assistant_alias(value: &str) -> bool {
+    let name = value.trim().to_lowercase();
+    ["codex", "claude", "dsh", "opencode", "antigravity"]
+        .iter()
+        .any(|k| provider_hosts(k).contains(&name.as_str()))
+}
+pub(crate) fn blocked(value: &str, private: &[String]) -> bool {
     private.iter().any(|s| {
-        let lower = s.trim().to_lowercase();
+        let lower = s.trim().trim_end_matches(['\\', '/']).to_lowercase();
         let basename = lower.rsplit(['\\', '/']).next().unwrap_or_default();
         let stem = basename
             .strip_suffix(".exe")
             .or_else(|| basename.strip_suffix(".app"))
             .unwrap_or(basename);
-        stem == value || lower == value
+        stem == value || basename == value || lower == value
     })
 }
 pub(crate) fn eligible_provider(provider: &str, private: &[String]) -> bool {
@@ -42,7 +48,7 @@ pub(crate) fn hidden(c: char) -> bool {
         '\u{2060}'..='\u{206f}'|'\u{3164}'|'\u{fe00}'..='\u{fe0f}'|'\u{feff}'|
         '\u{ffa0}'|'\u{fffd}'|'\u{e0000}'..='\u{e0fff}')
 }
-fn display_key(row: &Value) -> (String, String) {
+pub(crate) fn display_key(row: &Value) -> (String, String) {
     let clean = |k: &str| {
         let s: String = row[k]
             .as_str()
@@ -50,7 +56,11 @@ fn display_key(row: &Value) -> (String, String) {
             .chars()
             .filter(|c| !hidden(*c))
             .collect();
-        s.split_whitespace()
+        // Collapse all compatibility-equivalent labels before excluding
+        // any candidate. Filtering a pair first would leave a third twin.
+        let normalized = icu_normalizer::ComposingNormalizer::new_nfkc().normalize(&s);
+        normalized
+            .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
             .to_lowercase()
@@ -277,6 +287,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn all_assistant_aliases_and_terminated_private_paths_stay_out_of_pointer_control() {
+        for provider in ["codex", "claude", "dsh", "opencode", "antigravity"] {
+            for alias in provider_hosts(provider) {
+                assert!(assistant_alias(alias));
+                for mac in [true, false] {
+                    let v = row(alias, "Window", mac);
+                    assert!(!crate::pointer::eligible(&v, &[]), "{alias}");
+                }
+            }
+        }
+        for path in [
+            "/Applications/Editor.app/",
+            r"C:\Apps\Editor.exe\",
+            " Editor.EXE/ ",
+        ] {
+            let v = row("Editor", "Window", false);
+            assert!(!crate::pointer::eligible(&v, &[path.into()]));
+            assert!(blocked("editor", &[path.into()]));
+        }
+    }
+
+    #[test]
+    fn equivalent_windows_are_removed_before_filtering_a_duplicate_pair() {
+        let mut items = json!({"items":[row("WindowsTerminal","Café",false),row("WindowsTerminal","Café",false),
+            row("WindowsTerminal","Cafe\u{301}",false)]});
+        items["items"][1]["id"] = json!("b");
+        items["items"][2]["id"] = json!("c");
+        assert!(Choices::filter(&items, "codex", &[], false, false).is_err());
+        let raw = items["items"].as_array();
+        assert!(raw.is_some_and(|rows| {
+            rows.iter()
+                .all(|r| display_key(r) == ("windowsterminal".into(), "café".into()))
+        }));
+    }
     #[test]
     fn hidden_format_controls_also_retire_the_visible_twin() {
         for c in [

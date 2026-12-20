@@ -108,6 +108,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/models.js"),
     "\n",
+    include_str!("../ui/switcher.js"),
+    "\n",
     include_str!("../ui/backup.js"),
     "\n",
     include_str!("../ui/updates.js"),
@@ -440,6 +442,7 @@ fn open_view(
                                 | "voice_offer_drop"
                                 | "dictionary_drop"
                                 | "restore_drop"
+                                | "switch_drop"
                                 | "equipment_drop"
                                 | "battery_drop"
                                 | "voice_unlist"
@@ -581,12 +584,27 @@ fn verify_bridge() -> Result<()> {
     if crate::session::native(json!({"type":"batteryTest"}))?["ok"] != true {
         return Err("电量与设备标识解码自测未通过");
     }
+    if crate::session::native(json!({"type":"switchPrivacyTest"}))?["ok"] != true {
+        return Err("窗口隐私清单自测未通过");
+    }
     let sample = moteshift_platform::backup_document(Some(moteshift::storage::local_ref()?))?;
     let envelope: Value = serde_json::from_str(&sample).map_err(|_| "备份容量自测响应不完整")?;
     let text = envelope["text"].as_str().ok_or("未读到合成备份")?;
     let local = moteshift::config::Preferences::default();
     if text.len() != moteshift::config::MAX_CONFIG || local.restore(text)? != local {
         return Err("备份转义容量自测失败");
+    }
+    for grants in 0..=3 {
+        let steps = std::cell::Cell::new(0);
+        let sample =
+            moteshift_platform::guarded_switch(r#"{"type":"switchGuardTest"}"#, move || {
+                steps.set(steps.get() + 1);
+                steps.get() <= grants
+            })?;
+        let reply: Value = serde_json::from_str(&sample).map_err(|_| "切窗步骤回执异常")?;
+        if reply["mask"] != (1_u64 << grants) - 1 {
+            return Err("切窗撤销自测未通过");
+        }
     }
     let probe = json!({"type":"guardTest"});
     for granted in [true, false] {
@@ -900,6 +918,7 @@ pub fn launch() -> Result<()> {
             peer.cancel.revoke();
             service_gate.revoke();
             session.inventory.end();
+            media.clear_switch();
             inbox.abort.stop();
             if media.speech_active(){
                 let _=media.stop_reading(session);
@@ -918,6 +937,7 @@ pub fn launch() -> Result<()> {
         // Drain before handling any queued release, prompt or PCM result.
         // A same-model replacement is a new generation even if the count is one.
         if let Some(change)=session.inventory.pending(){
+            media.clear_switch();
             session.cancel_unlock();
             if let Some(p)=panel.as_mut(){p.interrupt_press();}
             if let Some(report)=keys.stop(session,"设备已变化，请重新核对按键"){tell(&view,report);}
@@ -1475,6 +1495,10 @@ pub fn launch() -> Result<()> {
                     media.drop_words(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));return;
                 }
+                if cmd=="switch_drop"{
+                    media.drop_switch(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));return;
+                }
                 if cmd=="restore_drop"{
                     media.drop_restore(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));return;
@@ -1510,6 +1534,22 @@ pub fn launch() -> Result<()> {
                         Err(reason)=>json!({"seq":seq,"error":reason}),
                     };
                     tell(&view,reply);
+                    return;
+                }
+                // A local switch cannot borrow the handle list of a peer,
+                // pointer, assistant or draft destination, or stop their work.
+                if matches!(cmd,"switch_list"|"switch_focus"){
+                    let excluded=before||inbox.busy()||keys.deadline().is_some()||actions.deadline().is_some()||
+                        pointer.deadline().is_some()||players.deadline().is_some()||cable.deadline().is_some();
+                    let reply=if cancelled||closing==Some(epoch)||service_epoch!=service_gate.epoch(){
+                        Err("本次选择已失效，请重新读取")
+                    }else if excluded{
+                        Err("请先结束双机连接、待办定位或当前控制操作")
+                    }else{
+                        media.entered=service_epoch;
+                        media.switch_request(session,&request)
+                    };
+                    tell(&view,match reply{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
                     return;
                 }
                 // These local requests must see existing work before the
@@ -1712,7 +1752,7 @@ pub fn launch() -> Result<()> {
                         if matches!(cmd,"cable_start"|"cable_link"){media.close_group();}
                         return Ok(value);
                     }
-                    if let Some(value)=pointer.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy())?{return Ok(value);}
+                    if let Some(value)=pointer.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy(),||entered==barrier.current()&&service_epoch==service_gate.epoch()&&closing!=Some(epoch))?{return Ok(value);}
                     if let Some(value)=players.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy())?{return Ok(value);}
                     if matches!(cmd,"routine_start"|"routine_preview") && entered!=barrier.current(){return Err("操作已被取消");}
                     if let Some(value)=actions.handle(session,&request,before||media.needs_foreground()||keys.deadline().is_some()||inbox.busy())?{
