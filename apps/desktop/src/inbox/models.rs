@@ -24,6 +24,7 @@ impl Read {
             || r["reference"] != task.entry.reference
             || r["url"] != service.url
             || session.private_context()
+            || !opencode::allowed(&session.preferences.private_apps)
         {
             return Err(EXPIRED);
         }
@@ -41,6 +42,7 @@ impl Read {
         if s.testing
             || s.private_context()
             || !gate.valid()
+            || !opencode::allowed(&s.preferences.private_apps)
             || !s.preferences.services.contains(&self.service)
         {
             return Err(EXPIRED);
@@ -75,6 +77,7 @@ impl Snapshot {
     }
     pub(super) fn valid(&self, s: &Session) -> bool {
         !s.private_context()
+            && opencode::allowed(&s.preferences.private_apps)
             && self.view == s.view
             && self.config == s.revision
             && Instant::now() < self.expires
@@ -197,6 +200,7 @@ impl Switch {
 fn eligible(s: &Session, t: &Task) -> Result<bool> {
     Ok(!s.testing
         && !s.private_context()
+        && opencode::allowed(&s.preferences.private_apps)
         && s.preferences.boundary == moteshift::config::Boundary::Cloud
         && t.entry.provider == "opencode"
         && !matches!(t.entry.state.as_str(), "approval" | "question" | "offline")
@@ -256,6 +260,11 @@ mod tests {
             "withPassword":false,"config":s.revision});
         let read = Read::new(&s, &task, &r)?;
         assert_eq!(read.summary()["withPassword"], false);
+        s.preferences
+            .private_apps
+            .push("ai.opencode.desktop".into());
+        assert!(Read::new(&s, &task, &r).is_err());
+        s.preferences.private_apps.pop();
         assert!(
             read.secret(&s, &Gate::until(Instant::now() + Duration::from_secs(2)))
                 .is_err()

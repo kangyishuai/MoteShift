@@ -15,6 +15,8 @@ use ureq::unversioned::{
     transport::{ConnectionDetails, Connector, DefaultConnector},
 };
 use zeroize::Zeroizing;
+mod permissions;
+pub use permissions::{Permissions, read_permissions};
 mod forms;
 pub use forms::{Forms, read_forms};
 mod change;
@@ -24,6 +26,28 @@ const INVALID: &str = "请核对本机 OpenCode V2 的地址、会话编号和�
 const CHANGED: &str = "服务实例、工作目录或会话已变化，请回 OpenCode 核对";
 const CANCEL: &str = "本次检查已取消或失效";
 const LIMIT: u64 = 2 * 1024 * 1024;
+
+/// Known OpenCode application labels and native IDs in the private list
+/// disable all local OpenCode lookups. An address alone is not an identity.
+pub fn allowed(private: &[String]) -> bool {
+    !private.iter().any(|item| {
+        let name = item.trim().trim_end_matches(['\\', '/']).to_lowercase();
+        let file = name.rsplit(['\\', '/']).next().unwrap_or_default();
+        let key = file
+            .strip_suffix(".app")
+            .or_else(|| file.strip_suffix(".exe"))
+            .unwrap_or(file);
+        matches!(
+            key,
+            "opencode"
+                | "open code"
+                | "opencode desktop"
+                | "opencode-cli"
+                | "ai.opencode.desktop"
+                | "com.opencode.desktop"
+        )
+    })
+}
 
 /// A dedicated credential namespace. Never send a model API key as a
 /// server password even if a different saved entry uses the same address.
@@ -78,6 +102,7 @@ struct Details {
     model: Option<Model>,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Item {
     data: Details,
 }
@@ -412,7 +437,7 @@ pub fn read_models(
         return Err(CANCEL);
     }
     let (rev, config) = db.settings()?;
-    if rev != revision || !config.services.contains(service) {
+    if rev != revision || !allowed(&config.private_apps) || !config.services.contains(service) {
         return Err(CHANGED);
     }
     let pin = db.task_scope(task)?;
@@ -431,6 +456,43 @@ pub fn read_models(
         return Err(CHANGED);
     }
     Ok(catalog)
+}
+
+// The selected endpoint does not itself identify its workspace. Read the
+// exact session before and after, without switching connections or settings.
+fn checked_session<T>(
+    db: &Store,
+    task: &Task,
+    service: &Service,
+    revision: u64,
+    password: Option<&str>,
+    gate: &Gate,
+    query: impl FnOnce(&Instance, &str) -> Result<T>,
+) -> Result<T> {
+    let pin = db.task_scope(task)?;
+    let check = || {
+        if !gate.valid() {
+            return Err(CANCEL);
+        }
+        let (rev, config) = db.settings()?;
+        if rev != revision
+            || !allowed(&config.private_apps)
+            || !config.services.contains(service)
+            || db.task_scope(task)? != pin
+        {
+            return Err(CHANGED);
+        }
+        Ok(())
+    };
+    check()?;
+    let client = Instance::from_task(service, task, pin.as_deref())?;
+    let (scope, _) = client.session(pin.as_deref(), password, gate)?;
+    check()?;
+    let result = query(&client, &scope)?;
+    check()?;
+    client.session(Some(&scope), password, gate)?;
+    check()?;
+    Ok(result)
 }
 
 #[cfg(test)]

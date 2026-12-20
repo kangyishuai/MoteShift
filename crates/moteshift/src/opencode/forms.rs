@@ -234,33 +234,23 @@ pub fn read_forms(
     password: Option<&str>,
     gate: &Gate,
 ) -> Result<Forms> {
-    let pin = db.task_scope(task)?;
-    let check = || {
-        if !gate.valid() {
-            return Err(CANCEL);
-        }
-        let (rev, config) = db.settings()?;
-        if rev != revision || !config.services.contains(service) || db.task_scope(task)? != pin {
-            return Err(CHANGED);
-        }
-        Ok(())
-    };
-    check()?;
-    let client = Instance::from_task(service, task, pin.as_deref())?;
-    let (scope, _) = client.session(pin.as_deref(), password, gate)?;
-    check()?;
-    let bytes = client.read(
-        &format!("/api/session/{}/form", client.reference),
+    checked_session(
+        db,
+        task,
+        service,
+        revision,
         password,
         gate,
-        MAX_BYTES,
-    )?;
-    let result = extract(&bytes, &client.reference, &scope)?;
-    drop(bytes);
-    check()?;
-    client.session(Some(&scope), password, gate)?;
-    check()?;
-    Ok(result)
+        |client, scope| {
+            let bytes = client.read(
+                &format!("/api/session/{}/form", client.reference),
+                password,
+                gate,
+                MAX_BYTES,
+            )?;
+            extract(&bytes, &client.reference, scope)
+        },
+    )
 }
 
 #[cfg(test)]

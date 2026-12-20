@@ -1,7 +1,7 @@
 //! Local queries share lifetime and cancellation only. Each adapter keeps
 //! its own arguments, disclosure, program check and bounded response type.
 use super::*;
-use moteshift::dsh;
+use moteshift::{dsh, opencode};
 
 pub(super) enum Request {
     Claude(Box<claude::Query>),
@@ -10,17 +10,23 @@ pub(super) enum Request {
 pub enum Reading {
     Claude(claude::Status),
     Dsh(dsh::Record),
+    Permissions(opencode::Permissions, Box<moteshift::config::Service>),
 }
 impl Reading {
     pub(super) fn allowed(&self, s: &Session) -> bool {
         match self {
             Self::Claude(_) => claude::allowed(&s.preferences.private_apps),
             Self::Dsh(_) => dsh::allowed(&s.preferences.private_apps),
+            Self::Permissions(_, source) => {
+                opencode::allowed(&s.preferences.private_apps)
+                    && s.preferences.services.contains(source)
+            }
         }
     }
     pub(super) fn note(&self) -> &'static str {
         match self {
             Self::Claude(_) => "已读取 Claude Code 本机状态，未更改任务或发送内容。",
+            Self::Permissions(_, _) => "已查本次待审批数量。请在 OpenCode 核对并操作。",
             Self::Dsh(_) => "指定目录中有该会话的保存记录。当前运行情况请回原宿主核对。",
         }
     }
@@ -132,6 +138,8 @@ pub(super) fn show(s: &Session, t: &Task, current: Option<&Observation>, out: &m
         "claude" if claude::supported(t) && s.monitored => out["canReadClaude"] = json!(true),
         "dsh" if !dsh::allowed(private) => out["dshPrivate"] = json!(true),
         "dsh" if s.monitored => out["canReadDsh"] = json!(true),
+        "opencode" if !opencode::allowed(private) => out["opencodePrivate"] = json!(true),
+        "opencode" if permissions::ready(s, t) => out["canReadPermissions"] = json!(true),
         _ => return,
     }
     if let Some(w) = current
@@ -146,6 +154,13 @@ pub(super) fn show(s: &Session, t: &Task, current: Option<&Observation>, out: &m
         match &w.info {
             Reading::Claude(info) if out["canReadClaude"] == true => {
                 out["claude"] = json!({"info":info,"remaining":remaining})
+            }
+            Reading::Permissions(info, source)
+                if out["canReadPermissions"] == true
+                    && info.current(&s.store, t, source, s.revision) =>
+            {
+                out["permissions"] =
+                    json!({"info":info,"service":source.id,"url":source.url,"remaining":remaining})
             }
             Reading::Dsh(info) if out["canReadDsh"] == true => {
                 out["dsh"] = json!({"info":info,"remaining":remaining})

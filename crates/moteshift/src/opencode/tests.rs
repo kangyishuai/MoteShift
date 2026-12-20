@@ -756,3 +756,186 @@ fn forms_never_mix_sessions_workspaces_or_retry_after_a_dropped_connection() -> 
     }
     Ok(())
 }
+
+fn permission_row() -> Value {
+    json!({"id":"per_local1","sessionID":ID,"action":"synthetic-command",
+        "resources":["synthetic/path"],"save":["private-rule"],"metadata":{"note":"private-metadata"},
+        "message":"private-message","source":{"type":"tool","messageID":"private-message-id","id":"private-tool-id"}})
+}
+
+#[test]
+fn permission_count_is_one_scoped_get_between_metadata_reads_and_preserves_uncertainty() -> Test {
+    use moteshift_core::agent::Intent;
+    for count in [0, 1, 2] {
+        let mut second = permission_row();
+        second["id"] = json!("per_local2");
+        let rows = [permission_row(), second];
+        let (url, server) = listen(vec![
+            (200, detail()),
+            (200, json!({"data":rows[..count].to_vec()})),
+            (200, detail()),
+        ])?;
+        let (_tmp, mut db, task, service, rev) = setup(url)?;
+        let target = task.target()?;
+        db.reserve(target, true, Intent::Queue, &[Intent::Queue])?;
+        let original = db.journal()?;
+        let running = server.start();
+        let answer = read_permissions(&db, &task, &service, rev, None, &live())?;
+        let requests = running.join().map_err(|_| INVALID)?;
+        assert_eq!(requests.len(), 3);
+        for (r, suffix) in requests.iter().zip(["", "/permission", ""]) {
+            assert!(r.starts_with(&format!("GET /api/session/{ID}{suffix} HTTP/1.1\r\n")));
+            assert!(r.ends_with("\r\n\r\n") && !r.to_lowercase().contains("authorization:"));
+        }
+        let output = json!(answer);
+        assert_eq!(output["count"], count);
+        let fingerprint = output["fingerprint"].as_str().ok_or(CHANGED)?;
+        assert_eq!(fingerprint.len(), 17);
+        assert!(
+            fingerprint
+                .chars()
+                .all(|v| v.is_ascii_hexdigit() || v == '-')
+        );
+        assert_eq!(output.as_object().ok_or(CHANGED)?.len(), 2);
+        assert_eq!(db.journal()?, original);
+        assert!(db.task_scope(&task)?.is_none());
+        assert_eq!(
+            db.task(&task.id, task.revision)?.entry.state,
+            task.entry.state
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn permission_read_never_retries_or_maps_an_unknown_response_to_an_empty_list() -> Test {
+    for failure in [
+        "other", "denied", "redirect", "drop", "cancel", "project", "session", "large",
+    ] {
+        let mut row = permission_row();
+        let mut final_state = detail();
+        let code = match failure {
+            "other" => {
+                row["sessionID"] = json!("ses_wrong");
+                200
+            }
+            "denied" => 401,
+            "redirect" => 307,
+            "drop" => 0,
+            "large" => {
+                row["message"] = json!("a".repeat(132 * 1024));
+                200
+            }
+            "project" => {
+                final_state["data"]["projectID"] = json!("prj_new");
+                200
+            }
+            "session" => {
+                final_state["data"]["id"] = json!("ses_other");
+                200
+            }
+            _ => 200,
+        };
+        let mut script = vec![(200, detail()), (code, json!({"data":[row]}))];
+        if matches!(failure, "session" | "project") {
+            script.push((200, final_state));
+        }
+        let expected = script.len();
+        let gate = live();
+        let control = gate.clone();
+        let (url, server) = instrumented(script, false, move |n| {
+            if failure == "cancel" && n == 2 {
+                control.cancel();
+            }
+        })?;
+        let (_tmp, db, task, service, rev) = setup(url)?;
+        let running = server.start();
+        assert!(
+            read_permissions(&db, &task, &service, rev, None, &gate).is_err(),
+            "{failure}"
+        );
+        let reads = running.join().map_err(|_| INVALID)?;
+        assert_eq!(reads.len(), expected, "{failure}");
+        assert!(reads.iter().all(|r| r.starts_with("GET /api/session/")));
+        assert!(db.task_scope(&task)?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn private_opencode_hosts_do_not_connect_for_models_forms_or_permission_counts() -> Test {
+    for host in [
+        "OpenCode.app",
+        "com.opencode.desktop",
+        "AI.OPENCODE.DESKTOP",
+        r"C:\Programs\OpenCode\OpenCode.exe",
+        "/Applications/OpenCode.app/",
+        "opencode-cli",
+    ] {
+        assert!(!allowed(&[host.to_string()]));
+    }
+    assert!(allowed(&["project-opencode".into()]));
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let (_tmp, mut db, t, service, rev) = setup(format!("http://{}", listener.local_addr()?))?;
+    let (_, mut prefs) = db.settings()?;
+    prefs.private_apps.push("OpenCode.app".into());
+    let rev = db.save(rev, &prefs)?;
+    assert!(read_models(&db, &t, &service, rev, None, &live()).is_err());
+    assert!(read_forms(&db, &t, &service, rev, None, &live()).is_err());
+    assert!(read_permissions(&db, &t, &service, rev, None, &live()).is_err());
+    assert!(matches!(listener.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+    Ok(())
+}
+
+#[test]
+fn a_session_error_never_turns_into_zero_pending_requests() -> Test {
+    for first in [true, false] {
+        let mut conflict = detail();
+        conflict["error"] = json!({"message":"synthetic"});
+        let script = if first {
+            vec![(200, conflict)]
+        } else {
+            vec![(200, detail()), (200, json!({"data":[]})), (200, conflict)]
+        };
+        let (url, server) = listen(script)?;
+        let (_tmp, db, t, service, rev) = setup(url)?;
+        let running = server.start();
+        assert!(read_permissions(&db, &t, &service, rev, None, &live()).is_err());
+        let requests = running.join().map_err(|_| INVALID)?;
+        assert_eq!(requests.len(), if first { 1 } else { 3 });
+        assert!(requests.iter().all(|r| r.starts_with("GET ")));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_different_profile_or_new_binding_retires_an_earlier_permission_count() -> Test {
+    let (url, server) = listen(vec![
+        (200, detail()),
+        (200, json!({"data":[permission_row()]})),
+        (200, detail()),
+    ])?;
+    let (_tmp, mut db, t, service, rev) = setup(url)?;
+    let mut copy = service.clone();
+    copy.id = "second-service".into();
+    let (_, mut prefs) = db.settings()?;
+    prefs.services.push(copy.clone());
+    let rev = db.save(rev, &prefs)?;
+    let running = server.start();
+    let seen = read_permissions(&db, &t, &service, rev, None, &live())?;
+    assert_eq!(running.join().map_err(|_| INVALID)?.len(), 3);
+    assert!(seen.current(&db, &t, &service, rev));
+    assert!(!seen.current(&db, &t, &copy, rev));
+    let prefix = Instance::binding(&service, ID, &origin(&service)?);
+    // Another connection may establish a durable project binding without
+    // editing the user's label. Model that transition with the same revision.
+    let changed = format!("{}{}", prefix, "f".repeat(32));
+    db.db.execute(
+        "UPDATE tasks SET scope=? WHERE id=?",
+        rusqlite::params![changed, t.id],
+    )?;
+    assert!(!seen.current(&db, &t, &service, rev));
+    assert_eq!(db.task(&t.id, t.revision)?.revision, t.revision);
+    Ok(())
+}

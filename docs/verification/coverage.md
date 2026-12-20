@@ -76,7 +76,7 @@
 |---|---|---|---|---|
 | E01 | 接入 | [本机提示词和变量填入草稿](../../crates/moteshift/src/text.rs) | 真实助手不会因插入而启动 | T20 |
 | E02 | 有限 | [打开应用或核对已开窗口](../../apps/desktop/ui/task-window.js) | 核对未安装、重名、多个实例与真实置顶结果 | T19 |
-| E03 | 有限 | [OpenCode 临时勾选、核对 Codex 最近一轮](../decisions/0007-assistants.md) | 问题可能变化。答复、审批和中断仍回原助手处理 | T21 T22 T23 T24 |
+| E03 | 有限 | [OpenCode 临时勾选与待审批计数、核对 Codex 最近一轮](../decisions/0007-assistants.md) | 问题可能变化。答复、审批和中断仍回原助手处理 | T21 T22 T23 T24 |
 | E04 | 有限 | [核对本机会话与工作目录后受限入队](../../crates/moteshift/src/codex.rs) | 实际代理、会话和费用待单独验证 | T20 T21 T24 |
 | E05 | 有限 | [窗口定位与本机活跃列表状态核对](../decisions/0017-claude-status.md) | 完整编号、可信程序和兼容版本，实际宿主未验。不控制会话 | T20 |
 | E06 | 有限 | [窗口、提示与本机 ACP 保存记录核对](../decisions/0018-dsh-list.md) | 限已有配置和目录匹配。真实版本与插件待验，不控制会话 | T20 T24 |

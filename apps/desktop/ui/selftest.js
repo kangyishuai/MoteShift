@@ -362,6 +362,7 @@ async function checkLocalView(){
     check(!$('.task-list b b')&&$('.task-list b')?.textContent===item.title,'escape');
     testTaskBoard(check,list);
     testLinkedTasks(check,list);
+    testPermissionCounts(check,list);
     const key=taskKey(list.items[0]);
     const sampleDsh={id:'a',provider:'dsh',dsh:{until:performance.now()+3000,info:{updated:null}}};
     check(dshLine(sampleDsh).includes('运行状态未知')&&dshLine(sampleDsh,true).includes('更新时间 未知'),'dsh-saved');
@@ -382,7 +383,7 @@ async function checkLocalView(){
     check(acceptedTwice===1&&!dom.dialog.open,'dialog-only-once');
     for(const keyName of ['task_view_forms','task_answer','task_approve'])await denied(keyName,{...key,identity:'old',confirmed:true});
     await denied('task_interrupt',{...key,confirmed:true,token:'old'});
-    for(const action of ['status','probe','queue','check','turn','forms','claude_status','dsh_list'])await denied('task_prepare',{...key,action});
+    for(const action of ['status','probe','queue','check','turn','forms','permissions','claude_status','dsh_list'])await denied('task_prepare',{...key,action});
     const seen={provider:'codex',runtime:{info:{state:'both'},until:performance.now()+1000}};
     check(runtimeText(seen).includes('答复和审批'),'runtime-summary');
     seen.runtime.until=0;
@@ -535,4 +536,31 @@ function testLinkedTasks(check,list){
     $('#rosterSheet strong').textContent='another';
     check(rosterPresentation()!==frozen&&seq===count,'roster-altered');
     dismiss();
+}
+
+function testPermissionCounts(check,list){
+    const prior=state.preferences.services;
+    const url='http://127.0.0.1:4096';
+    state.preferences.services=[...prior,{url,kind:'agent',model:'opencode-v2',boundary:'local',id:'onlyCount'}];
+    const t={...list.items[0],provider:'opencode',canReadPermissions:true,reference:'ses_demo',
+        permissions:{service:'onlyCount',remaining:35000,url,info:{count:0,fingerprint:'ab125600-590b1f0f'}}};
+    const listView={items:[t]};
+    observePermissionCounts(listView,performance.now());
+    check(permissionCount(t).includes('0 项待审批')&&!permissionCount(t).includes(t.reference),'permission-empty');
+    for(const count of [-1,65,'0',0.5]){
+        t.permissions.info.count=count;
+        check(!permissionCount(t),'permission-rejected');
+    }
+    t.permissions.info.count=2;
+    check(permissionCount(t,true).includes(url)&&!permissionCount({...t,forms:{}})&&!permissionCount({...t,catalog:{}}),'permission-one-source');
+    check(!permissionCount({...t,opencodePrivate:true})&&!permissionCount({...t,provider:'claude'}),'permission-private');
+    const hidden={...t,opencodePrivate:true};
+    check(!questionSection(hidden,'')&&!modelSection(hidden,'')&&!permissionSection(hidden,'').includes('<button'),'permission-other-views');
+    check(!permissionCount({...t,permissions:{...t.permissions,service:'wrong'}}),'permission-profile');
+    t.permissions.info.fingerprint='<button>text</button>';
+    check(!permissionCount(t),'permission-no-markup');
+    t.permissions.info.fingerprint='ab125600-590b1f0f';t.permissions.remaining=40001;
+    observePermissionCounts(listView,performance.now());
+    check(!t.permissions,'permission-lifetime');
+    state.preferences.services=prior;
 }

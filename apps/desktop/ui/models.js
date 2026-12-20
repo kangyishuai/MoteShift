@@ -29,7 +29,7 @@ function modelHostDialog(id,copy=false){
 }
 function modelSource(button,action='models'){
     const t=taskAt(button),hosts=modelHosts(),version=boardVersion;
-    if(t.provider!=='opencode'||!hosts.length)throw Error('请先添加本机 OpenCode 服务');
+    if(t.provider!=='opencode'||t.opencodePrivate||!hosts.length)throw Error('请先添加本机 OpenCode 服务');
     const options=Object.fromEntries(hosts.map(s=>[s.id,s.name+' · '+s.url]));
     confirmDialog('选择本机实例',identity(t)+
         field('服务',select('modelHost',{'':'请选择这条会话所属的本机地址',...options},''))+
@@ -74,7 +74,7 @@ function modelChangePreview(info){
         '<p>不会代发草稿。其他客户端的并发设置可能互相覆盖。没有明确成功回执和一致的回读时，轻遥将冻结后续变更，本版无法解除这项冻结。请回宿主管理。</p>';
 }
 function modelSection(t,attrs){
-    if(t.provider!=='opencode')return '';
+    if(t.provider!=='opencode'||t.opencodePrivate)return '';
     const sheet=t.catalog;
     const lookup=modelHosts().length?btn('taskModels','读取模型','refresh','chip',attrs):btn('services','设置服务','right','chip');
     const top='<div class="spread"><b>会话模型</b>'+lookup+'</div>';
