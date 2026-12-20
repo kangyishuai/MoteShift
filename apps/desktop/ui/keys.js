@@ -103,6 +103,20 @@ function paintPracticeFace(run){
         run.hid&&!run.hid.active?'本轮已停止':run.waiting?.kind==='start'?'正在准备':'请轻按方向键';
     return info.key;
 }
+// Display a device measurement only. The window and its repeat events
+// never supply a duration, a gap or an action during practice.
+function shortPressGap(run,key){
+    const hid=run.hid,g=hid?.gap;
+    if(!g||run.waiting||run.generation!==inventoryVersion||state.private||state.locked||
+        releaseBlocked||hid.uncertain||(!hid.active&&!hid.reviewable)||key==='voice'||!keyOrder.includes(key)||
+        g.key!==key||hid.key!==key||!Number.isSafeInteger(g.ms)||g.ms<0||g.ms>=60000||
+        !Number.isSafeInteger(g.limit)||g.limit<150||g.limit>500)return '';
+    const row=hid.rows?.find(v=>v.key===key);
+    if(!row||row.held!==false||hid.rows.some(v=>v.held)||!Number.isSafeInteger(row.pairs)||row.pairs<2||
+        row.press!==row.pairs||!Number.isSafeInteger(row.hold)||row.hold<0||row.hold>row.pairs-2)return '';
+    const interval=g.ms===0?'0 毫秒（时间戳相同）':g.ms+' 毫秒';
+    return '两次短按 · 松开到再按 '+interval+'，'+(g.ms<=g.limit?'未超过':'超过')+'双击设置的 '+g.limit+' 毫秒。';
+}
 function refreshPractice(){
     if(!checkRun||!$('#practice'))return;
     const hid=checkRun.hid,key=paintPracticeFace(checkRun);
@@ -110,7 +124,10 @@ function refreshPractice(){
     $('#keyOverview').innerHTML=practiceOverview();
     const raw=hid?.rows?.find(v=>v.key===key);
     $('#practiceHint').textContent=checkRun.hint;
-    $('#deviceHint').textContent=(hid?.label||'仅观察窗口')+(raw?.duration!=null?' · 最近一次按住 '+raw.duration+' 毫秒':'');
+    const gap=$('#practiceGap'),interval=shortPressGap(checkRun,key);
+    gap.hidden=!interval;gap.textContent=interval;
+    const complete=raw?.duration!=null&&!raw.held&&raw.pairs===raw.press;
+    $('#deviceHint').textContent=(hid?.label||'仅观察窗口')+(complete?' · 最近一次按住 '+raw.duration+' 毫秒':'');
     practiceAvailability(checkRun);
 }
 function windowPractice(row,down,repeat){
@@ -276,7 +293,8 @@ function practice(){
         '<div id="practice" tabindex="0" class="panel inset" role="group" aria-label="按键练习区">'+
         '<div class="spread"><b><span class="key-source-intro">图示来源 · </span><span id="practiceSource"></span></b>'+
         '<span title="上、下、左、右、中间确认各至少一次完整按放"><span class="key-source-intro">方向与确认 </span><span id="practiceFive"></span></span></div>'+
-        '<div role="status" aria-atomic="true"><h2 id="practiceKey"></h2><p id="practiceHint" class="small"></p></div></div>'+
+        '<div role="status" aria-atomic="true"><h2 id="practiceKey"></h2><p id="practiceHint" class="small"></p>'+
+        '<p id="practiceGap" class="small" hidden></p></div></div>'+
         '<div class="practice-detail stack">'+
         '<div class="spread key-trial"><div><b>设备核对</b><p id="deviceHint" class="small"></p></div><div class="actions">'+
         btn('keyReport','预览设备计数','note','chip','id="practiceReport" hidden')+'</div></div>'+

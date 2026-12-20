@@ -26,6 +26,7 @@ struct Counter {
     id: u64,
     since: Instant,
     practice: Practice,
+    double_ms: u16,
     device: u64,
 }
 
@@ -524,6 +525,9 @@ impl Keys {
         result["uncertain"] = json!(self.release_uncertain);
         let eligible = eligible && s.inventory.unchanged(current.device);
         result["reviewable"] = json!(eligible);
+        if !eligible {
+            result["gap"] = Value::Null;
+        }
         self.last = eligible.then(|| Finished {
             counts: current,
             view: s.view,
@@ -583,7 +587,10 @@ impl Keys {
             "repeats":n.repeated,"orphan":n.orphan,"hold":n.long,"duration":n.duration,"held":n.held()})).collect();
         let totals = counter.practice.summary();
         let events = totals.presses + totals.repeats + totals.pairs + totals.missing_down;
-        json!({"type":"practice","active":on,"label":label,"rows":rows,"key":last,"epoch":format!("{:016x}",counter.id),
+        let recent = counter.practice.recent_gap();
+        let gap = recent.map(|(key, ms)| json!({"key":key,"ms":ms,"limit":counter.double_ms}));
+        let key = recent.map(|(position, _)| position).or(last);
+        json!({"type":"practice","active":on,"label":label,"rows":rows,"key":key,"gap":gap,"epoch":format!("{:016x}",counter.id),
            "run":counter.run,"sequence":events*2+u64::from(!on),
            "summary":{"positions":totals.positions,"pressed":totals.presses,"paired":totals.pairs,"repeats":totals.repeats,
            "long":totals.long,"missingUp":totals.missing_up,"missingDown":totals.missing_down}})
@@ -671,6 +678,7 @@ impl Keys {
                     id,
                     since: started,
                     device: s.inventory.stamp(),
+                    double_ms: s.preferences.double_ms,
                     practice,
                 };
                 self.start_result(s, observer, accepted && permitted(), gate, || {
@@ -752,6 +760,7 @@ fn sample_counter(s: &Session) -> Result<Counter> {
         id: 81,
         since: Instant::now(),
         device: s.inventory.stamp(),
+        double_ms: s.preferences.double_ms,
         practice,
     })
 }
@@ -886,6 +895,49 @@ mod tests {
         std::fs::remove_dir_all(path).map_err(|_| "fixture")
     }
 
+    #[test]
+    fn short_press_gap_stays_in_the_current_observation_only() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("mote-key-gap-{}", local_ref()?));
+        let s = Session::new(Store::open(&path)?, true)?;
+        let make = || -> Result<Counter> {
+            let mut c = sample_counter(&s)?;
+            c.practice = Practice::new(c.id, 500).ok_or("test")?;
+            c.double_ms = 235;
+            for (ms, down) in [(20, true), (70, false), (305, true)] {
+                c.practice.observe(c.id, ms, "ok", down).ok_or("input")?;
+            }
+            assert!(Keys::snapshot(&c, "test", true, Some("ok"))["gap"].is_null());
+            c.practice
+                .observe(c.id, 385, "ok", false)
+                .ok_or("release")?;
+            Ok(c)
+        };
+        let mut keys = Keys::default();
+        let counter = make()?;
+        let expected = json!({"key":"ok","ms":235,"limit":235});
+        assert_eq!(
+            Keys::snapshot(&counter, "test", true, Some("ok"))["gap"],
+            expected
+        );
+        let end = keys.finish(&s, counter, "done", Completion::Verified);
+        assert_eq!(end["gap"], expected);
+        assert_eq!(end["key"], "ok");
+        let req = json!({"type":"practice_summary","revision":s.revision,"run":42,"epoch":"0000000000000051"});
+        let copy = keys
+            .handle(&s, &req, false, None, || true)?
+            .ok_or("snapshot")?;
+        assert_eq!(copy["gap"], expected);
+        let (data, _, _) = keys.report(&s, &req)?.into_parts();
+        assert!(!data.to_string().contains("235") && !data.to_string().contains("gap"));
+        assert!(keys.finish(&s, make()?, "interrupted", Completion::Interrupted)["gap"].is_null());
+        assert!(keys.last.is_none());
+        let replaced = make()?;
+        s.inventory.changes.announce();
+        assert!(keys.finish(&s, replaced, "stale", Completion::Verified)["gap"].is_null());
+        assert!(keys.finish(&s, make()?, "uncertain", Completion::Uncertain)["gap"].is_null());
+        drop(s);
+        std::fs::remove_dir_all(path).map_err(|_| "fixture")
+    }
     #[test]
     fn source_requires_both_edges_and_privacy_overrides_identity() {
         let app =
@@ -1051,6 +1103,8 @@ mod tests {
             "0000000000000051",
             "9000",
             "duration",
+            "gap",
+            "limit",
             "keyboard",
             "epoch",
             "run",
@@ -1184,6 +1238,7 @@ mod tests {
             run: 1,
             since: Instant::now(),
             practice: Practice::new(10, 500).ok_or("test")?,
+            double_ms: session.preferences.double_ms,
             device: session.inventory.stamp(),
         });
         keys.handle(
