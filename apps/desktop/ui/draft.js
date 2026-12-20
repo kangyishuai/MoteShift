@@ -21,9 +21,11 @@ function acceptWipe(payload){
         payload.wipe===state.wipe&&!privateDraftCheck?.wiping)return;
     forgetDraftRecovery();contextVersion++;userEdit++;
     state.draft='';state.undo=false;state.edit=payload.edit;state.wipe=payload.wipe;
+    state.restoredSelection=null;manualCaret=null;badSelection=null;rememberedRange=null;
     voiceStatus={phase:'idle'};
     if(page==='voice'){
         if(dom.dialog.open)dismiss();
+        paintDraftNotice();
         const input=$('#editor');
         if(input){input.value='';input.readOnly=false;$('#charCount').textContent='0 字';selectionHint();}
     }
@@ -34,25 +36,40 @@ function forgetDraftRecovery(){
     holdInput(reconciliation,false);
     reconciliation=null;
 }
+function privateCheckNotice(){
+    return state.private&&privateDraftCheck&&(privateDraftCheck.wiping||!privateDraftCheck.sending);
+}
+function beginPrivateEdit(v,life,view){
+    const note=privateCheckNotice();
+    privateDraftCheck={v,life,view,sending:true};
+    if(note)paintDraftNotice();
+    return privateDraftCheck;
+}
 async function checkPrivateInput(){
     const t=privateDraftCheck;
     const safe=()=>t&&privateDraftCheck===t&&state.private&&!state.locked&&page==='voice'&&!dom.dialog.open&&
         !editorAway&&!document.hidden&&document.hasFocus()&&t.v===userEdit&&t.life===draftLife&&t.view===state.editorView;
-    if(!safe()||t.reading)return;
+    if(!safe()||t.reading||t.sending)return;
     const view=activeView;
-    t.reading=true;
+    t.reading=true;paintDraftNotice();
     const fresh=await api('snapshot').catch(()=>null);
     t.reading=false;
+    if(privateDraftCheck===t)paintDraftNotice();
     if(!safe()||view!==activeView)return;
     if(!fresh){notify('未确认这次输入。离开窗口会清空私密草稿。',true);return;}
     if(t.wiping){
         // A read can confirm an empty, cleared epoch. Never restore the
         // text from a focus loss, even if this read overtook the clear.
-        if(fresh.private&&!fresh.locked&&fresh.draft===''&&fresh.wipe===fresh.edit)acceptWipe(fresh);
-        else notify('尚未核实清空。请保持隐私模式，重新聚焦后再确认。',true);
+        if(!fresh.private||fresh.locked||fresh.editorView!==t.view){cover();return;}
+        if(fresh.draft===''&&fresh.wipe===fresh.edit)acceptWipe(fresh);
+        else if(t.explicit&&fresh.edit===t.edit&&fresh.wipe===state.wipe&&fresh.draft===state.draft){
+            privateDraftCheck=null;paintDraftNotice();
+            if($('#editor'))$('#editor').readOnly=false;
+            notify('本机没有清空，原稿已保留。',true);
+        }else notify('未能核实清空。可重新核对，离开窗口会清空私密草稿。',true);
         return;
     }
-    privateDraftCheck=null;
+    privateDraftCheck=null;paintDraftNotice();
     if(fresh.locked||!fresh.private||fresh.editorView!==t.view){cover();return;}
     state.edit=fresh.edit;state.wipe=fresh.wipe;
     if(fresh.draft!==state.draft){
@@ -79,6 +96,7 @@ function matchingReceipt(q,result){
 }
 function reviewedEdit(kind,r){
     if(kind==='undo_draft')return {takes:[]};
+    if(kind==='clear_draft')return {expected:'',range:null,takes:[]};
     const span=r.span,body=kind==='voice_group_adopt'?r.words.join('\n'):kind==='correct_apply'?r.proposed:r.expected;
     const prior=draftText(r.before),value=draftText(body);
     const expected=span?prior.slice(0,span.start)+value+prior.slice(span.end):(prior?prior+'\n':'')+value;
@@ -93,7 +111,7 @@ function draftRange(data){
         r.start>=0&&r.end>r.start&&r.end<=draftText(data.draft).length;
 }
 function reviewedResult(t,data){
-    if(!matchingReceipt(t.query,data)||data.undo!==(t.query.operation!=='undo_draft')||
+    if(!matchingReceipt(t.query,data)||data.undo!==(!['undo_draft','clear_draft'].includes(t.query.operation))||
         typeof data.draft!=='string'||!fitsDraft(data.draft))return false;
     if(t.expected!=null&&draftText(data.draft)!==t.expected)return false;
     const range=data.restoredSelection;
@@ -109,6 +127,12 @@ function draftReady(){
     if(reconciliation)throw Error('请先在语音草稿里核对上次修改');
 }
 function draftNotice(){
+    if(privateCheckNotice()){
+        const busy=privateDraftCheck.reading||privateDraftCheck.sending;
+        const kind=privateDraftCheck.wiping?'清空结果':'私密输入';
+        return '<div class="spread tip" role="status"><span>'+(busy?'正在核对'+kind+'。':'尚未核实'+kind+'，重新核对只读取状态。')+
+            '</span>'+(busy?'':btn('checkPrivateDraft','重新核对','refresh','chip'))+'</div>';
+    }
     const t=reconciliation;
     if(!t||state.private||state.locked)return '';
     const waiting=t.sending||t.reading;
@@ -122,7 +146,7 @@ function paintDraftNotice(){
     showLetterStatus();
     const box=$('#draftStatus');
     if(!box)return;
-    box.hidden=!reconciliation||state.private||state.locked;box.innerHTML=draftNotice();
+    box.innerHTML=draftNotice();box.hidden=!box.innerHTML||state.locked;
 }
 function pendingText(){
     return reconciliation?.typed??state.draft;
@@ -190,6 +214,7 @@ async function changeDraft(operation,params,letter=null){
         }
         if(fromMedia)adoptResult(data);
         else showLocalEdit(data);
+        if(operation==='clear_draft')notify('已清空当前草稿。');
         if(operation==='undo_draft')notify(rememberedRange?'已撤回并恢复原选区':'已撤回轻遥上一次放入的文字');
         return;
     }
@@ -284,4 +309,45 @@ function compareDrafts(){
         paintDraftNotice();await reconcileEditor();
     }
     $('#dialog [data-action=keepHostDraft]').addEventListener('click',()=>choose(false).catch(report));
+}
+
+// Confirm precisely the text the user saw. A modal does not stop incoming
+// editor callbacks. The host checks the same revision a second time.
+function clearableDraft(s){
+    const field=$('#editor');
+    return prefCurrent(s)&&prefDraftCurrent(s)&&samePrefPage(s)&&page==='voice'&&
+        !inputSession&&!pendingRecall&&!templateSync&&!editorAway&&document.hasFocus()&&!document.hidden&&
+        !clearingPreferences()&&!privacySwitch&&s.wipe===state.wipe&&
+        field&&!field.readOnly&&!!state.draft&&field.value===draftText(state.draft);
+}
+function reviewClearDraft(){
+    draftReady();
+    if(inputSync){void synchronizeInput();throw Error('请先核对上次输入法追加的结果。');}
+    if(!state.draft)throw Error('草稿已经是空的。');
+    const s={...prefStamp(),wipe:state.wipe};
+    if(!clearableDraft(s))throw Error('草稿还在更新，请稍后重新核对。');
+    const amount=[...draftText(state.draft)].length;
+    confirmDialog('清空当前草稿','<p>将清空当前草稿的全部 '+amount+
+        ' 字，包括选区以外的文字。清空后不能撤回。</p><p class="small">不会删除已保存的历史记录或录音片段。</p>',
+        '清空全文',async()=>{
+            if(!clearableDraft(s))throw Error('草稿或设置已经改变，已保留当前内容。请关闭后重新核对。');
+            if(s.private)await erasePrivateInput(s);
+            else await changeDraft('clear_draft',{before:state.draft,edit:s.edit});
+        },true);
+}
+async function erasePrivateInput(s){
+    const t={v:s.user,life:s.life,view:s.editorView,edit:s.edit,wiping:true,explicit:true,sending:true};
+    privateDraftCheck=t;
+    $('#editor').readOnly=true;
+    paintDraftNotice();
+    const owner=dialogCommit;
+    const answer=await api('private_erase',{editorView:t.view,edit:t.edit,wipe:s.wipe,revision:s.revision,confirmed:true}).catch(()=>null);
+    if(t!==privateDraftCheck||!prefCurrent(s))return;
+    t.sending=false;
+    if((!dom.dialog.open||dialogCommit===owner||page!=='voice')&&answer?.type==='draftWiped'&&
+        answer.editorView===t.view&&answer.wipe===answer.edit&&numberStamp(answer.edit)===numberStamp(t.edit)+1n){
+        acceptWipe(answer);return;
+    }
+    paintDraftNotice();
+    if(!dom.dialog.open)await checkPrivateInput();
 }

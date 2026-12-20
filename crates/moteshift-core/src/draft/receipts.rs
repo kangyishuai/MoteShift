@@ -23,6 +23,8 @@ pub enum Operation {
     Correct,
     /// Append an explicitly accepted incoming draft to the local editor.
     Receive,
+    /// Empty the originally confirmed draft and drop the undo entry.
+    Clear,
     /// Restore the one undo entry.
     Undo,
 }
@@ -158,6 +160,7 @@ mod tests {
             Operation::Adopt,
             Operation::Correct,
             Operation::Receive,
+            Operation::Clear,
             Operation::Undo,
         ] {
             assert!(!ledger.confirms(
@@ -176,23 +179,26 @@ mod tests {
     fn every_short_order_checks_only_the_last_observed_local_change() {
         // Independent oracle: remember only the last successful operation
         // since the last manual edit, setting change or retirement.
-        for mut code in 0..7_u32.pow(6) {
+        for mut code in 0..8_u32.pow(6) {
             let mut log = Receipts::default();
             let mut v = start();
             let mut expected = None;
             let mut next = 1;
             let mut last_request = None;
             for _ in 0..6 {
-                let event = code % 7;
-                code /= 7;
+                let event = code % 8;
+                code /= 8;
                 match event {
-                    0 | 1 => {
-                        let r = request(v, next);
+                    0 | 1 | 7 => {
+                        let mut r = request(v, next);
+                        if event == 7 {
+                            r.action = Operation::Clear;
+                        }
                         next += 1;
                         last_request = Some(r);
                         let permit = log.reserve(r, v);
                         assert!(permit.is_some());
-                        if event == 0 {
+                        if event != 1 {
                             v.edit += 1;
                             assert!(permit.is_some_and(|p| log.commit(p, v)));
                             expected = Some(r);
@@ -233,6 +239,12 @@ mod tests {
                     let retained = log.confirms(r, v);
                     assert_eq!(retained, expected == Some(r));
                     assert_eq!(log.confirms(r, v), retained);
+                    let other = if r.action == Operation::Clear {
+                        Operation::Merge
+                    } else {
+                        Operation::Clear
+                    };
+                    assert!(!log.confirms(Request { action: other, ..r }, v));
                     assert!(!log.confirms(
                         Request {
                             action: Operation::Adopt,

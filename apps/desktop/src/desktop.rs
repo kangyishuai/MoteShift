@@ -1472,6 +1472,15 @@ pub fn launch() -> Result<()> {
                     tell(&view,match result{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
                     return;
                 }
+                if cmd=="private_erase"{
+                    let result=if closing==Some(epoch)||entered!=barrier.current()||service_epoch!=service_gate.epoch(){
+                        Err("原草稿已变化")
+                    }else{
+                        session.handle(&request)
+                    };
+                    tell(&view,match result{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
+                    return;
+                }
                 if cmd=="draft_check"{
                     let result=media.draft_check(session,&request,||entered==barrier.current()&&
                         service_epoch==service_gate.epoch()&&closing!=Some(epoch));
@@ -1527,7 +1536,7 @@ pub fn launch() -> Result<()> {
                 }
                 let mut speech_stop=Ok(());
                 if media.speech_active() && matches!(cmd,"live_prepare"|"live_confirm"|"voice_start"|"voice_begin"|"voice_retake"|"speak"|"peer_stop"|"ime_begin"|"cable_start"|"cable_link"
-                    |"draft"|"undo_draft"|"voice_adopt"|"voice_group_adopt"|"correct_apply"|"voice_leave"|"compact_open"
+                    |"draft"|"undo_draft"|"clear_draft"|"voice_adopt"|"voice_group_adopt"|"correct_apply"|"voice_leave"|"compact_open"
                     |"standby_open"|"vault_remove"|"vault_save"|"destination_list"|"voice_group"|"peer_select"|"peer_receive"|"peer_preview"
                     |"peer_invite"|"rewrite"|"service_probe"|"task_confirm"){
                     speech_stop=media.stop_reading(session);

@@ -276,7 +276,9 @@ async function checkLocalView(){
     check(trialEffect(fallback,'hold',500,250).name==='练习按键'&&trialEffect(fallback,'double',500,250).name==='分别按轻按处理','rehearsal-fallback');
     page='voice';render();
     const before=state.edit;
-    await setDraft('打开设置',true);
+    await checkClearBridge(check,denied);
+    await api('draft',{text:'打开设置',edit:state.edit,before:state.draft});
+    state=await api('snapshot');go('voice');
     check(page==='voice'&&$('#editor').value==='打开设置','manual');
     page='home';render();
     rememberedRange={start:2,end:4,edit:state.edit};
@@ -979,4 +981,56 @@ async function checkPreferenceReplies(check,denied){
     render();restoreSettingsEdits(writing);
     check($('#customPrompt')?.value!=='尚未保存的提示','settings-protected-form');
     state=old;render();
+}
+
+// Invalidating an identical edit and reading a result both use the real
+// local host. No remote, service or clipboard participates in this check.
+async function checkClearBridge(check,denied){
+    const type=async text=>{
+        await api('draft',{text,edit:state.edit,before:state.draft});
+        state=await api('snapshot');
+    };
+    await type('旧稿 🪶');
+    const stale=draftEnvelope({});
+    await type('新内容');await type('旧稿 🪶');
+    await denied('clear_draft',stale);
+    const r=draftEnvelope({}),q=draftQuery('clear_draft',r);
+    const result=await api('clear_draft',r);
+    const t={query:q,...reviewedEdit('clear_draft',r)};
+    // The host has already cleared the text. The view still has the
+    // preceding snapshot until it has received or checked the result.
+    reconciliation=t;
+    check(!home().includes(state.draft)&&home().includes('清空结果待核对'),'clear-hidden-at-home');
+    const mark=seq;
+    let stopped=false;
+    try{await prepareTask(null,'queue',{},{});}catch{stopped=true;}
+    check(stopped&&seq===mark,'clear-does-not-open-agent-queue');
+    reconciliation=null;
+    check(reviewedResult(t,result)&&result.draft===''&&!result.undo,'clear-once');
+    check(!reviewedResult(t,{...result,undo:true})&&!reviewedResult(t,{...result,draft:'另一份'}),'clear-proof-shape');
+    await denied('clear_draft',r);
+    const read=await api('draft_check',q);
+    check(reviewedResult(t,read)&&read.edit===result.edit,'clear-query');
+    check(!(await api('draft_check',{...q,operation:'voice_group_adopt'})).draftReceipt,'clear-wrong-operation');
+    state=await api('snapshot');
+    await denied('clear_draft',draftEnvelope({}));
+    state=await api('private',{enabled:true});
+    await type('本次临时文字');
+    const p=prefStamp();
+    const first=beginPrivateEdit(p.user,p.life,p.editorView);
+    check(!prefDraftCurrent(p)&&!privateCheckNotice()&&!('draft' in first),'private-typing-blocks-clear');
+    first.sending=false;
+    check(privateCheckNotice()&&draftNotice().includes('重新核对'),'private-read-again');
+    const later=beginPrivateEdit(p.user+1,p.life,p.editorView);
+    check(privateDraftCheck===later&&privateDraftCheck!==first&&!privateCheckNotice(),'private-newer-input');
+    privateDraftCheck=null;
+    check(prefDraftCurrent(p),'private-current-after-input');
+    const wipe={editorView:state.editorView,revision:state.revision,edit:state.edit,wipe:state.wipe,confirmed:true};
+    await denied('private_erase',{...wipe,edit:'0'});
+    const empty=await api('private_erase',wipe);
+    check(empty.wipe===empty.edit&&empty.type==='draftWiped'&&!('draft' in empty),'clear-private-no-body');
+    await denied('private_erase',wipe);
+    state=await api('private',{enabled:false});
+    check(!state.private&&!state.draft,'clear-private-reset');
+    render();
 }
