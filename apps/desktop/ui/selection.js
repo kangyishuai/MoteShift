@@ -1,6 +1,6 @@
 // Textarea offsets are UTF-16 code units. Rust translates them to exact
 // UTF-8 byte ranges and rejects invalid boundaries and outdated revisions.
-let rewritePermit=null,correctionPermit=null,badSelection=null,rememberedRange=null;
+let rewritePermit=null,correctionPermit=null,badSelection=null,rememberedRange=null,manualCaret=null;
 function dropCorrection(){
     const token=correctionPermit;
     correctionPermit=null;
@@ -8,9 +8,10 @@ function dropCorrection(){
 }
 function rememberRange(){
     const input=$('#editor');
-    if(!input||state?.private||state?.locked){rememberedRange=null;return;}
+    if(!input||state?.private||state?.locked){rememberedRange=null;manualCaret=null;return;}
     rememberedRange=input.selectionEnd>input.selectionStart?
         {start:input.selectionStart,end:input.selectionEnd,edit:state.edit}:null;
+    manualCaret=rememberedRange?null:{edit:state.edit,view:state.editorView,pos:input.selectionStart};
 }
 function restoreSelection(range){
     const input=$('#editor');
@@ -53,8 +54,13 @@ function restoreEditor(old){
     if(pending)input.setSelectionRange(pending.start,pending.end);
     else if(old&&old.value===input.value)input.setSelectionRange(old.start,old.end);
     else if(!state.private){
-        const range=rememberedRange?.edit===state.edit?rememberedRange:state.restoredSelection;
-        if(range?.edit===state.edit)restoreSelection(range);
+        const local=rememberedRange?.edit===state.edit;
+        const cleared=manualCaret?.edit===state.edit&&manualCaret.view===state.editorView;
+        if(!local&&cleared)input.setSelectionRange(manualCaret.pos,manualCaret.pos);
+        else{
+            const range=local?rememberedRange:state.restoredSelection;
+            if(range?.edit===state.edit)restoreSelection(range);
+        }
     }
     input.onselect=input.onkeyup=input.onpointerup=input.onselectionchange=selectionHint;selectionHint();
 }

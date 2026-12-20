@@ -351,7 +351,7 @@ impl Sender {
             return Err(UNKNOWN);
         }
         if r.status == Receipt::Refused {
-            return Err("对方已拒绝，未自动改投");
+            return Err(super::DECLINED);
         }
         if !matches!(
             (p.command, r.status),

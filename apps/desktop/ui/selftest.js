@@ -286,6 +286,9 @@ async function checkLocalView(){
         !draftRange({draft:'打开',restoredSelection:rememberedRange,edit:state.edit}),'draft-selection-bounds');
     page='voice';render();
     check(editorSpan().selected&&editorSpan().text==='设置','delayed-selected-result');
+    state.restoredSelection=rememberedRange;
+    $('#editor').setSelectionRange(1,1);rememberRange();page='home';render();page='voice';render();
+    check($('#editor').selectionStart===1&&$('#editor').selectionEnd===1&&!editorSpan().selected,'transfer-clear-selection');
     $('#editor').setSelectionRange(0,0);rememberRange();selectionHint();
     const savedStatus=voiceStatus;
     check((await api('voice_state')).capacity?.remaining===16,'segment-capacity');
@@ -494,6 +497,20 @@ async function checkLocalView(){
     check(!pageControls({...pageGrant,textOnly:true})&&!pageControls({...pageGrant,textOnly:undefined})&&pageControls(pageGrant).includes('sendPage'),'peer-text-only');
     await denied('peer_page',{direction:'next',control:'round',revision:state.revision,confirmed:true});
     await denied('peer_prepare',{revision:state.revision});
+    await denied('peer_preview',{review:true,revision:state.revision});
+    await denied('peer_confirm',{confirmed:true,token:'never',revision:state.revision});
+    await api('peer_decline',{token:'never'});
+    {
+        const span={selected:true,start:3,end:5,edit:state.edit,revision:state.revision};
+        const args={control:'one',textOnly:true,target:{name:'合成',print:'demo'},editorView:state.editorView};
+        const checkSendScope={args:{...args,span:{...span,text:'测试'}},previous:null};
+        const proof={...args,span,bytes:6,previous:null};
+        const offer={token:'a'.repeat(32),turn:'7',text:'测试',proof,remaining:3000};
+        check(sendDecision(checkSendScope,offer)&&!sendDecision(checkSendScope,{...offer,proof:{...proof,bytes:7}})&&
+            !sendDecision(checkSendScope,{...offer,proof:{...proof,span:{...span,selected:false}}}),'transfer-proof');
+        check(sentSummary({transfer:{phase:'waiting',turn:'7',here:true}}).includes('checkSend')&&
+            sentSummary({transfer:{phase:'unknown',turn:'7',here:false}}).includes('可能不同'),'transfer-missing');
+    }
     for(const type of ['peer_stop_letter','peer_letter_review','peer_discard','peer_adopt']){
         await denied(type,{...draftEnvelope({}),token:'f'.repeat(32),approval:'e'.repeat(32),take:true,expected:'synthetic'});
     }

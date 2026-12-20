@@ -1,6 +1,8 @@
 //! Own the current connection generation on the foreground UI thread.
 //! No network listener, discovery, key generation or vault access at boot.
 mod letter;
+mod outgoing;
+use outgoing::Pending;
 mod roster;
 use crate::session::Session;
 use crate::targets as windows;
@@ -33,7 +35,7 @@ pub enum Event {
     Closed(&'static str),
     Inbound(Incoming),
     Reserved,
-    Outbound(Result<Acknowledgement>),
+    Outbound(Option<u64>, Result<Acknowledgement>),
 }
 
 pub struct Envelope(Switch, Event);
@@ -45,15 +47,6 @@ struct Review {
     parameters: Value,
     revision: u64,
     deadline: Instant,
-}
-
-struct Pending {
-    token: String,
-    edit: u64,
-    view: u64,
-    control: String,
-    text: String,
-    expires: Instant,
 }
 
 // An expired token is never allowed to evict its successor.
@@ -73,6 +66,7 @@ struct Live {
     epoch: u64,
     route: Option<Switch>,
     letter: Option<String>,
+    outgoing: Option<String>,
     roster: bool,
 }
 /// Allows the platform ingress to invalidate an enrolled route before
@@ -87,6 +81,7 @@ impl Interlock {
         let mut s = self.0.lock().unwrap_or_else(|p| p.into_inner());
         s.epoch = s.epoch.saturating_add(1);
         s.letter = None;
+        s.outgoing = None;
         if let Some(v) = s.route.take() {
             v.stop();
         }
@@ -106,6 +101,7 @@ impl Interlock {
             && epoch != u64::MAX
         {
             s.letter = None;
+            s.outgoing = None;
             s.roster = roster;
             s.route = Some(gate.clone());
         } else {
@@ -131,6 +127,12 @@ impl Interlock {
         ) {
             let mut live = self.0.lock().unwrap_or_else(|p| p.into_inner());
             live.letter = None;
+            live.outgoing = None;
+        }
+        if r["type"] == "peer_decline"
+            && let Some(token) = r["token"].as_str()
+        {
+            self.drop_outgoing(token);
         }
         if matches!(
             r["type"].as_str(),
@@ -211,6 +213,8 @@ pub struct Peer {
     scope: Scope,
     control: String,
     pending: Option<Pending>,
+    outbox: moteshift_core::draft::outbox::Outbox,
+    same_receiving_route: bool,
     review: Option<Review>,
     received: Option<Parcel>,
     roster: Option<roster::Roster>,
@@ -356,6 +360,8 @@ fn receive(
 impl Peer {
     pub fn stop(&mut self, forget: bool) {
         self.forget_letter();
+        self.outbox.stop();
+        self.same_receiving_route = false;
         if let Some(s) = self.gate.take() {
             s.stop();
         }
@@ -379,7 +385,7 @@ impl Peer {
         self.invitation = None;
         self.candidate = None;
         self.nearby.clear();
-        self.pending = None;
+        self.clear_outbound();
         self.control.clear();
         self.page = None;
         self.received = None;
@@ -464,7 +470,7 @@ impl Peer {
             .as_ref()
             .is_some_and(|p| p.expires <= Instant::now())
         {
-            self.pending = None;
+            self.clear_outbound();
             self.status = "草稿确认过期，请重新核对";
             return true;
         }
@@ -487,7 +493,7 @@ impl Peer {
             "mine":this.map(describe),"other":other.map(describe),"nearby":self.nearby,
             "candidate":offer.is_some(),"incoming":self.received.as_ref().filter(|_|self.gate().is_ok()).map(|p|json!({"token":p.token,"text":p.text})),
             "listing":self.listing.is_some(),"choices":self.selected.as_ref().filter(|_|self.scope==Scope::Reviewed).map(Selection::choices),"sharing":self.shared.as_ref().map(|v|&v.public),
-            "previewing":self.pending.is_some(),"reviewing":self.review.is_some(),"receiving":self.receiver,"selected":self.selected.as_ref().map(|choice|self.scope.grants(choice.grants())),
+            "transfer":self.transfer_status(),"previewing":self.pending.is_some(),"reviewing":self.review.is_some(),"receiving":self.receiver,"selected":self.selected.as_ref().map(|choice|self.scope.grants(choice.grants())),
             "endedRoster":if self.roster.is_none(){self.last_roster.as_ref()}else{None},
             "roster":self.roster.as_ref().filter(|_|self.gate().is_ok()).map(roster::Roster::state),
             "textOnly":self.scope==Scope::Text,
@@ -502,6 +508,13 @@ impl Peer {
     }
 
     fn send(&mut self, op: Command, post: Notify) -> Result<()> {
+        self.dispatch(op, post, None)
+    }
+
+    fn dispatch(&mut self, op: Command, post: Notify, turn: Option<u64>) -> Result<()> {
+        if matches!(&op, Command::Draft { .. }) != turn.is_some() {
+            return Err(CHANGED);
+        }
         if !self.scope.allows(&op) {
             return Err(CHANGED);
         }
@@ -515,12 +528,12 @@ impl Peer {
                 .ok_or(CHANGED)?
                 .prepare(&gate, self.selected.as_ref(), op)?;
         self.control.clear();
-        self.pending = None;
+        self.clear_outbound();
         std::thread::Builder::new()
             .name("mote-peer-send".into())
             .spawn(move || {
                 let received = action.send();
-                transmit(Event::Outbound(received), &gate, &post);
+                transmit(Event::Outbound(turn, received), &gate, &post);
             })
             .map_err(|_| "无法发送请求")?;
         self.sending = true;
@@ -626,8 +639,20 @@ impl Peer {
                     "窗口或授权已改变，未确认切换。请回到本机核对。"
                 };
             }
-            Event::Outbound(result) => {
+            Event::Outbound(turn, result) => {
                 if !self.sending {
+                    return None;
+                }
+                if let Some(turn) = turn {
+                    if !self
+                        .finish_transfer(turn, result.as_ref().map(|v| v.receipt).map_err(|e| *e))
+                    {
+                        return None;
+                    }
+                } else if matches!(
+                    self.outbox.last(),
+                    Some((_, moteshift_core::draft::outbox::Outcome::Sending))
+                ) {
                     return None;
                 }
                 self.sending = false;
@@ -887,7 +912,7 @@ impl Peer {
             kind,
             "draft" | "correct_apply" | "voice_adopt" | "undo_draft" | "voice_group_adopt"
         ) {
-            self.pending = None;
+            self.clear_outbound();
         }
         if !kind.starts_with("peer_") {
             return Ok(None);
@@ -1024,7 +1049,7 @@ impl Peer {
             return Ok(Some(self.state()));
         }
         if kind == "peer_decline" {
-            let _ = self.take_draft(r);
+            self.decline_draft(r);
             return Ok(Some(self.state()));
         }
         self.refresh_allowed(s, r)?;
@@ -1166,46 +1191,7 @@ impl Peer {
                     self.send(Command::Select {}, post)?;
                 }
             }
-            "peer_preview" => {
-                let target = self.selected.as_ref().ok_or(CHANGED)?;
-                if !self.scope.grants(target.grants()).text
-                    || r["control"] != self.control
-                    || r["edit"].as_str().and_then(|v| v.parse::<u64>().ok()) != Some(s.edit)
-                    || r["text"] != s.scratch
-                    || s.scratch.trim().is_empty()
-                    || s.scratch.len() > 16384
-                {
-                    return Err("请核对目标和正文，草稿上限为 16 KiB");
-                }
-                let token = token()?;
-                self.pending = Some(Pending {
-                    token: token.clone(),
-                    view: s.view,
-                    edit: s.edit,
-                    control: self.control.clone(),
-                    text: s.scratch.clone(),
-                    expires: target
-                        .expires()
-                        .min(Instant::now() + Duration::from_secs(45)),
-                });
-                return Ok(Some(
-                    json!({"token":token,"text":s.scratch,"to":self.pair.as_ref().map(|p|p.peer().name())}),
-                ));
-            }
-            "peer_confirm" => {
-                confirm(r)?;
-                let p = self.take_draft(r).ok_or(CHANGED)?;
-                if p.view != s.view
-                    || p.edit != s.edit
-                    || p.control != self.control
-                    || p.expires <= Instant::now()
-                    || s.scratch != p.text
-                    || self.control != r["control"]
-                {
-                    return Err(CHANGED);
-                }
-                self.send(Command::Draft { text: p.text }, post)?;
-            }
+            "peer_preview" | "peer_confirm" => return self.transfer(s, r, post).map(Some),
             "peer_page" => {
                 confirm(r)?;
                 let direction = self.page_direction(r)?;
@@ -1344,9 +1330,9 @@ mod tests {
         Pending {
             token: token.into(),
             text: "draft".into(),
-            edit: 1,
-            view: 1,
-            control: "live".into(),
+            proof: json!({}),
+            turn: 1,
+            generation: Switch::window(Duration::from_secs(10)),
             expires: Instant::now() + Duration::from_secs(10),
         }
     }

@@ -117,3 +117,9 @@ T01、T03、T35 的[计数器](../../crates/moteshift-core/src/practice.rs)定�
 - 运行 `cargo test --locked --offline -p moteshift-desktop draft_receipts`。在合成工作区里用真实逻辑合并、撤回、校正两处相同文字中的一处，拒绝错误目标和尝试号，核对失效窗口、隐私清空与其他工作未被重复请求打断。桌面测试限 macOS 与 Windows。关闭窗口、输入法候选框和系统真实焦点仍须另验。[边界和恢复](../decisions/0026-draft-receipts.md)。
 
 2026-12-20 补充。[接收本机追加](../decisions/0028-received-draft.md)复用相同的版本规则。另加三条核心回放，分别覆盖回复丢失、编辑后旧确认和明确拒绝。合并回执不能代替接收回执。连接、来源、清空和单条丢弃由宿主测试覆盖，不属于上述 117,649 条轨迹的穷举范围。
+
+## 双机文字交接
+
+2026-12-20 UTC，T09、T27。[Outbox](../../crates/moteshift-core/src/draft/outbox.rs)维护一份预览和最近一次本机交接的结果。申请、普通确认、核对先前未知结果后的确认、收到、拒绝、停止、撤销和其他序号八类事件，穷举 262,144 条六步串行轨迹。每个序号最多成功交接一次。停止使未决结果变为未知。旧序号的迟到回执不得改写后来结果。
+
+运行 `cargo test --locked --offline -p moteshift-core --lib draft::outbox`。另外四条[回放](../../crates/moteshift-core/examples/m0-replay/batch.rs)分别验证丢回执、明确重新发起、取消与拒绝。模型假设同一进程串行展示和消费确认。确认的具体收件人、选区、文本和过期范围由[宿主合成测试](../../apps/desktop/src/peer/outgoing/tests.rs)验证。本机回环接收不代表真实设备或网络时序已经通过验证。完全退出后无跨进程回执。

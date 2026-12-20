@@ -87,6 +87,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/task-link.js"),
     "\n",
+    include_str!("../ui/outgoing.js"),
+    "\n",
     include_str!("../ui/letter.js"),
     "\n",
     include_str!("../ui/peer.js"),
@@ -503,6 +505,7 @@ fn open_view(
                                 | "routine_stop"
                                 | "practice_stop"
                                 | "peer_stop_letter"
+                                | "peer_decline"
                                 | "peer_letter_drop"
                                 | "peer_stop"
                                 | "task_abort"
@@ -1468,6 +1471,10 @@ pub fn launch() -> Result<()> {
                     };
                     tell(&view,reply);
                     return;
+                }
+                if cmd=="peer_decline"{
+                    peer.decline_draft(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));return;
                 }
                 if cmd=="peer_letter_drop"{
                     peer.drop_letter(&request);

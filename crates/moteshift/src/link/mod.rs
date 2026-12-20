@@ -24,6 +24,8 @@ pub fn private(ip: std::net::Ipv4Addr) -> bool {
 const OFF: &str = "双机连接已停止";
 const INVALID: &str = "身份或协议不匹配，连接已拒绝";
 const IO: &str = "对方不可达或连接超时，未自动重试";
+/// A matched negative response. An I/O error never implies this outcome.
+pub const DECLINED: &str = "对方已拒绝，未自动改投";
 const UNKNOWN: &str = "回执未知。请在另一台电脑核对，不会补发。";
 const VERSION: u8 = 1;
 #[cfg(test)]

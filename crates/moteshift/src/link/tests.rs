@@ -581,3 +581,61 @@ fn a_draft_only_sender_cannot_use_an_extra_page_grant_on_the_wire() -> Result<()
     assert!(tx.frame(&b.local().fingerprint()?, &hello, select).is_err());
     Ok(())
 }
+
+// The synthetic inbox actually receives the text. Lose the observation
+// only at the sending application's boundary, after transport completed.
+#[test]
+fn first_inbox_delivery_survives_a_lost_ui_receipt_without_an_automatic_repeat() -> Result<()> {
+    use moteshift_core::draft::outbox::{Outbox, Outcome};
+    let (local, remote) = sample()?;
+    let link = (&local, &remote);
+    let sender = Sender::new()?.only_drafts();
+    let mut receiver = Receiver::new(Grants {
+        text: true,
+        pages: true,
+    })?;
+    let mut seen = Vec::new();
+    let choice = round(
+        link,
+        &sender,
+        &mut receiver,
+        None,
+        Command::Select {},
+        &mut seen,
+    )?
+    .selected;
+    let mut book = Outbox::default();
+    let turn = book.preview().ok_or("review")?;
+    let selected = "第二行 🪶\r\n只传这段";
+    let mut calls = 0;
+    for _ in 0..3 {
+        if book.submit(turn, false) {
+            calls += 1;
+            let ack = round(
+                link,
+                &sender,
+                &mut receiver,
+                Some(&choice),
+                Command::Draft {
+                    text: selected.into(),
+                },
+                &mut seen,
+            )?;
+            assert_eq!(ack.receipt, Receipt::Stored);
+            book.stop();
+            assert!(!book.settle(turn, Outcome::Stored));
+        }
+    }
+    assert_eq!(calls, 1);
+    assert_eq!(book.last(), Some((turn, Outcome::Unknown)));
+    assert_eq!(
+        seen,
+        [
+            Command::Select {},
+            Command::Draft {
+                text: selected.into()
+            }
+        ]
+    );
+    Ok(())
+}
