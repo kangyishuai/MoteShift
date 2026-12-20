@@ -26,6 +26,7 @@ function applySource(data){
 function leaveLayer(){
     layer='base';clearTimeout(layerTimer);
     $('#layerMark')?.remove();
+    if(page==='home')refreshHomeHints();
 }
 function changeLayer(next){
     if(!Object.hasOwn(layers,next)||state.locked||state.private||savingKeyForm)return;
@@ -37,6 +38,7 @@ function changeLayer(next){
     else{
         $('#layerMark')?.remove();
         dom.page.querySelector('.wrap')?.insertAdjacentHTML('afterbegin',layerMark());
+        if(page==='home')refreshHomeHints();
         notify('当前为'+layers[layer]+'层');
     }
 }

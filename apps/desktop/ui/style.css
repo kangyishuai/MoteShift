@@ -232,6 +232,8 @@ dialog::backdrop{background:rgba(9,32,37,.36);backdrop-filter:blur(3px)}
 .keyhelp{text-align:center;margin-top:.65rem}
 .keyhelp .actions{justify-content:center;margin-top:1rem}
 .keyhelp p{font-size:.86rem}
+#homeKeyHelp[data-position]:not([data-position=""]) h3{color:var(--accent2)}
+#homeKeyHelp p{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .voicebar{background:var(--wash);border-radius:14px;display:flex;gap:1.1rem;padding:1.2rem;align-items:center;flex-wrap:wrap}
 .voicebar h2{font-size:1.14rem}
 :is(.voicebar,.tap-status) .level{height:5px;max-width:180px;margin-top:8px;border-radius:4px;background:#75ad9f38;overflow:hidden}
@@ -276,6 +278,26 @@ kbd{white-space:nowrap}
  .brand,.machine{display:none}
  #rail nav,.rail-bottom{display:flex;gap:.3rem;margin:0}
  .nav{min-width:4rem;margin:0}
+}
+/* Use the page space left after the sidebar, relative to the chosen
+   text size. Two squeezed columns make targets and legends hard to read. */
+#page:has(.gridhome){container:home-page / inline-size}
+@container home-page (max-width:41rem){
+ .gridhome{grid-template-columns:minmax(0,1fr)}
+ .gridhome .hero p{max-width:100%}
+ .gridhome .spread{flex-wrap:wrap}
+ .gridhome .panel button{max-width:100%;overflow-wrap:anywhere}
+}
+@container home-page (min-width:390px) and (max-width:41rem){
+ .gridhome>.panel{display:grid;grid-template-columns:minmax(146px,.8fr) minmax(0,1fr);column-gap:1rem}
+ .gridhome>.panel>.spread{grid-column:1/-1}
+ .gridhome #homeKeyHelp{min-width:0;align-self:start;margin-top:clamp(32px,10vh,96px)}
+}
+@media(min-width:980px) and (max-height:810px){
+ #page:has(.gridhome){padding-block:1.3rem}
+ #page:has(.gridhome) header{margin-bottom:1.1rem}
+ .gridhome .panel{padding-block:1.05rem}
+ .gridhome .remote-frame{padding-block:.72rem}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
 [data-motion=off] *,[data-motion=off] *::before,[data-motion=off] *::after{transition:none!important;animation:none!important}
