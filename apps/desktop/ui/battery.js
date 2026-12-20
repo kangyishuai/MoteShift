@@ -97,7 +97,6 @@ async function viewBattery(){
                 if(c!==batterySheet||!sameView())return;
                 acceptInventory(answer.device);paintInventory();
                 if($('#remoteBadge'))$('#remoteBadge').innerHTML=hardwareBadge();
-                $('.handset')?.classList.toggle('connected',!!device.matched);
                 c.accepted=true;
                 voiceEvent(answer.state);
                 if(c===batterySheet&&c.early){

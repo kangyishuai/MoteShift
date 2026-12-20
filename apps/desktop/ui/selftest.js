@@ -10,6 +10,7 @@ async function checkLocalView(){
     for(const key of Object.keys(pages)){
         page=key;render();
         check($('h1')?.textContent===pages[key],'render-'+key);
+        if(key==='home'||key==='remote')checkHandset(check,dom.page,'key');
         check($$('button[data-action]').every(b=>typeof actions[b.dataset.action]==='function'),'button-'+key);
     }
     check(state.asrStatus==='configured','guide-config');
@@ -234,6 +235,7 @@ async function checkLocalView(){
     page='remote';render();
     const mark=state.revision,beforePrefs=JSON.stringify(state.preferences),beforeLayer=layer;
     rehearse();check(trialValid()&&$$('#layoutTrial [data-action=trialKey]').length===13,'rehearsal-open');
+    checkHandset(check,dom.dialog,'trialKey');
     for(const kind of Object.keys(layers))for(const key of trialPositions){
         trialPick(c=>{c.key=key;c.layer=kind;});
         check($('#trialPosition').textContent===positionNames[key]&&$$('#trialEffects strong').length===3,'rehearsal-position');
@@ -1033,4 +1035,26 @@ async function checkClearBridge(check,denied){
     state=await api('private',{enabled:false});
     check(!state.private&&!state.draft,'clear-private-reset');
     render();
+}
+
+function checkHandset(check,root,action){
+    const pad=root.querySelector('.handset'),frame=pad.getBoundingClientRect();
+    check(pad.querySelectorAll('button').length===13&&frame.width>0&&
+        Math.abs(frame.height/frame.width-4.1)<.08,'handset-outline');
+    // Approximate centres, read independently of the button layout. Test
+    // screen positions separately from any HID or gesture observations.
+    const keys={power:[.23,.06],voice:[.77,.06],up:[.50,.14],down:[.50,.27],left:[.23,.206],right:[.77,.206],
+        ok:[.50,.206],back:[.28,.36],home:[.28,.45],menu:[.28,.55],volumeUp:[.72,.36],volumeDown:[.72,.45],tv:[.72,.55]};
+    for(const [id,[x,y]] of Object.entries(keys)){
+        const b=pad.querySelector('[data-key="'+id+'"]'),r=b.getBoundingClientRect();
+        const dx=(r.left+r.width/2-frame.left)/frame.width-x,dy=(r.top+r.height/2-frame.top)/frame.height-y;
+        check(Math.abs(dx)<.025&&Math.abs(dy)<.012&&Math.min(r.width,r.height)>=24&&
+            b.dataset.action===action&&b.getAttribute('aria-label')===positionNames[id],'handset-key-'+id);
+    }
+    const centre=pad.querySelector('.ring [data-key=ok]');
+    const rim=(pad.querySelector('.ring').getBoundingClientRect().width-centre.getBoundingClientRect().width)/2;
+    check(rim>=(matchMedia('(any-pointer:coarse)').matches?24:20),'handset-ring-size');
+    check(centre.textContent===''&&
+        pad.querySelectorAll('.ring button').length===5&&pad.querySelectorAll('.rocker button').length===2&&
+        !pad.querySelector('.signal')&&!pad.querySelector('img'),'handset-controls');
 }

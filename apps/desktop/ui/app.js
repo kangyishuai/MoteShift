@@ -286,12 +286,6 @@ async function refresh(){
     render();restoreSettingsEdits(fields);
     return true;
 }
-function handset(trial=false,selected=chosen){
-    const key=(name,ico=name)=>'<button type="button" data-action="'+(trial?'trialKey':'key')+'" data-key="'+name+'" title="'+h(positionNames[name])+'" aria-label="'+h(positionNames[name])+'" aria-pressed="'+(selected===name)+'" class="'+(selected===name?'chosen':'')+'">'+(name==='ok'?'OK':icon(ico,17))+'</button>';
-    return '<div class="remote-frame"><div role="group" aria-label="RC003 十三个实体位置" class="handset '+(!trial&&device.matched?'connected':'')+'"><i class="signal"></i>'+
-         key('power')+key('voice')+'<div class="ring">'+['up','down','left','right','ok'].map(k=>key(k)).join('')+'</div>'+
-         key('back')+key('home')+key('menu')+key('volumeUp','plus')+key('volumeDown','minus')+key('tv')+'<span class="mark">RC003</span></div></div>';
-}
 function hardwareBadge(){
     if(deviceKind(device)==='changed')return badge('需要复查','warn');
     if(deviceKind(device)==='single')return badge('已检测到设备','good');

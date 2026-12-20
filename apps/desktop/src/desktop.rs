@@ -27,6 +27,8 @@ const CSS: &str = include_str!("../ui/style.css");
 const SCRIPT: &str = concat!(
     include_str!("../ui/icons.js"),
     "\n",
+    include_str!("../ui/handset.js"),
+    "\n",
     include_str!("../ui/review.js"),
     "\n",
     include_str!("../ui/dictionary.js"),

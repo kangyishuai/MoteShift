@@ -39,7 +39,6 @@ function paintInventory(){
             '按键与收音需分别核对';
     }
     if($('#remoteBadge'))$('#remoteBadge').innerHTML=hardwareBadge();
-    $('.handset')?.classList.toggle('connected',!!device.matched);
     if($('#pairStatus'))$('#pairStatus').textContent=guideLabels[deviceKind(device)];
     if(checkRun&&$('#practice'))refreshPractice();
     paintBattery();
