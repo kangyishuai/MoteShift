@@ -407,6 +407,25 @@ impl Keys {
             self.purge_counts();
         }
     }
+    fn readback(&self, s: &Session, r: &Value) -> Option<Value> {
+        let last = self.last.as_ref().filter(|l| {
+            l.current(s)
+                && r["run"] == l.counts.run
+                && r["epoch"].as_str() == Some(format!("{:016x}", l.counts.id).as_str())
+        })?;
+        let mut reply = Self::snapshot(&last.counts, "已停止观察", false, None);
+        // Never restart the original deadline on a read or a lost reply.
+        let remaining = last
+            .expires
+            .checked_duration_since(Instant::now())?
+            .as_millis();
+        if remaining == 0 || !last.current(s) {
+            return None;
+        }
+        reply["remaining"] = json!(remaining);
+        reply["reviewable"] = json!(true);
+        Some(reply)
+    }
     pub fn report(&self, s: &Session, r: &Value) -> Result<KeyReport> {
         let stale = "验键结果已经失效，请重新观察";
         let sample = self.last.as_ref().ok_or(stale)?;
@@ -712,30 +731,13 @@ impl Keys {
                     json!({"uncertain":self.release_uncertain})
                 } else if same {
                     self.end_observation(s, "已停止观察").unwrap_or(Value::Null)
-                } else if let Some(last) = self.last.as_ref().filter(|l| {
-                    l.current(s)
-                        && r["run"] == l.counts.run
-                        && r["epoch"].as_str() == Some(format!("{:016x}", l.counts.id).as_str())
-                }) {
-                    let mut reply = Self::snapshot(&last.counts, "已停止观察", false, None);
-                    reply["reviewable"] = json!(true);
-                    reply
                 } else {
-                    json!({"uncertain":self.release_uncertain})
+                    self.readback(s, r)
+                        .unwrap_or_else(|| json!({"uncertain":self.release_uncertain}))
                 }
             }
             "practice_summary" if !s.private_context() => {
-                if let Some(last) = self.last.as_ref().filter(|f| {
-                    f.current(s)
-                        && r["run"] == f.counts.run
-                        && r["epoch"].as_str() == Some(format!("{:016x}", f.counts.id).as_str())
-                }) {
-                    let mut result = Self::snapshot(&last.counts, "已停止观察", false, None);
-                    result["reviewable"] = json!(true);
-                    result
-                } else {
-                    Value::Null
-                }
+                self.readback(s, r).unwrap_or(Value::Null)
             }
             _ => return Ok(None),
         };
@@ -927,8 +929,39 @@ mod tests {
             .handle(&s, &req, false, None, || true)?
             .ok_or("snapshot")?;
         assert_eq!(copy["gap"], expected);
+        assert!(
+            copy["remaining"]
+                .as_u64()
+                .is_some_and(|ms| (1..=90000).contains(&ms))
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        keys.last.as_mut().ok_or("missing result")?.expires = deadline;
+        let mut late = req.clone();
+        late["type"] = json!("practice_stop");
+        for query in [&req, &late] {
+            let response = keys
+                .handle(&s, query, false, None, || true)?
+                .ok_or("no result")?;
+            assert!(
+                response["remaining"]
+                    .as_u64()
+                    .is_some_and(|ms| (1..=5000).contains(&ms))
+            );
+            assert_eq!(keys.counts_deadline(), Some(deadline));
+        }
         let (data, _, _) = keys.report(&s, &req)?.into_parts();
-        assert!(!data.to_string().contains("235") && !data.to_string().contains("gap"));
+        assert!(
+            !data.to_string().contains("235")
+                && !data.to_string().contains("gap")
+                && !data.to_string().contains("remaining")
+        );
+        keys.last.as_mut().ok_or("missing result")?.expires = Instant::now();
+        for query in [&req, &late] {
+            let reply = keys
+                .handle(&s, query, false, None, || true)?
+                .ok_or("no reply")?;
+            assert!(reply.get("remaining").is_none() && reply.get("rows").is_none());
+        }
         assert!(keys.finish(&s, make()?, "interrupted", Completion::Interrupted)["gap"].is_null());
         assert!(keys.last.is_none());
         let replaced = make()?;

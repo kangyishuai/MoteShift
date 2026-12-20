@@ -277,6 +277,7 @@ async function checkLocalView(){
     practiceEvent({...terminal,run:simulated.id+1});
     check(!simulated.waiting&&simulated.hid===terminal&&$('#keyOverview').textContent.includes('缺松开')&&
         !$('#practiceReport').hidden,'practice-monotonic');
+    checkMeasuredPositions(check,simulated);
     check(gapLabel.hidden&&display()==='right'&&!$('#practiceFace .pressed')&&$('#practiceSource').textContent.includes('已停止'),'practice-stopped-highlight');
     if(state.platform==='macos'){
         const old=device;
@@ -1239,6 +1240,14 @@ async function checkPendingKeyChanges(check){
             }
         }
         show('global','left');
+        const pad=fromPad,focusBefore=lastFocus;
+        focusMeasuredSetting();
+        check(document.activeElement===$('#bind-tap')&&lastFocus===$('#bind-tap')&&fromPad&&
+            $('#currentPosition').textContent===positionNames.left&&$('#bind-tap').getAttribute('aria-describedby')==='currentPosition',
+            'measured-focus-editor');
+        moveInPage('down');
+        check(document.activeElement===$('#bind-double')&&keyChanges.size===60,'measured-next-field');
+        fromPad=pad;lastFocus=focusBefore;
         const preview=trialSettings();
         check(preview.positions.length===12&&Object.keys(preview.pending.bindings).length===12&&
             Object.keys(preview.pending.bindings).every(k=>k.startsWith('global:')),'key-changes-rehearsal-scope');
@@ -1277,5 +1286,44 @@ async function checkPendingKeyChanges(check){
         keySource=original.source;layer=original.layer;activeView=original.view;
         state.preferences=original.preferences;state.revision=original.revision;
         show(original.scope,original.chosen);
+    }
+}
+
+function checkMeasuredPositions(check,run){
+    const before={page,device,hid:run.hid,origin:run.origin};
+    check(intervalRemaining(70,59,69)&&intervalRemaining(90000,0,1)&&!intervalRemaining(70,70,1)&&
+        !intervalRemaining(70,10,71)&&!intervalRemaining(70,160,160)&&!intervalRemaining(70,1,-1)&&
+        !intervalRemaining(0,0,0)&&!intervalRemaining(90001,0,0)&&!intervalRemaining(undefined,0,0),'measured-position-expiry');
+    const rows=keyOrder.map(key=>({key,press:1,pairs:1,repeats:0,orphan:0,hold:0,duration:45,held:false}));
+    const sample={...run.hid,rows,summary:{pressed:12,paired:12,repeats:0,missingUp:0,missingDown:0,long:0,positions:12}};
+    try{
+        page='remote';device={...device,matched:true,read:true};
+        run.hid=sample;run.origin={...before.origin,page};
+        refreshPractice();
+        const links=$$('#keyCounts .measured-key');
+        check(links.length===12&&!$('#practiceFace button')&&!$('#keyCounts [data-position=power]'),'practice-position-links');
+        for(const [i,b] of links.entries()){
+            const ref=practiceLinks.get(b);
+            check(ref.run===run&&ref.hid===sample&&ref.key===keyOrder[i]&&b.textContent===positionNames[ref.key]&&
+                matchingObservation(ref.hid,JSON.parse(JSON.stringify(ref.hid)),ref.key),'practice-mapped-row');
+        }
+        const row=rows[0];
+        for(const other of [{run:sample.run+1},{epoch:'older'},{sequence:0},{reviewable:false},{active:true},
+            {rows:[row,row]},{rows:[{...row,held:true}]},{rows:[{...row,orphan:1}]},{rows:[{...row,press:2}]},
+            {rows:[{...row,press:0,pairs:0}]},{rows:[{...row,pairs:2,press:2}]}]){
+            check(!matchingObservation(sample,{...sample,...other},row.key),'practice-mismatch-no-jump');
+        }
+        for(const other of [{active:true},{uncertain:true},{reviewable:false}]){
+            run.hid={...sample,...other};
+            refreshPractice();check(!$('#keyCounts button'),'practice-inactive-positions');
+        }
+        run.hid=sample;
+        run.origin={...run.origin,view:activeView+1};
+        refreshPractice();check(!$('#keyCounts button'),'practice-different-view');
+        run.origin={...before.origin,page};device={...device,matched:false};
+        refreshPractice();check(!$('#keyCounts button'),'practice-no-recorded-device');
+    }finally{
+        page=before.page;device=before.device;run.hid=before.hid;run.origin=before.origin;
+        refreshPractice();
     }
 }
