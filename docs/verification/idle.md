@@ -212,3 +212,26 @@ cargo run --release --offline --locked -p moteshift-desktop -- --split-cycle-tes
 [主分支检查](https://github.com/kangyishuai/MoteShift/actions/runs/50503090573)在 Mac 创建三种字号的隐藏面板后，等待主工作区超时。本机同版打包程序首次完整自检也超时。额外 8 次限时 8 秒的复现均没有开始网页加载。只记录 ID 是否相同的本机诊断显示，第三个面板的销毁事件命中了新主窗口的编号。
 
 用独立原生标记核对存活状态的候选包，连续 20 次隐藏启动全部完成，20 次都记录到编号复用。另验证了独立的原生通信与分进程关窗。以上是同一台 Mac 上的隐藏启动样本，不能推断普通可见窗口和 Windows 的复现率。打包脚本会在归档前运行这些检查，任一失败或超时即停止。
+
+## Windows 隐藏自检超时与复跑
+
+2026-12-20 UTC，G01、I09，辅助排查 T35、T37。[主分支 Windows 第一次检查](https://github.com/kangyishuai/MoteShift/actions/runs/50682899519/job/156392301367)的独立 `--self-test` 失败。原生紧凑面板完成后，日志约 40.55 秒才记录到网页导航和内嵌文档回调。两项均被接受，但此前事件循环已观察到超时。没有记录到当前窗口首次有效消息的分发，不能推断脚本从未运行。七行超时来自同一进程。
+
+同一文件树的[推送检查](https://github.com/kangyishuai/MoteShift/actions/runs/50681008966/job/156388853425)与 [PR 检查](https://github.com/kangyishuai/MoteShift/actions/runs/50681031552/job/156386428500)均通过，面板完成到首次导航回调的日志间隔分别约 5.77 和 6.00 秒。[原提交重跑失败项](https://github.com/kangyishuai/MoteShift/actions/runs/50682899519/job/156396255514)约 5.51 秒，完成全部检查。三次成功均未改变代码或时间限制。不同执行机上的日志间隔只用于定位阶段，无法确定这次变慢发生在系统网页组件初始化、事件排队还是其他步骤。
+
+[独立自检](../../apps/desktop/src/desktop.rs)在进入事件循环前开始计算 40 秒，已含紧凑面板检查，不含之前的原生桥验证。使用 `cargo run --locked --offline -p moteshift-desktop -- --self-test`。在标准错误里按 [Hidden view timing](../../apps/desktop/src/desktop/timing.rs) 的固定阶段名看相对毫秒数。每个标记至多打印一次，可能由不同回调交错发出。不记录链接、窗口标题、系统错误原文、输入内容和消息正文。
+
+| 标记 | 能确定的事 |
+|---|---|
+| Loop、PanelsReady | 事件循环开始处理初始化、三个字号的隐藏面板已核对 |
+| WindowBegin、WindowCreated、WindowVerified | 原生窗口开始创建、创建返回、归属核对通过 |
+| ContextBegin、ContextReady | Windows 的工作目录和网页上下文准备，不能代表网页进程已就绪 |
+| BrowserBegin、BrowserCreated、OpeningFailed | WebView 构建调用开始、调用成功返回，或窗口打开流程报错 |
+| Navigation、Document | 进入 Windows 导航和内嵌文档回调，是否放行另看原有的布尔判定 |
+| LoadStarted、LoadFinished | 收到页面加载通知。页面加载完成不能替代自检成功 |
+| IpcReceived、IpcDispatched | 首次进入消息回调、首次分发当前窗口有序号的可解析消息。前者在来源校验前记录，二者未必是同一条消息 |
+| Mounted、TimedOut | 接纳本轮自检完成信号，或事件循环观察到到期。以进程最终退出状态为准 |
+
+其他隐藏模式沿用自己的时限，不加这组时间标记。重复到达的过期事件仍然失败，同一窗口自检进程只打印一次超时。接收完成信号前复核截止时间。事件循环不能强行中断正在阻塞的原生调用，观察到到期的时刻可能晚于截止时间。打包时单独运行可执行程序的外层时间限制仍然有效。
+
+在同一台 Apple Silicon Mac 的候选调试构建上连续运行五次，分别在 561、563、561、560、549 毫秒标记完成。每次 312 步，均正常退出。另跑常驻交接自检，未出现这组新标记。仅在隔离副本中模拟打开失败、构建网页组件前延迟和接纳最后一条完成消息前延迟。两处延迟各 40.25 秒，分别单独运行。打开失败时只出现固定错误阶段，模拟错误原文没有进入输出。另两次分别在 40,504 和 40,793 毫秒报告超时，各打印一次。前者尚无有效分发记录，后者有前 311 步。三次均以状态 1 退出，没有完成标记。这些测试只核对诊断与失败行为，未复现 Windows 当时变慢的起因。回退时移除计时标记、复核逻辑及测试，无需更改权限、数据或时间设置。

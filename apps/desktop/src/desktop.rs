@@ -1,3 +1,6 @@
+mod timing;
+use timing::{Phase, Timeout, Trace};
+
 use crate::windows::Owned;
 use crate::{
     compact::{Outcome, Panel},
@@ -303,6 +306,7 @@ fn open_view(
     testing: bool,
     interrupts: Interrupts,
     _workspace: &std::path::Path,
+    trace: &Trace,
 ) -> Result<View> {
     let Interrupts {
         barrier,
@@ -320,9 +324,13 @@ fn open_view(
     if testing {
         builder = builder.with_focused(false);
     }
-    let window = Owned::new(builder.build(target).map_err(|_| "无法启动窗口")?)?;
+    trace.note(Phase::WindowBegin);
+    let native = builder.build(target).map_err(|_| "无法启动窗口")?;
+    trace.note(Phase::WindowCreated);
+    let window = Owned::new(native)?;
     if testing {
         window.verify()?;
+        trace.note(Phase::WindowVerified);
     }
     if let Some(monitor) = window.current_monitor() {
         let p = monitor.position();
@@ -359,16 +367,24 @@ fn open_view(
     // Even a private controller can create a WebView2 runtime folder next
     // to the executable. Keep it in this user's (or this test's) workspace.
     #[cfg(windows)]
-    let mut context = wry::WebContext::new(Some(browser_directory(_workspace)?));
+    let mut context = {
+        trace.note(Phase::ContextBegin);
+        let context = wry::WebContext::new(Some(browser_directory(_workspace)?));
+        trace.note(Phase::ContextReady);
+        context
+    };
     #[cfg(windows)]
     let builder = {
         use std::borrow::Cow;
         use wry::WebViewBuilderExtWindows;
+        let protocol = trace.clone();
+        let navigation = trace.clone();
         // Give WebView2 a concrete document URL. Wry intercepts this private
         // scheme in-process. There is no filesystem root or HTTP listener.
         WebViewBuilder::new_with_web_context(&mut context)
             .with_https_scheme(true)
             .with_custom_protocol("moteshift".into(), move |_, request| {
+                protocol.note(Phase::Document);
                 let ok = request.method() == wry::http::Method::GET
                     && request.uri().host() == Some("localhost")
                     && request.uri().path() == "/index.html"
@@ -391,6 +407,7 @@ fn open_view(
             })
             .with_url("moteshift://localhost/index.html")
             .with_navigation_handler(move |url| {
+                navigation.note(Phase::Navigation);
                 let ok = matches!(
                     url.as_str(),
                     "https://moteshift.localhost/index.html"
@@ -402,20 +419,26 @@ fn open_view(
                 ok
             })
     };
-    let web = builder
+    let load = trace.clone();
+    let inbound = trace.clone();
+    let builder = builder
         .with_incognito(true)
         .with_devtools(false)
         .with_on_page_load_handler(move |phase, _| {
             if testing {
-                eprintln!(
-                    "Desktop view load finished={}",
-                    matches!(phase, wry::PageLoadEvent::Finished)
-                );
+                let finished = matches!(phase, wry::PageLoadEvent::Finished);
+                load.note(if finished {
+                    Phase::LoadFinished
+                } else {
+                    Phase::LoadStarted
+                });
+                eprintln!("Desktop view load finished={finished}");
             }
         })
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_permission_handler(|_| wry::PermissionResponse::Deny)
         .with_ipc_handler(move |request| {
+            inbound.note(Phase::IpcReceived);
             #[cfg(windows)]
             if request.uri().scheme_str() != Some("https")
                 || request.uri().host() != Some("moteshift.localhost")
@@ -537,9 +560,12 @@ fn open_view(
                     pending.fetch_sub(1, Relaxed);
                 }
             }
-        })
+        });
+    trace.note(Phase::BrowserBegin);
+    let web = builder
         .build(&*window)
         .map_err(|_| "无法加载系统网页组件，请检查 WebView2 或 WebKit")?;
+    trace.note(Phase::BrowserCreated);
     if !testing {
         window.set_visible(true);
         window.set_focus();
@@ -1018,8 +1044,11 @@ pub fn launch() -> Result<()> {
             let _ = keys_proxy.send_event(Message::Key(e));
         });
     }
+    let started = Instant::now();
+    let trace = Trace::new(mode.as_deref(), started);
+    let mut timeout = Timeout::default();
     let deadline = trial.as_ref().map_or_else(
-        || Instant::now() + Duration::from_secs(40),
+        || started + Duration::from_secs(40),
         crate::idle::Trial::deadline,
     );
     let mut outcome = 1;
@@ -1100,8 +1129,11 @@ pub fn launch() -> Result<()> {
         }
         keys.expire_counts(session);
         inbox.expire(session);
-        if testing && Instant::now() >= deadline {
+        let mut expired=||timeout.expired(Instant::now(), deadline, || {
+            trace.note(Phase::TimedOut);
             eprintln!("Desktop view self-test timed out");
+        });
+        if testing && expired() {
             *flow = ControlFlow::ExitWithCode(1);
             return;
         }
@@ -1133,7 +1165,8 @@ pub fn launch() -> Result<()> {
                 v.window.set_focus();
             } else {
                 *generation += 1;
-                *view = open_view(target, proxy.clone(), *generation, testing,interrupts.clone(),&dir).ok();
+                *view = open_view(target, proxy.clone(), *generation, testing,interrupts.clone(),&dir,&trace)
+                    .inspect_err(|_|trace.note(Phase::OpeningFailed)).ok();
             }
         };
         if let Some(t)=trial.as_mut(){
@@ -1255,6 +1288,7 @@ pub fn launch() -> Result<()> {
         };
         match event {
             Event::NewEvents(StartCause::Init) => {
+                trace.note(Phase::Loop);
                 if !testing {
                     session.watch_lifecycle();
                     menu = tray(proxy.clone(),interrupts.clone()).ok();
@@ -1272,6 +1306,7 @@ pub fn launch() -> Result<()> {
                             return;
                         }
                     }
+                    trace.note(Phase::PanelsReady);
                     eprintln!("Native compact panel: 3 sizes, 5 destinations, no focus or hardware");
                 }
                 if worker{
@@ -1486,17 +1521,24 @@ pub fn launch() -> Result<()> {
                 let Ok(request) = serde_json::from_str::<Value>(&msg) else {
                     return;
                 };
-                if testing&&let Some(n)=request["seq"].as_u64(){eprintln!("Offline IPC step {n}");}
                 let Some(seq) = request["seq"].as_u64() else {
                     return;
                 };
+                trace.note(Phase::IpcDispatched);
+                let ready=testing&&request["type"]=="mounted"&&request["ready"]==true;
+                if ready {
+                    // The event itself may have taken us past the original cutoff.
+                    if expired(){*flow=ControlFlow::ExitWithCode(1);return;}
+                    trace.note(Phase::Mounted);
+                }
+                if testing{eprintln!("Offline IPC step {seq}");}
                 if testing && request["type"]=="failed_test"{
                     eprintln!("Offline WebView check failed at {}",request["step"].as_str()
                         .filter(|s|s.len()<64&&s.bytes().all(|x|x.is_ascii_alphanumeric()||x==b'-'||x==b'_')).unwrap_or("ipc"));
                     *flow=ControlFlow::ExitWithCode(1);return;
                 }
                 if request["type"] == "mounted" {
-                    if testing && request["ready"] == true {
+                    if ready {
                         if let Some(t)=trial.as_mut(){
                             if t.sample("open").is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
                             media.stop(session,true);session.end_view();view.take();inbox.end();
