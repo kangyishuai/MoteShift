@@ -15,11 +15,17 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+
+if __package__:
+    from .dev_env import workspace_environment
+else:
+    from dev_env import workspace_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ("stock", "deps", "line", "none", "nonincremental", "lld")
@@ -103,12 +109,46 @@ def config(mode: str, env: dict, source: Path) -> list[str]:
     return args
 
 
-def environment(cargo: Path, target: Path, jobs: int) -> dict:
+def copy_registry(repo: Path, cargo: Path) -> None:
+    """Copy regular local package files into a new, isolated Cargo home."""
+    base = workspace_environment(repo)
+    registry = Path(base.get("CARGO_HOME", str(Path.home() / ".cargo"))) / "registry"
+    if not registry.is_dir():
+        raise ValueError("Missing local Cargo registry. Prime it before measuring.")
+    if cargo.exists() or cargo.is_symlink():
+        raise ValueError("Use a fresh temporary Cargo home")
+
+    def ordinary(source: Path) -> os.stat_result:
+        info = source.lstat()
+        if (stat.S_ISLNK(info.st_mode) or
+                getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError("Package cache links and junctions are not supported")
+        return info
+
+    def copy(source: Path, dest: Path) -> None:
+        info = ordinary(source)
+        if stat.S_ISDIR(info.st_mode):
+            dest.mkdir(parents=True)
+            for child in source.iterdir():
+                copy(child, dest / child.name)
+        elif stat.S_ISREG(info.st_mode):
+            shutil.copy2(source, dest, follow_symlinks=False)
+            if dest.is_symlink():
+                raise ValueError("Package cache entry changed while copying")
+        else:
+            raise ValueError("Expected only regular files and directories in the package cache")
+
+    ordinary(registry)
+    for part in ("index", "cache", "src"):
+        copy(registry / part, cargo / "registry" / part)
+
+
+def environment(cargo: Path, target: Path, jobs: int, repo: Path = ROOT) -> dict:
     if not 1 <= jobs <= 8:
         raise ValueError("Use 1 to 8 workers")
-    env = {k: v for k, v in os.environ.items() if not k.startswith(
+    env = {k: v for k, v in workspace_environment(repo).items() if not k.startswith(
         ("CARGO_", "RUSTC_", "RUSTFLAGS", "RUSTDOCFLAGS", "RUSTUP_TOOLCHAIN", "RUST_TEST_", "RAYON_")
-    ) and k not in ("RUSTC", "RUSTDOC", "CFLAGS", "CXXFLAGS", "LDFLAGS", "NODE_OPTIONS", "NODE_PATH")}
+    ) and k not in ("RUSTC", "RUSTDOC", "CFLAGS", "CXXFLAGS", "LDFLAGS", "NODE_OPTIONS", "NODE_PATH", "MOTESHIFT_BUILD_SOURCE")}
     env.update(CARGO_BUILD_JOBS=str(jobs), CARGO_HOME=str(cargo), CARGO_TARGET_DIR=str(target),
                CARGO_NET_OFFLINE="true", CARGO_TERM_COLOR="never", RUST_TEST_THREADS=str(jobs),
                RAYON_NUM_THREADS=str(jobs))
@@ -143,6 +183,11 @@ def timed(source: Path, env: dict, flags: list[str], action: str, scope: list[st
     compiled = re.findall(r"^\s*Compiling ([\w-]+) v", result.stdout, re.M)
     data = {"seconds": seconds, "compiled": len(compiled),
             "workspace": sorted({name for name in compiled if name.startswith("moteshift")})}
+    if action == "check":
+        checks = sorted(re.findall(r"^\s*Checking ([\w-]+) v(\S+)", result.stdout, re.M))
+        manifest = json.dumps(checks, separators=(",", ":")).encode("ascii")
+        data.update(checked=len(checks), check_set=hashlib.sha256(manifest).hexdigest(),
+                    checked_workspace=sorted({n for n, _ in checks if n.startswith("moteshift")}))
     if action == "test":
         data.update(test_summary(result.stdout))
     print(f"{stage} {seconds:.3f}s", file=sys.stderr, flush=True)
@@ -163,36 +208,31 @@ def clear_local_members(work: Path, source: Path, target: Path, env: dict, flags
 
 
 def one(repo: Path, commit: str, variant: str, run: int, jobs: int, dependencies: bool = False) -> dict:
-    registry = Path(os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))) / "registry"
     if platform.system() not in ("Darwin", "Windows"):
         raise ValueError("This desktop workload requires a native Mac or Windows checkout")
-    if not registry.is_dir():
-        raise ValueError("Missing local Cargo registry. Prime it before measuring.")
     with tempfile.TemporaryDirectory(prefix="mote-build-") as tmp:
         work = Path(tmp).resolve()
         source = checkout(repo, commit, work)
         if re.search(r"^\s*\[profile\.(?:dev|test)[.\]]", (source / "Cargo.toml").read_text(encoding="utf-8"), re.M):
             raise ValueError("Use the documented pre-optimization revision with no dev/test overrides")
         cargo, target = work / "cargo", work / "build"
-        env = environment(cargo, target, jobs)
-        # Copy the local cache without any user config, credentials or build output.
-        for sub in ("index", "cache", "src"):
-            shutil.copytree(registry / sub, cargo / "registry" / sub, symlinks=True)
+        env = environment(cargo, target, jobs, repo)
+        copy_registry(repo, cargo)
         flags = config(variant, env, source)
         compiler = fetch(["rustc", "-vV"], source, env)
         rust = compiler.splitlines()[0]
         triple = compiler.split("host: ")[1].splitlines()[0]
-        rec = {"schema": 3, "revision": commit, "variant": variant, "round": run,
+        rec = {"schema": 4, "revision": commit, "variant": variant, "round": run,
                "rustc": rust, "cargo": fetch(["cargo", "-V"], source, env), "host": triple,
                "os": platform.system(), "jobs": jobs, "registry": "preloaded-offline",
                "lock": hashlib.sha256((source / "Cargo.lock").read_bytes()).hexdigest()}
-        if not dependencies:
-            node = fetch(["node", "--version"], source, env) if (source / EDITOR).is_file() else "not-required"
-            deployment = env.get("MACOSX_DEPLOYMENT_TARGET", "default")
-            if not re.fullmatch(r"v\d+\.\d+\.\d+|not-required", node) or not re.fullmatch(
-                    r"\d+(?:\.\d+){0,2}|default", deployment):
-                raise ValueError("Unexpected build environment")
-            rec.update(node=node, deployment=deployment)
+        uses_node = not dependencies and (source / EDITOR).is_file()
+        node = fetch(["node", "--version"], source, env) if uses_node else "not-required"
+        deployment = env.get("MACOSX_DEPLOYMENT_TARGET", "default")
+        if not re.fullmatch(r"v\d+\.\d+\.\d+|not-required", node) or not re.fullmatch(
+                r"\d+(?:\.\d+){0,2}|default", deployment):
+            raise ValueError("Unexpected build environment")
+        rec.update(node=node, deployment=deployment, machine=platform.machine().lower())
         print(f"round {run} {variant} {commit[:12]} {triple} jobs={jobs}", file=sys.stderr, flush=True)
         times = {}
 
@@ -208,7 +248,7 @@ def one(repo: Path, commit: str, variant: str, run: int, jobs: int, dependencies
             warm = times["warm_dependencies"]
             if warm["compiled"] != 4 or warm["workspace"] != times["clean"]["workspace"] or len(warm["workspace"]) != 4:
                 raise ValueError("Unexpected build with cached dependencies")
-            rec.update(schema=2, steps=times)
+            rec.update(schema=5, steps=times)
             return rec
         step("noop")
         change(source / CORE, "    pub fn contains(&self, id: BatchId)",
@@ -232,6 +272,11 @@ def one(repo: Path, commit: str, variant: str, run: int, jobs: int, dependencies
         return rec
 
 
+def default_modes(system: str, machine: str) -> tuple[str, ...]:
+    apple_arm = system == "Darwin" and machine.lower() in ("arm64", "aarch64")
+    return tuple(mode for mode in MODES if mode != "lld" or apple_arm)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--revision", default="b4962b73288b629393d5eaec23884f5a57c6731a", help="trusted source commit")
@@ -242,10 +287,10 @@ def main() -> int:
     parser.add_argument("--first", type=int, default=1)
     parser.add_argument("--modes", nargs="+", choices=MODES)
     args = parser.parse_args()
-    apple_arm = platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64")
+    supported = default_modes(platform.system(), platform.machine())
     if args.modes is None:
-        args.modes = ["stock"] if args.dependencies else [m for m in MODES if m != "lld" or apple_arm]
-    if "lld" in args.modes and not apple_arm:
+        args.modes = ["stock"] if args.dependencies else list(supported)
+    if "lld" in args.modes and "lld" not in supported:
         parser.error("The ld64.lld experiment here targets Apple Silicon only.")
     if args.dependencies and args.modes != ["stock"]:
         parser.error("The paired cache experiment uses stock only.")

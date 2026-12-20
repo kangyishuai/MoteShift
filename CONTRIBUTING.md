@@ -29,6 +29,7 @@ Windows 将 `python3` 换为 `py -3 -X utf8`。工具脚本只依赖标准库。
 | `test` | 仓库工具的单元测试，正向与拒绝样例 |
 | `fast` | 日常离线反馈，检查格式、工作区所有目标并运行核心测试，提交前仍须 `check` |
 | `lean` | 可选离线调试构建，去掉第三方依赖的调试信息，使用独立目录 `target/lean` |
+| `lean-check` | 在相同精简目录检查工作区所有目标，不生成最终应用程序、不运行测试 |
 | `lean-test` | 在同一目录按相同配置运行整个工作区的默认功能测试。不会省掉编辑器联调和桌面单元测试 |
 | `rust` | 格式检查、Clippy、工作区测试与文档构建，使用锁文件 |
 | `m0` | 逐案输出离线回放计数，并运行当前系统原生工具的合成自测。没有硬件访问 |
@@ -58,4 +59,16 @@ Windows 将 `python3` 换为 `py -3 -X utf8`。工具脚本只依赖标准库。
 
 ## 日常迭代
 
-初次准备可先运行 `cargo fetch --locked`。离线迭代使用 `python3 -B tools/dev.py fast`。若缺少本机依赖，先在允许联网的环境准备依赖。要缩减第三方符号，可单独运行 `python3 -B tools/dev.py lean`。接着用 `python3 -B tools/dev.py lean-test` 复用这套依赖。如果需要跟进第三方代码调试，可直接使用普通 `cargo build --locked` 和 `cargo test --workspace --locked`。各命令用途与[构建耗时对照](docs/verification/build-performance.md)分开说明。提交、推送、CI 与发布没有快捷放行入口。
+初次准备可先运行 `cargo fetch --locked`。离线迭代使用 `python3 -B tools/dev.py fast`。若缺少本机依赖，先在允许联网的环境准备依赖。要缩减第三方符号，可单独运行 `python3 -B tools/dev.py lean`。接着用 `python3 -B tools/dev.py lean-test` 和 `python3 -B tools/dev.py lean-check` 复用这套依赖。
+
+只需定位到项目源码行时，可在这三个精简命令后都加 `--line-tables-only`。例如下面这组命令使用独立的 `target/lean-lines`，会少掉变量等调试信息。不同配置分别占用磁盘和首次构建时间，日常按调试需求选一种即可。
+
+```sh
+python3 -B tools/dev.py lean --line-tables-only
+python3 -B tools/dev.py lean-test --line-tables-only
+python3 -B tools/dev.py lean-check --line-tables-only
+```
+
+如果需要跟进第三方代码调试，可直接使用普通 `cargo build --locked` 和 `cargo test --workspace --locked`。各命令用途与[构建耗时对照](docs/verification/build-performance.md)分开说明。提交、推送、CI 与发布没有快捷放行入口。
+
+改动构建与测试流程前，先固定受信任的源代码提交、工具链和并发。用 [编译计时](tools/build_bench.py)和[复算工具](tools/build_report.py)检查同等工作量。需要比较日常命令的等待时间时使用[反馈计时](tools/feedback_bench.py)。后者只在临时检出运行，分别记录预热、各轮时间和测试范围，不以少跑测试换算编译提速。

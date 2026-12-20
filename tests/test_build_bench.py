@@ -1,13 +1,17 @@
 """Reject misleading performance comparisons. Never time the production checkout."""
 
 import copy
+import hashlib
 import math
 import io
 import os
 from pathlib import Path
+import stat
+import subprocess
 import sys
 import tempfile
 import tarfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -124,6 +128,142 @@ class Benchmarks(unittest.TestCase):
             bench.main()
         run.assert_not_called()
 
+    def test_report_defaults_follow_the_measured_host_including_older_records(self):
+        for platform, arch, count in (("Windows", "ARM64", 5), ("Darwin", "arm64", 6),
+                                      ("Darwin", "x86_64", 5), ("Darwin", None, 6)):
+            env = {"os": platform, "host": "aarch64-apple-darwin"}
+            if arch is not None:
+                env["machine"] = arch
+            with patch.object(sys, "argv", ["report", "fixture"]), patch.object(sys, "stdout", io.StringIO()), \
+                    patch.object(report, "load", return_value=[env]), \
+                    patch.object(report, "compare", return_value={}) as compare:
+                self.assertEqual(report.main(), 0)
+                self.assertEqual(compare.call_args.args[1], bench.MODES[:count])
+
+    def test_project_toolchain_and_offline_registry_are_consistent_but_isolated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            local = root / "local/tools"
+            (local / "rustup/toolchains").mkdir(parents=True)
+            cargo, target, original = root / "new", root / "build", local / "cargo"
+            registry = original / "registry"
+            for name in ("index", "cache", "src"):
+                (registry / name).mkdir(parents=True)
+                (registry / name / "crate").write_bytes(b"data")
+            (original / "config.toml").write_bytes(b"local")
+            (original / "credentials.toml").write_bytes(b"fixture")
+            (registry / "unrelated").write_bytes(b"fixture")
+            with patch.dict(os.environ, {"CI": "", "PATH": "runner", "CARGO_HOME": "outside",
+                                         "RUSTUP_HOME": "external", "MOTESHIFT_BUILD_SOURCE": "not-measured"}), \
+                    patch.object(dev, "ROOT", root):
+                env = bench.environment(cargo, target, 2, root)
+                self.assertEqual(dev.environment()["PATH"], env["PATH"])
+                self.assertEqual(dev.environment()["CARGO_HOME"], str(original))
+                self.assertEqual(env["CARGO_HOME"], str(cargo))
+                self.assertEqual(env["PATH"].split(os.pathsep)[0], str(original / "bin"))
+                self.assertEqual(env["RUSTUP_HOME"], str(local / "rustup"))
+                self.assertNotIn("MOTESHIFT_BUILD_SOURCE", env)
+                bench.copy_registry(root, cargo)
+                with self.assertRaisesRegex(ValueError, "fresh temporary"):
+                    bench.copy_registry(root, cargo)
+                self.assertEqual([x.name for x in cargo.iterdir()], ["registry"])
+                self.assertEqual(sorted(x.name for x in (cargo / "registry").iterdir()), ["cache", "index", "src"])
+                for name in ("index", "cache", "src"):
+                    src = registry / name / "crate"
+                    dest = cargo / "registry" / name / "crate"
+                    self.assertEqual(dest.read_bytes(), b"data")
+                    self.assertFalse(src.samefile(dest))
+                with patch.dict(os.environ, {"CI": "true"}):
+                    isolated = bench.environment(cargo, target, 2, root)
+                    self.assertEqual(isolated["PATH"], "runner")
+                    self.assertEqual(isolated["RUSTUP_HOME"], "external")
+                    self.assertEqual(dev.environment()["CARGO_HOME"], "outside")
+
+    def test_linked_registry_or_junction_is_rejected_without_touching_the_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "registry/index").mkdir(parents=True)
+            for entry in (SimpleNamespace(st_mode=stat.S_IFLNK),
+                          SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                          SimpleNamespace(st_mode=stat.S_IFIFO)):
+                # The temporary destination is absent. lstat on the registry or first child is simulated.
+                original = Path.lstat
+
+                def inspect(path, *args, **kwargs):
+                    if path == root / "registry/index":
+                        return entry
+                    return original(path, *args, **kwargs)
+
+                with patch.object(bench, "workspace_environment", return_value={"CARGO_HOME": str(root)}), \
+                        patch.object(Path, "lstat", inspect), patch.object(bench.shutil, "copy2") as copy_file, \
+                        self.assertRaises(ValueError):
+                    bench.copy_registry(root, root / "fresh")
+                self.assertFalse((root / "fresh").exists())
+                self.assertTrue((root / "registry/index").is_dir())
+                copy_file.assert_not_called()
+
+    def test_check_and_compile_are_separate_and_repeated_versions_count(self):
+        def observed(lines):
+            done = subprocess.CompletedProcess([], 0, stdout="\n".join(lines))
+            with patch.object(bench.subprocess, "run", return_value=done), patch.object(sys, "stderr", io.StringIO()), \
+                    patch.object(bench.time, "perf_counter_ns", side_effect=[0, 1000000000]):
+                return bench.timed(Path("."), {}, [], "check", [], "synthetic")
+
+        lines = ["    Checking dep v1.0", "    Checking moteshift-core v0.1.0 (test)",
+                 "   Compiling dep v1.0", "    Checking dep v1.0"]
+        result = observed(lines)
+        self.assertEqual(result, observed(reversed(lines)))
+        self.assertEqual((result["checked"], result["compiled"]), (3, 1))
+        self.assertEqual((result["checked_workspace"], result["workspace"]), (["moteshift-core"], []))
+        self.assertNotEqual(result["check_set"], observed(lines[1:])["check_set"])
+        self.assertNotEqual(result["check_set"], observed(["    Checking dep v1.1", *lines[1:]])["check_set"])
+        self.assertEqual(observed([])["check_set"], hashlib.sha256(b"[]").hexdigest())
+
+    def test_paired_cache_observations_keep_machine_and_deployment_fixed(self):
+        records = report.load([bench.ROOT / "docs/verification/build-cache-samples.jsonl"])
+        for sample in records:
+            sample.update(schema=5, os="Darwin", deployment="14.0", machine="arm64", node="not-required")
+        report.cache_comparison(records, 4)
+        for key, value in (("deployment", "13.0"), ("machine", "x86_64"), ("schema", 2), ("os", "Windows")):
+            changed = copy.deepcopy(records)
+            changed[-1][key] = value
+            with self.assertRaises(ValueError):
+                report.cache_comparison(changed, 4)
+        records[0]["steps"]["clean"]["compiled"] += 1
+        with self.assertRaises(ValueError):
+            report.cache_comparison(records, 4)
+
+    def test_warm_checks_are_empty_and_first_checks_cover_the_same_packages(self):
+        samples = report.load([bench.ROOT / "docs/verification/build-current.jsonl"])
+        for row in samples:
+            row.update(schema=4, machine="arm64", os="Darwin")
+            jobs = row["steps"]["check"]
+            stock = row["variant"] == "stock"
+            jobs.update(checked=5 if stock else 6, checked_workspace=sorted(set(MEMBERS) - set(jobs["workspace"])),
+                        check_set=("1" if stock else "2") * 64)
+            row["steps"]["check_warm"].update(checked=0, checked_workspace=[],
+                                              check_set=hashlib.sha256(b"[]").hexdigest())
+        got = self.compare(samples)["first_check"]
+        self.assertEqual(got["stock"]["workspace"], ["moteshift-platform"])
+        self.assertEqual(got["deps"]["checked_workspace"], sorted(MEMBERS))
+        for stage, key, value in [
+            ("check", "checked", 0), ("check", "checked", 4), ("check", "checked", True),
+            ("check", "checked_workspace", []), ("check", "checked_workspace", sorted(MEMBERS * 2)),
+            ("check", "checked_workspace", sorted(MEMBERS[:2])), ("check", "compiled", 3),
+            ("check", "check_set", "3" * 64), ("check", "check_set", "x" * 64),
+            ("check_warm", "checked", 1), ("check_warm", "checked_workspace", ["moteshift"]),
+            ("check_warm", "check_set", "2" * 64)
+        ]:
+            changed = copy.deepcopy(samples)
+            changed[-1]["steps"][stage][key] = value
+            with self.subTest(stage=stage, key=key), self.assertRaises(ValueError):
+                self.compare(changed)
+        for key, value in (("machine", "x86_64"), ("machine", None), ("machine", "arm 64"), ("schema", 3)):
+            changed = copy.deepcopy(samples)
+            changed[0][key] = value
+            with self.assertRaises(ValueError):
+                self.compare(changed)
+
     def test_editor_build_inputs_follow_the_measured_revision(self):
         def archive(command, **options):
             path = Path(command[command.index("-o") + 1])
@@ -212,6 +352,30 @@ class Benchmarks(unittest.TestCase):
         self.assertEqual(measured["steps"]["clean"]["deps"]["reduction_pct"], 10.62)
         self.assertEqual(measured["steps"]["tests"]["deps"]["reduction_pct"], 12.87)
 
+    def test_six_profiles_and_dependency_pairs_recompute_on_the_same_client(self):
+        folder = bench.ROOT / "docs/verification"
+        records = report.load([folder / "build-client.jsonl"])
+        cached = report.load([folder / "build-client-cache.jsonl"])
+        result = report.compare(records, bench.MODES, 4)
+        reuse = report.cache_comparison(cached, 4)
+        self.assertEqual(len(records), 24)
+        self.assertEqual([(r["round"], r["variant"]) for r in records],
+                         [(i, v) for i in range(1, 5) for v in (bench.MODES if i % 2 else reversed(bench.MODES))])
+        self.assertEqual(result["tests"], {"tests": 510, "tests_warm": 510, "core_tests_warm": 72})
+        self.assertTrue(all(r["steps"][stage]["ignored"] == 0 for r in records for stage in report.TESTS))
+        self.assertEqual(result["steps"]["clean"]["deps"]["reduction_pct"], 6.94)
+        self.assertEqual(result["steps"]["clean"]["line"]["reduction_pct"], 11.24)
+        self.assertEqual(result["steps"]["check_warm"]["line"]["reduction_pct"], -5.88)
+        self.assertEqual(reuse["reduction_pct"], 83.96)
+        for row in [*records, *cached]:
+            self.assertEqual(row["revision"], "6ada9c864ba5e5f3346ea4d59ffda8998663ed8e")
+            self.assertEqual(row["steps"]["clean"]["compiled"], 164)
+            for k in ("host", "machine", "os", "jobs", "lock", "rustc", "cargo", "deployment", "registry"):
+                self.assertEqual(row[k], records[0][k])
+        for mode, work in result["first_check"].items():
+            expected = (0, 142) if mode in ("deps", "none", "line") else (16, 130)
+            self.assertEqual((work["compiled"], work["checked"]), expected)
+
     def test_lean_matches_measured_dependency_settings(self):
         with patch.object(dev, "run") as runner:
             dev.lean()
@@ -230,6 +394,40 @@ class Benchmarks(unittest.TestCase):
         self.assertEqual(build.kwargs, test.kwargs)
         self.assertEqual(build.args[:5], test.args[:5])
         self.assertEqual(test.args[5:], ("test", "--workspace", "--locked", "--offline"))
+
+    def test_line_tables_reuse_one_separate_cache_and_match_the_measured_profile(self):
+        with patch.object(dev, "run") as calls:
+            for action in ("build", "test", "check"):
+                dev.lean(action, line_tables_only=True)
+            dev.lean("check")
+        flags = bench.config("line", {}, bench.ROOT)
+        for step, action in zip(calls.call_args_list[:3], ("build", "test", "check")):
+            args = list(step.args)
+            self.assertEqual(args[1:1+len(flags)], flags)
+            scope = ["--workspace"] + (["--all-targets"] if action == "check" else [])
+            self.assertEqual(args[1+len(flags):], [action, *scope, "--locked", "--offline"])
+            self.assertEqual(Path(step.kwargs["extra"]["CARGO_TARGET_DIR"]), bench.ROOT / "target/lean-lines")
+        normal = calls.call_args_list[3]
+        self.assertEqual(list(normal.args[1:5]), bench.config("deps", {}, bench.ROOT))
+        self.assertEqual(normal.args[5:], ("check", "--workspace", "--all-targets", "--locked", "--offline"))
+        self.assertEqual(Path(normal.kwargs["extra"]["CARGO_TARGET_DIR"]), bench.ROOT / "target/lean")
+
+    def test_symbol_flag_cannot_decrease_normal_gate_coverage(self):
+        for task in ("check", "pre-push", "rust", "fast", "release-check"):
+            with patch.object(sys, "argv", ["dev", task, "--line-tables-only"]), \
+                    patch.object(sys, "stderr", io.StringIO()), patch.object(dev, "run") as run, \
+                    patch.object(dev, "verify") as verify, patch.object(dev.history, "check") as history, \
+                    self.assertRaises(SystemExit) as error:
+                dev.main()
+            self.assertEqual(error.exception.code, 2)
+            run.assert_not_called()
+            verify.assert_not_called()
+            history.assert_not_called()
+        for task, action in (("lean", "build"), ("lean-test", "test"), ("lean-check", "check")):
+            with patch.object(sys, "argv", ["dev", task, "--line-tables-only"]), \
+                    patch.object(sys, "stdout", io.StringIO()), patch.object(dev, "lean") as lean:
+                self.assertEqual(dev.main(), 0)
+                lean.assert_called_once_with(action, line_tables_only=True)
 
     def test_fast_does_not_change_full_gates(self):
         with patch.object(dev, "run") as run:
