@@ -18,6 +18,7 @@ import zipfile
 
 import dev
 import icon
+import idle_report
 from release import file_hash
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -223,9 +224,16 @@ def check_contents(archive: Path, expected: dict[str, tuple[int, str]]) -> None:
             raise ValueError("Package CRC mismatch")
 
 
+def validate_wait(seconds: int | None) -> None:
+    if seconds is not None and (type(seconds) is not int or not 5 <= seconds <= 86400):
+        raise ValueError("Use 5 to 86400 idle seconds per mode")
+
+
 def verify_copy(archive: Path, app: Path, expected: dict[str, tuple[int, str]], debug: bool,
-                source: str | None = None) -> None:
-    """Unpack into a new path. Never run a changed or unverified copy."""
+                source: str | None = None, reopen_after: int | None = None) -> dict[str, list[dict]]:
+    """Unpack into a new path. Keep counters only for two complete, unchanged trials."""
+    validate_wait(reopen_after)
+    digest = file_hash(archive)
     check_contents(archive, expected)
     with tempfile.TemporaryDirectory(prefix="mote check ", dir=archive.parent.parent) as raw:
         root = Path(raw)
@@ -235,13 +243,38 @@ def verify_copy(archive: Path, app: Path, expected: dict[str, tuple[int, str]], 
             with zipfile.ZipFile(archive) as package:
                 package.extractall(root)
         copy = root / app.name
-        if list(root.iterdir()) != [copy] or inventory(copy) != expected:
-            raise ValueError("Unpacked files differ from the verified development bundle")
-        check_binary(copy, debug)
-        smoke(copy / PROGRAMS[app.name], debug, source)
+        def intact() -> None:
+            if (list(root.iterdir()) != [copy] or inventory(copy) != expected
+                    or archive.is_symlink() or not archive.is_file() or file_hash(archive) != digest):
+                raise ValueError("Unpacked files or ZIP differ from the verified development bundle")
+            check_binary(copy, debug)
+
+        intact()
+        program = copy / PROGRAMS[app.name]
+        smoke(program, debug, source)
+        intact()
+        if reopen_after is None:
+            return {}
+        trials = {}
+        for name, mode in (("regular", "--cycle-test"), ("light", "--split-cycle-test")):
+            # Worker diagnostics stay separate from product counters. Only run
+            # the just-verified copy, never an executable path supplied by a user.
+            with tempfile.TemporaryDirectory(prefix="mote cycles ") as cwd:
+                run = checked(program.resolve(strict=True), mode, str(reopen_after), "--reopen",
+                              cwd=Path(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=reopen_after + 1260)
+            intact()
+            rows = idle_report.decode(run.stdout)
+            result = idle_report.reopen_trial(rows, light=name == "light", seconds=reopen_after)
+            if result["metric"] != ("physical-footprint" if copy.name == MAC else "private-commit"):
+                raise ValueError("Unexpected memory measure for the development host")
+            trials[name] = rows
+        return trials
 
 
-def package(app: Path, archive: Path, debug: bool, source: str | None = None) -> None:
+def package(app: Path, archive: Path, debug: bool, source: str | None = None,
+            reopen_after: int | None = None) -> tuple[dict, str, dict[str, list[dict]]]:
+    validate_wait(reopen_after)
     expected = inventory(app)
     check_binary(app, debug)
     smoke(app / PROGRAMS[app.name], debug, source)
@@ -252,17 +285,42 @@ def package(app: Path, archive: Path, debug: bool, source: str | None = None) ->
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as stream:
         for name in sorted(expected):
             stream.write(app.parent / name, name)
-    verify_copy(archive, app, expected, debug, source)
-    if inventory(app) != expected:
+    digest = file_hash(archive)
+    trials = verify_copy(archive, app, expected, debug, source, reopen_after)
+    if inventory(app) != expected or file_hash(archive) != digest:
         raise ValueError("Program changed while packaging")
-    print(f"Verified {len(expected)} files, architecture and all launch checks after extraction.")
+    return expected, digest, trials
+
+
+def confirm_delivery(app: Path, archive: Path, expected: dict, digest: str,
+                     files: dict[Path, bytes], debug: bool) -> None:
+    """Do not mint a fresh checksum for files changed since extraction."""
+    folder = archive.parent
+    evidence = folder / "reopen"
+    names = {app, archive, folder / "SHA256SUMS"}
+    counters = {p for p in files if p.parent == evidence}
+    if counters:
+        names.add(evidence)
+        if evidence.is_symlink() or not evidence.is_dir() or set(evidence.iterdir()) != counters:
+            raise ValueError("Evidence directory changed before delivery")
+    if (folder.is_symlink() or set(folder.iterdir()) != names or inventory(app) != expected
+            or archive.is_symlink() or not archive.is_file() or file_hash(archive) != digest):
+        raise ValueError("Program or archive changed before delivery")
+    for path, data in files.items():
+        if (path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1
+                or path.stat().st_size != len(data) or path.read_bytes() != data):
+            raise ValueError("Verified counters or checksum changed before delivery")
+    check_binary(app, debug)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--debug", action="store_true", help="use the debug profile for a fast local smoke build")
     parser.add_argument("--verify-only", action="store_true", help="exercise ZIP delivery in temporary storage, then discard")
+    parser.add_argument("--reopen-after", type=int, metavar="SECONDS",
+                        help="also test 30 hidden cycles, wait, then reopen once per mode on the unpacked program")
     args = parser.parse_args()
+    validate_wait(args.reopen_after)
     if sys.platform not in {"darwin", "win32"}:
         raise ValueError("Build on macOS arm64 or Windows x64")
     details = checked("rustc", "-vV", cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8").stdout
@@ -299,17 +357,47 @@ def main() -> int:
         staged.mkdir()
         app = app.rename(staged / app.name)
         archive = staged / f"MoteShift-{name}-{label}.zip"
-        package(app, archive, args.debug, source)
-        (staged / "SHA256SUMS").write_text(f"{file_hash(archive)}  {archive.name}\n", encoding="utf-8")
-        if base is None:
-            print("Temporary ZIP verified. No bundle saved or published.")
-            return 0
+        final = None
+        program = app / PROGRAMS[app.name]
+        built = file_hash(program)
+        if base is not None:
+            stem = f"{label}-{profile}-{built[:10]}"
+            if args.reopen_after is not None:
+                # Separate experiments can share the same binary. Keep every pair.
+                stem += f"-reopen-{args.reopen_after}s-{scratch.name.removeprefix('mote-build-')}"
+            final = base / stem
+            if final.exists() or final.is_symlink():
+                raise ValueError(f"Already built. Kept the previous folder intact: {final}")
+        expected, digest, trials = package(app, archive, args.debug, source, args.reopen_after)
+        if expected[program.relative_to(staged).as_posix()][1] != built:
+            raise ValueError("Packaged program differs from the selected build")
+        files = {staged / "SHA256SUMS": f"{digest}  {archive.name}\n".encode("utf-8")}
+        report = None
+        if args.reopen_after is not None:
+            report = idle_report.compare_reopens(trials["regular"], trials["light"], args.reopen_after)
+            if base is not None:
+                evidence = staged / "reopen"
+                evidence.mkdir()
+                for name in ("regular", "light"):
+                    text = "".join(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n"
+                                   for row in trials[name])
+                    files[evidence / f"{name}.jsonl"] = text.encode("utf-8")
+        for path, data in files.items():
+            with path.open("xb") as output:
+                output.write(data)
         if commit and checkout() != commit:
             raise ValueError("Source checkout changed during packaging. Build again from the intended revision.")
-        final = base / f"{label}-{profile}-{file_hash(app / PROGRAMS[app.name])[:10]}"
-        if final.exists() or final.is_symlink():
-            raise ValueError(f"Already built. Kept the previous folder intact: {final}")
-        staged.rename(final)
+        confirm_delivery(app, archive, expected, digest, files, args.debug)
+        if final is not None:
+            if final.exists() or final.is_symlink():
+                raise ValueError(f"Already built. Kept the previous folder intact: {final}")
+            staged.rename(final)
+        print(f"Verified {len(expected)} files, architecture and all launch checks after extraction.")
+        if report:
+            print("Hidden host cycles only:", json.dumps(report, sort_keys=True))
+        if final is None:
+            print("Temporary ZIP verified. No bundle saved or published.")
+            return 0
         print(final / app.name)
         print(final / archive.name)
     return 0
@@ -318,6 +406,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, zipfile.BadZipFile, plistlib.InvalidFileException,
+    except (OSError, ValueError, TypeError, RecursionError, zipfile.BadZipFile, plistlib.InvalidFileException,
             subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         sys.exit(f"STOP: {exc}")

@@ -24,12 +24,16 @@ def unique(pairs: list) -> dict:
     return result
 
 
-def load(path: Path) -> list[dict]:
-    """Reject unexpected output, including additional free-text fields."""
-    if path.stat().st_size > 128 * 1024:
+def decode(raw: bytes) -> list[dict]:
+    """Use the same bounded UTF-8 input for packaged trials and saved counters."""
+    if len(raw) > 128 * 1024:
         raise ValueError("unexpected file size")
-    return [json.loads(line, object_pairs_hook=unique)
-            for line in path.read_text(encoding="utf-8").splitlines()]
+    return [json.loads(line, object_pairs_hook=unique) for line in raw.decode("utf-8").splitlines()]
+
+
+def load(path: Path) -> list[dict]:
+    with path.open("rb") as source:
+        return decode(source.read(128 * 1024 + 1))
 
 
 def counter(n: object) -> bool:
@@ -68,11 +72,14 @@ def trial(rows: list[dict], *, light: bool, seconds: int) -> dict:
     metric = None
     previous_cpu = previous_ms = 0
     last = None
+    opened_ms = None
     samples = {}
     for row, (stage, index) in zip(rows, phases):
         metric, cpu, ms, idle = sample(row, stage, index, metric, previous_cpu, previous_ms)
         previous_cpu, previous_ms = cpu, ms
         if stage in ("baseline", "open"):
+            if stage == "open":
+                opened_ms = ms
             if idle is not None:
                 raise ValueError("no idle interval while open")
             continue
@@ -85,6 +92,10 @@ def trial(rows: list[dict], *, light: bool, seconds: int) -> dict:
                 raise ValueError("impossible interval between window closes")
             if ms - idle + 2 < rows[0]["elapsed_ms"]:
                 raise ValueError("close predates the baseline")
+            if opened_ms is not None and ms - idle + 2 < opened_ms:
+                raise ValueError("close predates its open sample")
+            if last and ms - idle + 2 < last["elapsed_ms"]:
+                raise ValueError("close predates the previous host measurement")
             last = row
             continue
         if not last or abs((ms - idle) - (last["elapsed_ms"] - last["idle_ms"])) > 2:
@@ -163,9 +174,16 @@ def reopen_trial(rows: list[dict], *, light: bool, seconds: int) -> dict:
         durations.append(end - start)
         previous_end = end
     controls = sorted(durations[:-1])
+
+    def rank(percent: int) -> float:
+        # Nearest rank among cycles 2..30 only. The last cycle stands alone.
+        position = (len(controls) * percent + 99) // 100
+        return controls[position - 1] / 1000
+
     result["reopen"] = {
         "total_closes": CYCLES + 1, "controls": len(controls),
-        "control_min_ms": controls[0] / 1000, "control_median_ms": controls[len(controls) // 2] / 1000,
+        "control_min_ms": controls[0] / 1000, "control_median_ms": rank(50),
+        "control_p95_ms": rank(95), "control_p99_ms": rank(99),
         "control_max_ms": controls[-1] / 1000, "actual_idle_ms": waited / 1000,
         "post_idle_cycle_ms": durations[-1] / 1000,
     }
