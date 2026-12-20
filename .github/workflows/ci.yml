@@ -60,6 +60,17 @@ jobs:
       - name: Use the desktop deployment target for all macOS builds
         if: runner.os == 'macOS'
         run: echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+      # The hosted Linux Node can be world-writable. Do not relax the
+      # application check or modify the runner's shared installation.
+      - name: Stage verified Linux Node in this job
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 90 \
+            https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz \
+            -o "$RUNNER_TEMP/node-v24.22.3-linux-x64.tar.xz"
+          python -B tools/ci_node.py
       - name: Inspect toolchain
         run: python -B tools/dev.py doctor
       - name: Verify specification, tooling and Rust workspace

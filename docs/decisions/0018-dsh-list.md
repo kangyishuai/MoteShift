@@ -23,3 +23,9 @@
 ## 验证与回退
 
 自写的[合成宿主](../../crates/moteshift/tests/support/session_list.js)只在空白测试目录运行。覆盖正常翻页、权限请求、重号、无匹配、追加异常、取消与改动程序。未启动真实 DSH 或接触用户会话。仍需核对所用版本、环境、插件影响、权限与真实目录表示。异常时撤销本机配置变量后重启。必要时回退此变更，保留原先登记、窗口和兼容提示。无数据库迁移。
+
+## CI 的程序条件
+
+在 [Linux 检查](https://github.com/kangyishuai/MoteShift/pull/54)中，预装 Node 允许其他用户写入，启动前被拒绝。保留这一限制。Linux 作业单独下载 [Node.js 24.22.3](https://nodejs.org/en/blog/release/v24.22.3) 的官方 x64 压缩包，先验 SHA-256，仅提取一个普通文件至本次作业的私有临时目录。Node 采用 MIT 许可，其组合的第三方组件遵循[随附声明](https://github.com/nodejs/node/blob/v24.22.3/LICENSE)。下载与解压只增加 Linux CI 的时间和流量。没有安装到开发机或打入应用。
+
+Windows 向子程序传递普通绝对路径，启动前再规范化并比对原目标。Rust [规范化路径](https://doc.rust-lang.org/std/fs/fn.canonicalize.html)可能带有扩展前缀，不能直接假定每个外部程序都接受相同写法。

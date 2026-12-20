@@ -55,6 +55,19 @@ fn display(p: &Path) -> Result<&str> {
     Ok(s)
 }
 
+// Windows canonicalization may produce a verbatim path that is not
+// portable as a Node argument. The ordinary spelling must resolve to
+// exactly the same object before using it for the CLI, cwd or DSH_HOME.
+fn command_path(path: &Path) -> Result<PathBuf> {
+    let name = display(path)?;
+    #[cfg(windows)]
+    let name = name.replace('/', "\\");
+    let child = PathBuf::from(name);
+    if !local_path(&child) || !fs::canonicalize(&child).is_ok_and(|p| p == path) {
+        return Err(CHANGED);
+    }
+    Ok(child)
+}
 fn directory(input: &Path, reason: &'static str) -> Result<PathBuf> {
     if !local_path(input) {
         return Err(reason);
@@ -82,7 +95,9 @@ impl FileIdentity {
         child: &str,
         read: impl FnOnce(&fs::File) -> Result<T>,
     ) -> Result<(Self, T)> {
-        let path = root.join(child);
+        let path = child
+            .split('/')
+            .fold(root.to_path_buf(), |base, part| base.join(part));
         if path.is_symlink()
             || !path.is_file()
             || fs::canonicalize(&path).ok().as_ref() != Some(&path)
@@ -236,18 +251,18 @@ impl Installation {
         }
         Ok(())
     }
-    fn command(&self) -> Command {
+    fn command(&self) -> Result<Command> {
         let mut child = self.node.base();
         child
-            .arg(&self.entry.path)
+            .arg(command_path(&self.entry.path)?)
             .args(["--profile", "acp"])
-            .current_dir(&self.workspace)
-            .env("DSH_HOME", &self.home)
+            .current_dir(command_path(&self.workspace)?)
+            .env("DSH_HOME", command_path(&self.home)?)
             .env("NO_COLOR", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        child
+        Ok(child)
     }
 }
 /// A transient proposal to launch exactly one trusted server and list the
@@ -319,7 +334,7 @@ impl Query {
     ) -> Result<Record> {
         self.current(db, gate)?;
         let dir = display(&self.selected.workspace)?;
-        let mut host = transport::Host::start(self.selected.command(), read, gate)?;
+        let mut host = transport::Host::start(self.selected.command()?, read, gate)?;
         let result = list::lookup(&self.task.entry.reference, dir, |request| {
             self.current(db, gate)?;
             host.exchange(request)
@@ -479,7 +494,13 @@ mod tests {
                 job.join().map_err(|_| "canceller")?;
                 assert_eq!(result.err(), Some(CHANGED));
             }
-            assert_eq!(result.is_ok(), case == "read", "case {case}");
+            assert_eq!(
+                result.is_ok(),
+                case == "read",
+                "case {case}, stage {:?}, methods {}",
+                result.err(),
+                fs::read_to_string(&calls).map_or(0, |v| v.lines().count())
+            );
             if case.starts_with("missing") {
                 assert_eq!(result.err() == Some(list::NO_MATCH), case == "missing");
             }
