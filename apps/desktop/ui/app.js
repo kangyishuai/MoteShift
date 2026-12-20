@@ -231,6 +231,7 @@ function render(){
         bindWindowRows($$('#page [data-action=chooseWindow]'),peers.choices,'pos',true);
         restoreRoute(routeEdit);
     }
+    if(!state.locked&&page==='home')bindHomeHints();
     if(!state.locked&&page==='remote'){paintInventory();paintKeyChanges(true);freezeKeyInputs();}
     if(!state.locked && page==='windows')renderWindows();
     if(!state.locked&&page==='voice'){restoreEditor(previous);if(cleanupRead)paintCleanupCheck();}
@@ -313,7 +314,7 @@ function home(){
         '<section class="panel"><div class="spread"><h2>当前草稿</h2>'+jump('voice',state.draft?'继续编辑':'新建草稿')+'</div><p class="small">'+
         h(state.private?'隐私模式下不显示摘要':reconciliation?.query.operation==='clear_draft'?'清空结果待核对，请回语音草稿查看。':state.draft?state.draft.slice(0,92):'这里会保留本次使用中的文字。')+'</p></section></div>'+
         '<section class="panel"><div class="spread"><h2>遥控器</h2>'+hardwareBadge()+'</div>'+handset()+
-        '<div class="keyhelp"><h3>'+h(positionNames[chosen])+'</h3><p>点按图上的键，查看它的可用操作</p>'+jump('remote','编辑键位')+'</div></section></div>';
+        '<div class="keyhelp" id="homeKeyHelp"><h3></h3><p></p>'+jump('remote','编辑键位')+'</div></section></div>';
 }
 function remote(){
     const p=state.preferences;
@@ -710,6 +711,7 @@ window.addEventListener('blur',()=>{
     leaveLayer();keySource=null;keyScope='global';lastBindings=null;sourceChange++;
     trimKeyChanges();
     if(clearProfile&&page==='remote'&&!state.locked)render();
+    if(page==='home')refreshHomeHints(true);
     deckPress=null;pointPress=null;
     if(page==='pointer'&&dom.dialog.open)dismiss();
     if(page==='players'&&dom.dialog.open)dismiss();

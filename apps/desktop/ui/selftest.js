@@ -11,6 +11,7 @@ async function checkLocalView(){
         page=key;render();
         check($('h1')?.textContent===pages[key],'render-'+key);
         if(key==='home'||key==='remote')checkHandset(check,dom.page,'key');
+        if(key==='home')checkHomeHints(check);
         check($$('button[data-action]').every(b=>typeof actions[b.dataset.action]==='function'),'button-'+key);
     }
     check(state.asrStatus==='configured','guide-config');
@@ -1325,5 +1326,38 @@ function checkMeasuredPositions(check,run){
     }finally{
         page=before.page;device=before.device;run.hid=before.hid;run.origin=before.origin;
         refreshPractice();
+    }
+}
+
+function checkHomeHints(check){
+    const box=$('#homeKeyHelp'),caps=$$('#page .handset button');
+    const original={chosen,keySource,layer,preferences:state.preferences,private:state.private};
+    const spoken=b=>document.getElementById(b.getAttribute('aria-describedby'))?.textContent;
+    try{
+        for(const b of caps){
+            b.dispatchEvent(new Event('focus'));
+            const title=positionNames[b.dataset.key];
+            check(box.querySelector('h3').textContent===title&&b.title.startsWith(title)&&
+                spoken(b)===homeTapHint(b.dataset.key).spoken&&chosen===original.chosen,'home-hint-each-position');
+        }
+        const left=caps.find(b=>b.dataset.key==='left');
+        left.dispatchEvent(new Event('focus'));
+        const bindings={'global:left:tap':'agents','global:left:double':'windows'};
+        state.preferences={...state.preferences,bindings,double_ms:240};
+        refreshHomeHints();
+        check(spoken(left).includes('助手')&&box.textContent.includes('240 毫秒'),'home-hint-time');
+        keySource={id:'local',name:'example name',activation:'1'};
+        bindings['app-local:left:tap']='practice';
+        refreshHomeHints();
+        check(spoken(left).includes('练习按键')&&spoken(left).includes('应用专属')&&!box.textContent.includes(keySource.name),
+            'home-hint-app');
+        layer='voice';refreshHomeHints();
+        check(spoken(left).includes('语音草稿'),'home-hint-layer');
+        state.private=true;refreshHomeHints();
+        check(!box.textContent.includes('助手')&&spoken(left).includes('隐私模式'),'home-hint-private');
+    }finally{
+        chosen=original.chosen;keySource=original.keySource;layer=original.layer;
+        state.preferences=original.preferences;state.private=original.private;
+        refreshHomeHints(true);
     }
 }

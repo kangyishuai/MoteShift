@@ -39,7 +39,7 @@
 | B10 | 接入 | [有限步骤、延时、预演、取消](../../apps/desktop/src/actions.rs) | 真实应用副作用不可撤回，验证急停 | T03 T32 |
 | B11 | 延后 | [不执行任意用户脚本](../product/overview.md) | 权限、审计和终止条件另评 | T03 T32 T33 |
 | B12 | 有限 | [只读观察，主动打开前台面板](../../crates/moteshift-core/src/practice.rs) | Mac 旧实验独占被拒，后台组合仍禁用 | T05 T28 |
-| B13 | 接入 | [十三个位置与当前映射、临时层提示](../../apps/desktop/ui/layers.js) | 未检验按键不能标成可拦截 | T04 T28 |
+| B13 | 接入 | [主页逐键提示与当前映射](../../apps/desktop/ui/handset.js) | 未检验按键不能标成可拦截 | T04 T28 |
 
 ## C　听写和交付
 

@@ -104,6 +104,7 @@ function applyPreferenceReceipt(s,data,clearing){
     }
     state.preferences=data.preferences;state.recognizerPoint=data.recognizerPoint;
     state.asrStatus=data.asrStatus;state.revision=data.revision;
+    if(page==='home')refreshHomeHints();
     return true;
 }
 async function save(prefs,clearSession=false){
