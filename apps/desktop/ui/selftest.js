@@ -196,6 +196,12 @@ async function checkLocalView(){
     // interval stays outside the new observation until released.
     const stroke=(key,down,repeat=false)=>observePractice(new KeyboardEvent(down?'keydown':'keyup',{key,code:key,cancelable:true,repeat}),down);
     stroke('ArrowUp',true);stroke('ArrowUp',false);
+    const display=()=>$('#practiceFace .chosen')?.dataset.key;
+    check(!$('#practiceFace button')&&!$('#practiceFace [data-action]')&&$$('#practiceFace .keycap').length===13&&
+        $('#practiceFace').hasAttribute('inert'),'practice-passive-face');
+    check(display()==='up'&&practiceDisplay(simulated).count===1&&
+        $('#practiceSource').textContent.includes('窗口'),'practice-window-highlight');
+    checkPracticeDisplay(check);
     const previousId=simulated.id;
     simulated.waiting={kind:'start',run:++checkSerial,generation:inventoryVersion};
     stroke('ArrowRight',true);stroke('ArrowRight',false);stroke('ArrowDown',true);
@@ -204,7 +210,7 @@ async function checkLocalView(){
     const sampleWindow={press:0,pairs:0,held:false,repeats:0,orphan:0};
     windowPractice(sampleWindow,true,true);windowPractice(sampleWindow,false,false);
     check(!sampleWindow.pairs&&sampleWindow.orphan===1&&sampleWindow.repeats===1,'window-repeat');
-    const deviceEvent={type:'practice',run:simulated.waiting.run,epoch:'test-no-io',sequence:4,active:true,rows:[
+    const deviceEvent={type:'practice',run:simulated.waiting.run,epoch:'test-no-io',sequence:4,active:true,key:'right',rows:[
         {key:'right',press:1,pairs:0,held:true,orphan:0,repeats:1,hold:0}],
         summary:{pressed:1,paired:0,positions:0,missingDown:0,missingUp:1,repeats:1,long:0}};
     practiceEvent({...deviceEvent,run:previousId});
@@ -215,8 +221,13 @@ async function checkLocalView(){
     check(!simulated.window.up&&!simulated.window.down&&!$('#modalError').textContent&&simulated.hid===deviceEvent,'practice-no-crossing');
     stroke('ArrowDown',true);stroke('ArrowDown',false);
     check(simulated.window.down.pairs===1&&!simulated.window.down.orphan,'practice-next-press');
+    check(display()==='right'&&practiceDisplay(simulated).count===0&&!!$('#practiceFace .pressed')&&
+        $('#practiceSource').textContent.includes('遥控器'),'practice-ignore-keyboard');
     check(!simulated.waiting&&$('#keyOverview').textContent.includes('等待松开'),'practice-live');
+    stroke('ArrowLeft',true);
     simulated.waiting={kind:'stop',since:performance.now()};
+    stroke('ArrowLeft',false);
+    check(!simulated.window.left.held&&!simulated.window.left.pairs&&!simulated.ignore?.has('left'),'practice-stop-held-release');
     stroke('ArrowRight',true);stroke('ArrowRight',false);
     check(!simulated.window.right,'practice-no-window-after-stop');
     const terminal={...deviceEvent,sequence:5,active:false,reviewable:true};
@@ -226,6 +237,13 @@ async function checkLocalView(){
     practiceEvent({...terminal,run:simulated.id+1});
     check(!simulated.waiting&&simulated.hid===terminal&&$('#keyOverview').textContent.includes('缺松开')&&
         !$('#practiceReport').hidden,'practice-monotonic');
+    check(display()==='right'&&!$('#practiceFace .pressed')&&$('#practiceSource').textContent.includes('已停止'),'practice-stopped-highlight');
+    if(state.platform==='macos'){
+        const old=device;
+        device={...device,matched:true,read:false};refreshPractice();
+        check($('#practiceAccessTitle').textContent.includes('上一轮')&&$('#practiceReport').hidden,'practice-previous-permission');
+        device=old;refreshPractice();
+    }
     stroke('ArrowUp',true);
     check(simulated.navigation?.has('up')&&!simulated.window.up,'practice-post-stop-held');
     stroke('ArrowUp',false);
@@ -1101,4 +1119,25 @@ function checkHandset(check,root,action){
     check(centre.textContent===''&&
         pad.querySelectorAll('.ring button').length===5&&pad.querySelectorAll('.rocker button').length===2&&
         !pad.querySelector('.signal')&&!pad.querySelector('img'),'handset-controls');
+}
+
+function checkPracticeDisplay(check){
+    const five=['up','down','left','right','ok'];
+    // Independent subsets in the two columns. Repeat counts, other positions
+    // and presses without a release are not completed positions.
+    const row=(key,i,bits)=>({key,pairs:bits&(1<<i)?3:0,repeats:4,press:7,held:true});
+    for(let windowBits=0;windowBits<32;windowBits++){
+        const entries=Object.fromEntries(five.map((k,i)=>[k,row(k,i,windowBits)]));
+        const active={window:entries,last:'up'};
+        const expected=bits=>five.filter((_,i)=>bits&(1<<i)).length;
+        check(practiceDisplay(active).count===expected(windowBits),'practice-local-subset');
+        for(let deviceBits=0;deviceBits<32;deviceBits++){
+            const rows=five.map((k,i)=>row(k,i,deviceBits));
+            rows.push({key:'menu',pairs:4});
+            const pose=practiceDisplay({...active,hid:{rows,active:true}});
+            check(pose.count===expected(deviceBits)&&pose.key==='up'&&pose.held,'practice-distinct-columns');
+        }
+    }
+    check(!practiceDisplay({window:{},last:'power'}).key,'practice-power-never-observed');
+    check(practiceDisplay({window:{},hid:{uncertain:true}}).count===null,'practice-not-confirmed');
 }

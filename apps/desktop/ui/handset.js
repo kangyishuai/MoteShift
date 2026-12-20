@@ -13,14 +13,16 @@ function faceSymbol(name){
     return '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="'+
         (name==='tv'?1.55:2)+'" stroke-linecap="round" stroke-linejoin="round"><path d="'+facePaths[name]+'"/></svg>';
 }
-function handset(trial=false,selected=chosen){
+function handset(trial=false,selected=chosen,indicator=false){
     const key=name=>{
+        if(indicator)return '<span class="keycap" data-key="'+name+'">'+faceSymbol(name)+'</span>';
         const current=(trial||page==='remote')&&selected===name,label=h(positionNames[name]);
         return '<button type="button" data-action="'+(trial?'trialKey':'key')+'" data-key="'+name+
-            '" title="'+label+'" aria-label="'+label+'" aria-pressed="'+current+'" class="'+(current?'chosen':'')+'">'+
+            '" title="'+label+'" aria-label="'+label+'" aria-pressed="'+current+'" class="keycap'+(current?' chosen':'')+'">'+
             faceSymbol(name)+'</button>';
     };
-    return '<div class="remote-frame"><div role="group" aria-label="RC003 十三个实体位置" class="handset">'+
+    const attributes=indicator?'aria-hidden="true" inert':'role="group" aria-label="RC003 十三个实体位置"';
+    return '<div class="remote-frame"><div '+attributes+' class="handset">'+
         key('power')+key('voice')+'<div class="ring">'+['up','down','left','right','ok'].map(key).join('')+'</div>'+
         key('back')+key('home')+key('menu')+'<div class="rocker">'+key('volumeUp')+key('volumeDown')+'</div>'+key('tv')+
         '<svg class="contact-mark" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor">'+

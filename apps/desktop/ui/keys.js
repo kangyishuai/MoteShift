@@ -22,7 +22,7 @@ function captionForKey(n,active){
     if(n.hold)issues.push('长按 '+n.hold);
     return issues.join(' · ')||(n.pairs?'按放完整':'未收到');
 }
-function checkRows(){
+function checkRows(highlight){
     if(!checkRun)return '';
     const hid=checkRun.hid;
     const seen=keyOrder.filter((k,i)=>i<5||checkRun.window[k]||hid?.rows?.some(n=>n.key===k&&(n.press||n.orphan)));
@@ -30,7 +30,7 @@ function checkRows(){
         seen.map(k=>{
             const raw=hid?.rows?.find(v=>v.key===k),data=checkRun.window[k];
             const odd=data&&((data.press>data.pairs&&!data.held)||data.orphan||data.repeats);
-            return '<tr '+(checkRun.last===k?'class="latest"':'')+'><th scope="row">'+h(positionNames[k])+'</th>'+
+            return '<tr '+(highlight===k?'class="latest"':'')+'><th scope="row">'+h(positionNames[k])+'</th>'+
                 '<td>'+h(data?.pairs??0)+(odd?'<small>'+h(captionForKey(data,!hid||hid.active))+'</small>':'')+'</td>'+
                 '<td>'+h(raw?.pairs??'—')+'</td><td>'+h(captionForKey(raw,hid?.active))+'</td></tr>';
         }).join('')+'</tbody></table>';
@@ -60,6 +60,8 @@ function practiceAvailability(run){
     const limited=needsKeyAccess()&&!run.hid?.active&&!releaseBlocked;
     const busy=!!run.waiting||!!practiceRelease;
     hint.hidden=!limited;
+    if(limited)$('#practiceAccessTitle').textContent=run.hid?
+        '上一轮设备计数已停止，本轮未开始':'仅窗口计数，普通键盘也会计入';
     $('#keyOverview').hidden=limited&&!run.hid;
     for(const b of hint.querySelectorAll('button'))b.disabled=busy;
     action.textContent=releaseBlocked?'请先退出轻遥':practiceRelease?'正在确认停止':run.hid?.active?'停止并查看':
@@ -69,13 +71,40 @@ function practiceAvailability(run){
     preview.hidden=limited||releaseBlocked||!run.hid?.reviewable||run.hid.active||!!run.hid.uncertain||run.generation!==inventoryVersion;
     preview.disabled=busy;
 }
+// The live indicator follows exactly one column. A foreground keyboard
+// press can never light a device key, even with identical timing.
+function practiceDisplay(run){
+    const remote=!!run.hid;
+    if(releaseBlocked||run.hid?.uncertain)return {source:'未确认停止',key:null,count:null,held:false};
+    const get=k=>remote?run.hid.rows?.find(v=>v.key===k):run.window[k];
+    const count=keyOrder.slice(0,5).filter(k=>get(k)?.pairs>0).length;
+    const key=keyOrder.includes(run.last)&&get(run.last)?run.last:null;
+    const row=key&&get(key);
+    const held=!!row?.held&&(!remote||run.hid.active);
+    const source=remote?run.hid.active?'遥控器':'遥控器 · 已停止':'窗口';
+    return {source,key,count,held};
+}
+function paintPracticeFace(run){
+    const info=practiceDisplay(run);
+    for(const cap of $$('#practiceFace [data-key]')){
+        const current=cap.dataset.key===info.key;
+        cap.classList.toggle('chosen',current);
+        cap.classList.toggle('pressed',current&&info.held);
+    }
+    $('#practiceSource').textContent=info.source;
+    $('#practiceFive').textContent=info.count==null?'暂不可用':info.count+' / 5';
+    $('#practiceFive').setAttribute('aria-label',info.count==null?'计数待核对':
+        info.source+'，四个方向和中间确认中有 '+info.count+' 个位置收到了完整按放');
+    $('#practiceKey').textContent=info.count==null?'请退出轻遥':info.key?positionNames[info.key]+(info.held?' · 按住中':''):
+        run.hid&&!run.hid.active?'本轮已停止':run.waiting?.kind==='start'?'正在准备':'请轻按方向键';
+    return info.key;
+}
 function refreshPractice(){
     if(!checkRun||!$('#practice'))return;
-    const hid=checkRun.hid,key=checkRun.last;
-    $('#keyCounts').innerHTML=checkRows();
+    const hid=checkRun.hid,key=paintPracticeFace(checkRun);
+    $('#keyCounts').innerHTML=checkRows(key);
     $('#keyOverview').innerHTML=practiceOverview();
     const raw=hid?.rows?.find(v=>v.key===key);
-    $('#practiceKey').textContent=key?positionNames[key]:hid&&!hid.active?'本轮已停止':'请轻按方向键';
     $('#practiceHint').textContent=checkRun.hint;
     $('#deviceHint').textContent=(hid?.label||'仅观察窗口')+(raw?.duration!=null?' · 最近一次按住 '+raw.duration+' 毫秒':'');
     practiceAvailability(checkRun);
@@ -95,7 +124,13 @@ function observePractice(e,down){
     const held=checkRun.ignore??=new Set();
     if(held.has(key)||['start','stop','ending','discard'].includes(checkRun.waiting?.kind)){
         e.preventDefault();e.stopPropagation();
-        if(down)held.add(key);else held.delete(key);
+        if(down)held.add(key);
+        else{
+            held.delete(key);
+            // A release while stop is pending ends physical ownership,
+            // but is too late to complete a pair in the closed interval.
+            if(checkRun.window[key]?.held)checkRun.window[key].held=false;
+        }
         return true;
     }
     if(checkRun.hid&&!checkRun.hid.active||checkRun.navigation?.has(key)){
@@ -108,9 +143,16 @@ function observePractice(e,down){
     e.preventDefault();e.stopPropagation();
     const row=checkRun.window[key]??={held:false,pairs:0,press:0,repeats:0,orphan:0};
     windowPractice(row,down,e.repeat);
-    checkRun.last=key;
-    checkRun.hint=down?(e.repeat?'窗口收到连发':'窗口收到按下'):'窗口收到松开。没有触发动作。';
+    if(!checkRun.hid)checkRun.last=key;
+    checkRun.hint=checkRun.hid?'窗口收到「'+positionNames[key]+'」。图示只跟随遥控器报告。':
+        down?(e.repeat?'窗口收到连发':'窗口收到按下'):'窗口收到松开。没有触发动作。';
     refreshPractice();return true;
+}
+function closeWindowPresses(run){
+    for(const [key,row] of Object.entries(run.window)){
+        if(row.held)(run.ignore??=new Set()).add(key);
+        row.held=false;
+    }
 }
 function practiceEvent(data){
     if(data?.uncertain){releaseBlocked=true;notify('未确认释放遥控器，请退出轻遥',true);refreshPractice();}
@@ -142,13 +184,11 @@ function practiceEvent(data){
         clearTimeout(run.timeout);
         $('#practice')?.focus({preventScroll:true});
     }
-    if(data.key)run.last=data.key;else if(data.active)run.hint="仅计数，不触发自定义动作。";
+    if(data.key&&keyOrder.includes(data.key))run.last=data.key;
+    if(data.active)run.hint='图示只跟随遥控器报告，不触发自定义动作。';
     if(!data.active){
         if(data.uncertain){run.hint='未确认停止，请从托盘或菜单栏退出轻遥。';refreshPractice();return;}
-        for(const [key,row] of Object.entries(run.window)){
-            if(row.held)(run.ignore??=new Set()).add(key);
-            row.held=false;
-        }
+        closeWindowPresses(run);
         run.hint='已停止计数。两列只比较完整按放。';
         clearTimeout(run.expiry);
         run.expiry=setTimeout(()=>{
@@ -158,6 +198,12 @@ function practiceEvent(data){
         },Math.max(0,90000-(stopping==null?0:Math.max(0,performance.now()-stopping))));
     }
     refreshPractice();
+    if(start&&data.active){
+        const viewport=dom.dialog.querySelector('.dialog-body>.stack').getBoundingClientRect();
+        const pad=$('#practice').getBoundingClientRect();
+        if(pad.top<viewport.top||pad.bottom>viewport.bottom)
+            $('.practice-board').scrollIntoView({block:'start',inline:'nearest'});
+    }
 }
 function closePractice(){
     if(!checkRun)return;
@@ -222,17 +268,23 @@ function practice(){
     checkRun={id:++checkSerial,generation:null,hint:'只计数，不触发自定义动作。',window:{}};
     confirmDialog('练习按键',
         '<p class="alert">系统仍可能响应原键。请不要按电源和音量键。失焦或按 Esc 会停止。</p>'+
-        '<div id="practice" tabindex="0" class="panel inset" role="group" aria-label="按键练习区"><h2 id="practiceKey"></h2><p id="practiceHint" class="small" role="status"></p></div>'+
+        '<div class="practice-board"><div id="practiceFace" aria-hidden="true" inert>'+handset(false,null,true)+'</div>'+
+        '<div id="practice" tabindex="0" class="panel inset" role="group" aria-label="按键练习区">'+
+        '<div class="spread"><b><span class="key-source-intro">图示来源 · </span><span id="practiceSource"></span></b>'+
+        '<span title="上、下、左、右、中间确认各至少一次完整按放"><span class="key-source-intro">方向与确认 </span><span id="practiceFive"></span></span></div>'+
+        '<div role="status" aria-atomic="true"><h2 id="practiceKey"></h2><p id="practiceHint" class="small"></p></div></div>'+
+        '<div class="practice-detail stack">'+
         '<div class="spread key-trial"><div><b>设备核对</b><p id="deviceHint" class="small"></p></div><div class="actions">'+
-        btn('observeKeys','只读核对遥控器','','chip','id="practiceAction"')+
         btn('keyReport','预览设备计数','note','chip','id="practiceReport" hidden')+'</div></div>'+
-        '<div id="practiceAccess" class="tip stack" hidden><b>仅窗口计数，普通键盘也会计入</b>'+
+        '<div id="practiceAccess" class="tip stack" hidden><b id="practiceAccessTitle">仅窗口计数，普通键盘也会计入</b>'+
         '<p class="small">这份轻遥缺少输入监控权限。把访达中选中的应用拖入「输入监控」，由你确认授权。离开窗口会清空本页计数。</p>'+
         '<div class="actions">'+btn('help','在访达中显示轻遥','folder','chip','data-key="show_app"')+
         btn('help','打开输入监控','right','chip','data-key="read"')+'</div></div>'+
         '<div id="keyOverview" class="tip"></div><div id="keyCounts"></div>'+
-        '<p class="small">窗口与遥控器分别统计完整按放。设备观察最多 60 秒。点击停止后可单独预览设备计数。</p>',null,null);
-    refreshPractice();$('#practice').focus();
+        '<p class="small">图示仅显示位置，不能点击。设备观察最多 60 秒。停止后可单独预览设备计数。</p></div></div>',null,null);
+    dom.dialog.querySelector('.dialog-body>.actions').insertAdjacentHTML('afterbegin',
+        btn('observeKeys','只读核对遥控器','','primary','id="practiceAction"'));
+    refreshPractice();$('#practice').focus({preventScroll:true});
 }
 async function endFailedPractice(run,request){
     if(checkRun!==run||run.waiting!==request)return;
@@ -279,8 +331,9 @@ async function endFailedPractice(run,request){
             }
             run.hint=run.hid?'本次未开始，显示上一轮已停止的计数。':'未开始新一轮，保留原窗口计数。';
         }else{
-            run.hid=null;run.generation=null;
-            run.hint='本次未完成，已确认停止。仅统计窗口事件。';
+            closeWindowPresses(run);
+            run.last=null;run.hid=null;run.generation=null;
+            run.hint='已确认停止，未取得完整设备结果。仅保留窗口计数。';
         }
         run.waiting=null;refreshPractice();
     }catch{uncertain();}
@@ -295,7 +348,7 @@ async function recheckKeyAccess(run,afterFailure=false){
         if(!acceptInventory(current))return;
         paintInventory();
         if(checkRun!==run)return;
-        if(needsKeyAccess())run.hint='还没有读键权限。窗口计数已保留。';
+        if(needsKeyAccess())run.hint=run.hid?'还没有读键权限，显示上一轮已停止的结果。':'还没有读键权限。窗口计数已保留。';
         else if(!afterFailure)run.hint=device.matched?'可以开始新一轮。点击只读核对后再按键。':'请先核对连接。';
     }catch{
         if(checkRun===run)run.hint='未能核对权限，保留原有计数。';
