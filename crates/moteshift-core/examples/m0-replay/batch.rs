@@ -2,6 +2,9 @@ use super::{Counts, Result, increment};
 use moteshift_core::draft::{Book, Mode, Target, Ticket, WriteResult, Writer};
 
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
+    if setup == "outbox" {
+        return outbound(events);
+    }
     if setup == "local_receipt" {
         return local_receipt(events);
     }
@@ -226,5 +229,47 @@ fn local_receipt(events: &[&str]) -> Result<Counts> {
             _ => return Err("unknown local receipt event"),
         }
     }
+    Ok(counts)
+}
+
+fn outbound(events: &[&str]) -> Result<Counts> {
+    use moteshift_core::draft::outbox::{Outbox, Outcome};
+    let mut record = Outbox::default();
+    let mut first = None;
+    let mut current = None;
+    let mut counts = Counts::from([("sent", 0), ("settled", 0)]);
+    for event in events {
+        match *event {
+            "show" => {
+                if let Some(id) = record.preview() {
+                    first.get_or_insert(id);
+                    current = Some(id);
+                }
+            }
+            "confirm" | "rechecked" => {
+                if record.submit(current.ok_or("no review")?, *event == "rechecked") {
+                    increment(&mut counts, "sent");
+                }
+            }
+            "decline" => record.decline(current.ok_or("no current")?),
+            "stop" => record.stop(),
+            "ack" | "old_ack" | "refused" => {
+                let id = if *event == "old_ack" { first } else { current }.ok_or("no attempt")?;
+                let receipt = if *event == "refused" {
+                    Outcome::Refused
+                } else {
+                    Outcome::Stored
+                };
+                if record.settle(id, receipt) {
+                    increment(&mut counts, "settled");
+                }
+            }
+            _ => return Err("unknown delivery event"),
+        }
+    }
+    counts.insert(
+        "unknown",
+        usize::from(matches!(record.last(), Some((_, Outcome::Unknown)))),
+    );
     Ok(counts)
 }

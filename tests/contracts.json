@@ -1312,6 +1312,86 @@
       }
     },
     {
+      "id": "outbox-unknown",
+      "rule": "batch",
+      "scenario": "T27",
+      "context": "传送后丢回执，停止、重连、旧确认和迟到成功均不能再次传送",
+      "setup": "outbox",
+      "events": [
+        "show",
+        "confirm",
+        "stop",
+        "confirm",
+        "old_ack",
+        "show",
+        "confirm"
+      ],
+      "expect": {
+        "sent": 1,
+        "settled": 0,
+        "unknown": 1
+      }
+    },
+    {
+      "id": "outbox-rechecked",
+      "rule": "batch",
+      "scenario": "T27",
+      "context": "用户核对过未知结果后主动新建传送，旧成功不能代替本次的回执",
+      "setup": "outbox",
+      "events": [
+        "show",
+        "confirm",
+        "stop",
+        "show",
+        "rechecked",
+        "old_ack",
+        "ack",
+        "ack"
+      ],
+      "expect": {
+        "sent": 2,
+        "settled": 1,
+        "unknown": 0
+      }
+    },
+    {
+      "id": "outbox-cancelled",
+      "rule": "batch",
+      "scenario": "T09",
+      "context": "预览关闭后，同一请求确认和迟到回执均无效",
+      "setup": "outbox",
+      "events": [
+        "show",
+        "decline",
+        "confirm",
+        "ack"
+      ],
+      "expect": {
+        "sent": 0,
+        "settled": 0,
+        "unknown": 0
+      }
+    },
+    {
+      "id": "outbox-refused",
+      "rule": "batch",
+      "scenario": "T27",
+      "context": "对方明确拒绝，旧授权不能改成新动作",
+      "setup": "outbox",
+      "events": [
+        "show",
+        "confirm",
+        "refused",
+        "confirm",
+        "old_ack"
+      ],
+      "expect": {
+        "sent": 1,
+        "settled": 1,
+        "unknown": 0
+      }
+    },
+    {
       "id": "parcel-adopt-lost",
       "rule": "batch",
       "scenario": "T27",

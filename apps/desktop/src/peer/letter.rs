@@ -83,7 +83,7 @@ fn merge(local: &str, incoming: &str) -> Result<String> {
 }
 
 impl Peer {
-    fn contact(&self) -> Result<Value> {
+    pub(super) fn contact(&self) -> Result<Value> {
         let peer = self.pair.as_ref().ok_or(STALE)?.peer();
         Ok(
             json!({"name":peer.name(),"print":peer.fingerprint()?,"local":self.local.ok_or(STALE)?,

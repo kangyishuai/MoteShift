@@ -89,7 +89,7 @@
 |---|---|---|---|---|
 | F01 | 接入 | [发现、手动地址、双向配对和移除信任](../../crates/moteshift/src/link/identity.rs) | 两台真机换网络、错指纹及重装待验 | T26 |
 | F02 | 有限 | [显式切换对端与主动回到本机](../../apps/desktop/src/peer.rs) | 受一次会话、前台和闲置期限限制 | T27 |
-| F03 | 接入 | [收件区按次核对和本机追加](../decisions/0028-received-draft.md) | 对方需要确认，不自动写入其他应用 | T27 |
+| F03 | 接入 | [选区传送和收件区按次采用](../engineering/link.md) | 对方需要确认，不自动写入其他应用 | T27 |
 | F04 | 有限 | [逐次核对翻页与单次切窗](../engineering/link.md) | 仅传草稿禁止控制，未发送系统按键，UU 待验 | T27 |
 | F05 | 有限 | [单独核准的加密语音通路](../../crates/moteshift/src/link/wire/sound.rs) | 两端真实虚拟音频设备和首尾音待验 | T11 T27 |
 | F07 | 延后 | [不发网络唤醒指令](../product/overview.md) | 另评网卡、电源状态和授权方式 | T29 |
