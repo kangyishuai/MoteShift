@@ -31,7 +31,7 @@ const postNative=(type,data,retire)=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
     const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','peer_decline','segments_drop','history_drop','prompt_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_open_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop_letter','peer_letter_drop','peer_stop'].includes(type);
     if(!retire&&!['practice_stop','routine_stop','player_stop','speech_stop','emergency','lock','task_abort'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
-    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:['voice_adopt','voice_group_adopt','undo_draft','correct_apply','draft_check','draft','task_open_prepare','task_open_confirm','segments_review','segments_apply','voice_state','peer_letter_review','peer_adopt','peer_discard','peer_state','peer_stop_letter','peer_preview','peer_confirm'].includes(type)?6000:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
+    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:['voice_adopt','voice_group_adopt','undo_draft','correct_apply','draft_check','draft','save','private','resident_save','resident_status','task_open_prepare','task_open_confirm','segments_review','segments_apply','voice_state','peer_letter_review','peer_adopt','peer_discard','peer_state','peer_stop_letter','peer_preview','peer_confirm'].includes(type)?6000:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
     calls.set(id,{resolve,reject,timeout});
     window.ipc.postMessage(JSON.stringify({...data,inventory:inventoryVersion.toString(),type,seq:id}));
 });
@@ -213,6 +213,10 @@ function render(){
     const routeEdit=rememberRoute();
     const oldField=$('#editor'),previous=oldField?{value:oldField.value,start:oldField.selectionStart,end:oldField.selectionEnd}:null;
     cancelGestures();appearance();renderRail();
+    if(privacySwitch||clearingPreferences()&&page!=='settings'){
+        dom.page.innerHTML='<div id="waitingPrivacy" class="wrap" role="status">'+empty('lock','正在核对隐私设置','完成后会在这里显示最新内容。现在仍可以返回设置。')+'</div>';
+        return;
+    }
     let inner=locking?empty('lock','正在请求停止','等待本机确认，请勿继续操作。'):state.locked?empty('lock','轻遥已锁定','自定义动作和录音已暂停。系统仍可能响应遥控器原键。',lockedHelp()):
         ({home,remote,windows,agents,voice,settings,peer,routines,players,pointer,cable})[page]();
     dom.page.innerHTML='<div class="wrap">'+peerBanner()+layerMark()+inner+'</div>';
@@ -251,7 +255,7 @@ function go(key){
     dismiss();page=key;activeView++;
     if(page==='agents')installed={};
     render();dom.page.scrollTop=0;dom.page.focus({preventScroll:true});
-    if(state.locked)return;
+    if(state.locked||privacySwitch||clearingPreferences())return;
     if(page==='voice'||page==='agents')syncTemplate();
     if(page==='voice'&&state.private)void checkPrivateInput();
     if(page==='voice'&&!state.private){syncRecalled();void reconcileEditor();if(cleanupRead)void checkCleanup();else api('voice_state').then(voiceEvent).catch(report);}
@@ -266,38 +270,22 @@ function go(key){
 }
 let refreshCycle=0;
 async function refresh(){
-    const cycle=++refreshCycle,ctx=contextVersion,edit=userEdit;
+    const cycle=++refreshCycle,ctx=contextVersion,edit=userEdit,view=activeView,route=page,section=tab;
     const next=await api('snapshot');
-    const checked=next.locked?{}:await api('device').catch(()=>({}));
-    if(cycle!==refreshCycle||locking||ctx!==contextVersion||edit!==userEdit)return false;
-    if(state?.editorView!==next.editorView||state.private!==next.private||next.locked)forgetDraftRecovery();
+    const protectedView=next.locked||next.private&&!state?.private;
+    const current=()=>cycle===refreshCycle&&!locking&&ctx===contextVersion&&
+        (protectedView||edit===userEdit&&view===activeView&&route===page&&(route!=='settings'||section===tab));
+    if(!current())return false;
+    const checked=protectedView?{}:await api('device').catch(()=>({}));
+    if(!current())return false;
+    if((privacySwitch||clearingPreferences())&&!protectedView)return false;
+    const same=state&&state.editorView===next.editorView&&state.private===next.private&&!next.locked&&!state.locked;
+    const fields=same&&!next.private?settingsEdits(state.preferences):null;
+    if(!same)forgetDraftRecovery();
     restoreReload=false;state=next;acceptInventory(checked);
-    render();
+    render();restoreSettingsEdits(fields);
     return true;
 }
-async function save(prefs,clearSession=false){
-    endInventory();
-    if(livePrompt||liveOwner)leaveLive();
-    let updated;
-    try{updated=await api('save',{revision:state.revision,preferences:prefs,clear_session:clearSession,sourceActivation:keySource?.activation});}
-    catch(e){
-        if(clearSession){
-            forgetDraftRecovery();applySource(null);lastBindings=null;contextVersion++;userEdit++;state.draft='';state.undo=false;voiceStatus={phase:'idle'};clearTasks();peerClear();
-            try{state=await api('snapshot');}catch{state.locked=true;}
-            render();
-        }
-        throw e;
-    }
-    if(updated.private||updated.enforced||JSON.stringify(updated.preferences.private_apps)!==JSON.stringify(state.preferences.private_apps)){leaveLayer();keySource=null;keyScope='global';}
-    if(clearSession||updated.private!==state.private||updated.enforced!==state.enforced){
-        forgetDraftRecovery();contextVersion++;userEdit++;voiceStatus={phase:'idle'};hideBattery();clearTasks();peerClear();state=updated;
-    }else{
-        state.preferences=updated.preferences;state.recognizerPoint=updated.recognizerPoint;state.asrStatus=updated.asrStatus;state.revision=updated.revision;state.undo=updated.undo;state.edit=updated.edit;
-    }
-    if(!state.private&&['voice','settings'].includes(page))voiceEvent(await api('voice_state'));
-    render();notify('设置已保存');
-}
-const update=data=>save({...state.preferences,...data});
 function handset(trial=false,selected=chosen){
     const key=(name,ico=name)=>'<button type="button" data-action="'+(trial?'trialKey':'key')+'" data-key="'+name+'" title="'+h(positionNames[name])+'" aria-label="'+h(positionNames[name])+'" aria-pressed="'+(selected===name)+'" class="'+(selected===name?'chosen':'')+'">'+(name==='ok'?'OK':icon(ico,17))+'</button>';
     return '<div class="remote-frame"><div role="group" aria-label="RC003 十三个实体位置" class="handset '+(!trial&&device.matched?'connected':'')+'"><i class="signal"></i>'+
@@ -398,7 +386,7 @@ function residentSetting(){
     const note=typeof next!=='boolean'?'启动标记无法识别。保持普通常驻，不覆盖原文件。':
         next!==state.light?'完全退出轻遥后再打开，将使用'+(next?'轻量':'普通')+'常驻。':
         '轻量模式在工作区空闲时释放窗口进程。再次打开时会多等一会儿。';
-    return '<section class="panel"><div class="spread"><h2>关窗后</h2>'+badge(label)+'</div>'+
+    return '<section id="residentSetting" class="panel"><div class="spread"><h2>关窗后</h2>'+badge(label)+'</div>'+
       '<p class="small">'+h(note)+'</p>'+
       (typeof next==='boolean'?'<div class="actions end">'+btn('residence',next?'下次用普通模式':'下次用轻量模式','','chip',state.private?'disabled':'')+'</div>':'')+
       '<div class="row"><span class="body"><b>结束本次使用</b><small>退出前请处理没有保存的草稿。</small></span>'+btn('quitDesktop','退出轻遥','','chip')+'</div></section>';
@@ -457,15 +445,7 @@ const actions={
         const revision=state.revision;
         confirmDialog('退出轻遥','<p>未保存的草稿和录音会丢失。本次互联将结束，已发送的请求无法收回。</p>','停止并退出',()=>api('desktop_quit',{confirmed:true,revision}),true);
     },
-    residence:()=>{
-        const revision=state.revision,enabled=!state.nextLight;
-        confirmDialog(enabled?'下次开启轻量常驻':'下次恢复普通常驻',
-          '<p>'+(enabled?'空白工作区关闭后只保留菜单栏或托盘。未处理的草稿、录音片段、快捷键或操作仍会让工作区留在内存。':'工作区和托盘由同一个进程管理。关窗后仍可从托盘返回。')+'</p>'+
-          '<p class="small">只修改这台电脑上的启动方式。完全退出并重新打开后才生效，不更改开机登录项。</p>','保存启动方式',async()=>{
-            state=await api('resident_save',{revision,confirmed:true,enabled});
-            render();notify('已保存，下次启动生效');
-        });
-    },
+    residence:chooseResidence,
     compact:()=>{
         const revision=state.revision;
         confirmDialog('打开前台轻面板','<p>收起主窗口，保留本机草稿。用方向键选择功能，松开 OK 后打开。</p><p class="small">离开面板后，原按键可能作用于别的窗口。关闭面板后可从菜单栏或托盘重新打开。</p>','打开轻面板',()=>api('compact_open',{confirmed:true,revision}));
@@ -475,9 +455,7 @@ const actions={
     key:b=>{chosen=b.dataset.key;if(page==='home')go('remote');else render();$('#page [data-key="'+chosen+'"]')?.focus({preventScroll:true});},
     ...keyActions(),...rehearsalActions(),lock:async()=>{locking=true;cover();try{state=await api('lock');}catch(e){notify('未确认停止，请使用托盘急停',true);return;}finally{locking=false;}go('home');},
     unlock:()=>notify('按住 OK 再松开，轻按左键。也可从托盘解除口袋锁。'),
-    private:()=>confirmDialog(state.private?'退出隐私模式':'打开隐私模式','<p>切换模式会立即清空当前草稿，并取消正在进行的收音和识别。已交付的内容不能召回。</p>','清空并切换',async()=>{
-        forgetDraftRecovery();userEdit++;leaveLayer();keySource=null;keyScope='global';peerClear();clearTasks();contextVersion++;voiceStatus={phase:'idle'};state=await api('private',{enabled:!state.private});render();if(page==='agents')await loadBoard();
-    },true),
+    private:choosePrivacy,
     ...switchActions(),
     equipmentSource:()=>audioSettings('general'),equipmentService:()=>audioSettings('service'),equipmentCable:()=>audioSettings('cable'),
     guide:inspectGuide,guideNext,help:b=>openSystemSetting(b.dataset.key),launch:openAssistant,reloadApps:apps,
@@ -485,13 +463,16 @@ const actions={
     timing:()=>saveKeyPart('timing',()=>update({double_ms:Number($('#double').value),hold_ms:Number($('#hold').value)})),
     generalSave:()=>update({theme:$('#theme').value,scale:Number($('#scale').value),microphone:$('#mic').value,reduce_motion:$('#motion').checked}),
     privacySave:()=>{
-        const prefs=state.preferences;
+        const prefs=state.preferences,original=prefStamp();
         const history_minutes=Number($('#retention').value);
         const private_apps=$('#privateApps').value.split('\n').map(v=>v.trim()).filter(Boolean);
         const clear=JSON.stringify(prefs.private_apps)!==JSON.stringify(private_apps);
         const changes=clear?'更改私密应用清单会清空未保存的草稿、片段、待处理录音和历史，解除窗口绑定。需要保留的内容请先处理。':
             history_minutes<prefs.history_minutes?'缩短留存期限会清空原有历史记录。':'只调整今后的留存时限。';
-        confirmDialog('应用隐私设置','<p>'+changes+'</p>',clear?'清空并保存':'确认保存',()=>save({...prefs,history_minutes,private_apps},clear),clear);
+        confirmDialog('应用隐私设置','<p>'+changes+'</p>',clear?'清空并保存':'确认保存',()=>{
+            if(!prefCurrent(original)||!samePrefPage(original)||!prefDraftCurrent(original))throw Error('设置或草稿已变化，请重新确认');
+            return save({...prefs,history_minutes,private_apps},clear);
+        },clear);
     },
     ...hintActions(),...wordActions(),
     workflowSave:()=>update({custom_prompt:$('#customPrompt').value}),

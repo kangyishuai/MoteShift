@@ -1038,8 +1038,17 @@ impl Media {
         ) {
             let privacy_change = cmd == "save"
                 && r["preferences"]["private_apps"] != json!(session.preferences.private_apps);
-            if privacy_change && r["clear_session"] != true {
-                return Err("调整私密清单前需要确认清除本次草稿、片段和历史");
+            let discards_text =
+                cmd == "save" && session.no_retention() && !session.scratch.is_empty();
+            if (privacy_change || discards_text)
+                && (r["clear_session"] != true
+                    || r["revision"] != session.revision
+                    || !session.draft_origin(r)
+                    || r["edit"]
+                        .as_str()
+                        .is_none_or(|v| v != session.edit.to_string()))
+            {
+                return Err("请先按当前版本确认清空草稿，再保存隐私设置");
             }
             self.stop(session, session.no_retention() || cmd == "private");
             if cmd == "save" {
@@ -1961,6 +1970,26 @@ mod sequence_tests {
         })
     }
     #[test]
+    fn private_text_needs_its_own_current_edit_before_saving_preferences() -> Result<()> {
+        exercise(|m, s| {
+            s.handle(&json!({"type":"private","enabled":true}))?;
+            s.replace_draft("not public".into(), false)?;
+            let mut r = json!({"type":"save","preferences":s.preferences,"revision":s.revision,
+                "editorView":s.view.to_string(),"edit":s.edit.to_string()});
+            assert!(m.handle(s, &r, |_| {}).is_err());
+            r["clear_session"] = json!(true);
+            s.replace_draft("second".into(), false)?;
+            assert!(m.handle(s, &r, |_| {}).is_err());
+            assert_eq!(s.scratch, "second");
+            r["edit"] = json!(s.edit.to_string());
+            let saved = m.handle(s, &r, |_| {})?.ok_or("missing result")?;
+            assert!(s.no_retention() && s.scratch.is_empty());
+            assert_eq!(saved["wipe"], saved["edit"]);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn private_listing_revokes_transfer_history_and_old_segments() -> Result<()> {
         exercise(|m, s| {
             let job = m.append(s, selected(s, "asr")?, vec![], String::new())?;
@@ -1969,7 +1998,8 @@ mod sequence_tests {
             let mut next = s.preferences.clone();
             next.private_apps = vec!["MoteShift".into()];
             next.history_minutes = 1;
-            let update = json!({"type":"save","preferences":next,"revision":s.revision,"clear_session":true});
+            let update = json!({"type":"save","preferences":next,"revision":s.revision,"clear_session":true,
+                "editorView":s.view.to_string(),"edit":s.edit.to_string()});
             m.handle(s, &update, |_| {})?;
             assert!(s.private_context() && s.scratch.is_empty() && m.slots.is_empty());
             assert!(s.handle(&json!({"type":"history"})).is_err());
