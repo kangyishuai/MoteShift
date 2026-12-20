@@ -348,6 +348,11 @@ kbd{white-space:nowrap}
 #guide{gap:.5rem}
 .check-item{display:flex;gap:.8rem;align-items:center;padding:.7rem 0 1rem;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .check-item:last-child{border-bottom:none}
+#guideInput{padding:.85rem 1rem;background:var(--wash);border:1px solid var(--line);border-radius:12px}
+#guideInput .running-build{margin-top:.4rem;color:var(--sub)}
+#guideInput .actions{margin:.68rem 0}
+#guideInput [data-key=windowPractice]{margin-top:.4rem}
+#guideInput button{max-width:100%;overflow-wrap:anywhere}
 .check-item>div{flex:1 1 13rem;min-width:0;overflow-wrap:anywhere}
 .check-item .line{gap:.7rem;flex-wrap:wrap;margin-bottom:.3rem}
 .check-item small{display:block;line-height:1.55}
@@ -818,6 +823,16 @@ dialog:has(#practice) .dialog-body>.actions{justify-content:space-between}
  dialog:has(#practice) .dialog-body>.actions button{font-size:.89rem;min-height:2.35rem;padding:.4rem .58rem}
 }
 
+@media(max-width:46rem),(max-height:700px){
+ dialog:has(#guide){max-height:92vh}
+ dialog:has(#guide) .dialog-body{max-height:91vh}
+ dialog:has(#guide) .dialog-body>.stack{padding:.25rem min(.8rem,4vw) .6rem}
+ dialog:has(#guide) .dialog-body>.spread,dialog:has(#guide) .dialog-body>.actions{
+   padding:min(.42rem,3vw) min(.8rem,4vw);gap:.45rem;flex:none}
+ dialog:has(#guide) .dialog-body>.actions button{font-size:.9rem;min-height:2.25rem;padding:.4rem .58rem}
+ #guideInput{padding:.6rem}
+ #guideInput .actions{margin:.45rem 0}
+}
 /* Keep all five primary rows above the fixed footer at the default
    desktop size. Longer lists and zoomed text still scroll inside the sheet. */
 @media(min-width:42.01rem) and (max-height:880px){
