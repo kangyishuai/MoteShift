@@ -22,17 +22,7 @@ pub(crate) fn assistant_alias(value: &str) -> bool {
         .iter()
         .any(|k| provider_hosts(k).contains(&name.as_str()))
 }
-pub(crate) fn blocked(value: &str, private: &[String]) -> bool {
-    private.iter().any(|s| {
-        let lower = s.trim().trim_end_matches(['\\', '/']).to_lowercase();
-        let basename = lower.rsplit(['\\', '/']).next().unwrap_or_default();
-        let stem = basename
-            .strip_suffix(".exe")
-            .or_else(|| basename.strip_suffix(".app"))
-            .unwrap_or(basename);
-        stem == value || basename == value || lower == value
-    })
-}
+pub(crate) use crate::session::blocked;
 pub(crate) fn eligible_provider(provider: &str, private: &[String]) -> bool {
     let hosts = provider_hosts(provider);
     !hosts.is_empty() && !hosts.iter().any(|h| blocked(h, private))

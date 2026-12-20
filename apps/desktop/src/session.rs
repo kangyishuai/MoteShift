@@ -4,7 +4,6 @@ use moteshift::storage::{Result, Store};
 use moteshift::text;
 use moteshift_core::agent::Evidence;
 use serde_json::{Value, json};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn native(request: Value) -> Result<Value> {
     let raw = moteshift_platform::call(&request.to_string())?;
@@ -13,13 +12,6 @@ pub fn native(request: Value) -> Result<Value> {
         return Err("系统未完成操作，请重新核对目标和权限");
     }
     Ok(value)
-}
-
-fn now() -> Result<u64> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|t| t.as_secs())
-        .map_err(|_| "本机时钟不可用")
 }
 
 fn value<'a>(request: &'a Value, key: &str, limit: usize) -> Result<&'a str> {
@@ -117,6 +109,18 @@ struct Correction {
     scope: crate::selection::Scope,
     until: std::time::Instant,
 }
+pub(crate) fn blocked(value: &str, private: &[String]) -> bool {
+    private.iter().any(|s| {
+        let lower = s.trim().trim_end_matches(['\\', '/']).to_lowercase();
+        let basename = lower.rsplit(['\\', '/']).next().unwrap_or_default();
+        let stem = basename
+            .strip_suffix(".exe")
+            .or_else(|| basename.strip_suffix(".app"))
+            .unwrap_or(basename);
+        stem == value || basename == value || lower == value
+    })
+}
+
 pub struct Session {
     pub inventory: crate::inventory::Inventory,
     release: Unlock,
@@ -326,12 +330,14 @@ impl Session {
     }
 
     fn listed(&self) -> bool {
-        self.preferences.private_apps.iter().any(|s| {
-            matches!(
-                s.to_lowercase().as_str(),
-                "moteshift" | "moteshift-desktop" | "io.github.kangyishuai.moteshift" | "轻遥"
-            )
-        })
+        [
+            "moteshift",
+            "moteshift-desktop",
+            "io.github.kangyishuai.moteshift",
+            "轻遥",
+        ]
+        .iter()
+        .any(|name| blocked(name, &self.preferences.private_apps))
     }
 
     #[cfg(any(target_os = "macos", windows))]
@@ -627,46 +633,6 @@ impl Session {
                 self.store.save(revision, &next)?;
                 self.undo = None;
                 self.snapshot()
-            }
-            "history" => {
-                if self.no_retention() {
-                    return Err("隐私模式中历史记录已停用");
-                }
-                let rows = self.store.entries(now()?)?;
-                Ok(json!(
-                    rows.into_iter()
-                        .map(|(id, t, body)| (id, t, body.chars().take(80).collect::<String>()))
-                        .collect::<Vec<_>>()
-                ))
-            }
-            "restore_history" => {
-                if self.no_retention() {
-                    return Err("当前不允许调取历史");
-                }
-                let id = r["id"].as_u64().ok_or("记录编号错误")?;
-                let text = self
-                    .store
-                    .entries(now()?)?
-                    .into_iter()
-                    .find(|(key, _, _)| *key == id)
-                    .ok_or("记录过期或已删除")?
-                    .2;
-                Ok(json!({"text":text}))
-            }
-            "remember" => {
-                if self.private_context() {
-                    return Err("隐私状态下不允许保存");
-                }
-                let span = crate::selection::Scope::read(self, &r["span"])?;
-                let text = span.fragment(self)?.to_string();
-                if !self.store.remember(self.revision, &text, false, now()?)? {
-                    return Err("历史保留已关闭，或配置已变化");
-                }
-                Ok(json!({"ok":true}))
-            }
-            "clear_history" => {
-                self.store.clear_history()?;
-                Ok(Value::Null)
             }
             "diagnostics" => {
                 if self.private_context() {

@@ -1,5 +1,7 @@
 //! Transactional, per-user storage. Settings restore never rewrites the operation journal.
 
+mod history;
+pub use history::{HistoryKey, SavedText};
 mod recovery;
 use crate::config::{Preferences, Service};
 use moteshift_core::agent::{Conversation, Evidence, Intent, Journal, Operation};
@@ -533,73 +535,6 @@ impl Store {
         }
         txn.commit().map_err(|_| PERSIST)?;
         Ok(true)
-    }
-
-    /// Explicitly remove opted-in, local-only history.
-    pub fn clear_history(&self) -> Result<()> {
-        self.db
-            .execute("DELETE FROM history", [])
-            .map_err(|_| PERSIST)?;
-        Ok(())
-    }
-
-    /// Save only a user-approved, non-private entry. Bound both row count and byte length.
-    pub fn remember(&mut self, revision: u64, body: &str, private: bool, now: u64) -> Result<bool> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| PERSIST)?;
-        let (active, settings) = Self::load_current(&tx)?;
-        if active != revision {
-            return Ok(false);
-        }
-        let ttl = u64::from(settings.history_minutes);
-        if ttl == 0 || private || body.trim().is_empty() || body.len() > 16384 {
-            return Ok(false);
-        }
-        let expires = now.checked_add(ttl * 60).ok_or(PERSIST)?;
-        tx.execute(
-            "INSERT INTO history(stamp,expires,body) VALUES(?1,?2,?3)",
-            params![now, expires, body],
-        )
-        .map_err(|_| PERSIST)?;
-        tx.execute("DELETE FROM history WHERE expires<=?1 OR id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT 100)",[now]).map_err(|_|PERSIST)?;
-        tx.commit().map_err(|_| PERSIST)?;
-        Ok(true)
-    }
-
-    /// Expired entries are never returned, including after clock rollback.
-    pub fn history(&mut self, now: u64) -> Result<Vec<(u64, String)>> {
-        Ok(self
-            .entries(now)?
-            .into_iter()
-            .map(|(_, t, s)| (t, s))
-            .collect())
-    }
-
-    /// Obtain stable local IDs for user-initiated restore. Never cache pre-expiry bodies in UI.
-    pub fn entries(&mut self, now: u64) -> Result<Vec<(u64, u64, String)>> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| PERSIST)?;
-        let (_, settings) = Self::load_current(&tx)?;
-        if settings.history_minutes == 0 {
-            return Ok(Vec::new());
-        }
-        tx.execute("DELETE FROM history WHERE expires<=?1 OR stamp>?1", [now])
-            .map_err(|_| PERSIST)?;
-        let mut stmt = tx
-            .prepare("SELECT id,stamp,body FROM history ORDER BY id DESC LIMIT 100")
-            .map_err(|_| BROKEN)?;
-        let records = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .map_err(|_| BROKEN)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| BROKEN)?;
-        drop(stmt);
-        tx.commit().map_err(|_| PERSIST)?;
-        Ok(records)
     }
 }
 
