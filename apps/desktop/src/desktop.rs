@@ -73,6 +73,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/media.js"),
     "\n",
+    include_str!("../ui/task-link.js"),
+    "\n",
     include_str!("../ui/peer.js"),
     "\n",
     include_str!("../ui/task-window.js"),
@@ -687,6 +689,7 @@ pub fn launch() -> Result<()> {
                 device_signal.lost();
             }
             let wake = device_signal.announce();
+            power_route.revoke_roster();
             stop_services.remote_change();
             guard_input.revoke();
             stop_actions.cancel();
@@ -796,6 +799,7 @@ pub fn launch() -> Result<()> {
         if let Event::WindowEvent{window_id,event:WindowEvent::Focused(false)|WindowEvent::CloseRequested,..}=&event
             && view.as_ref().is_some_and(|v|v.window.id()==*window_id){
             // Revoke before any cleanup which might have to wait on the OS.
+            peer.cancel.revoke();
             service_gate.revoke();
             session.inventory.end();
             inbox.abort.stop();
@@ -811,7 +815,7 @@ pub fn launch() -> Result<()> {
                 if testing{eprintln!("Hidden view: retired ID reused, current view preserved");}
                 return;
             }
-            if view.as_ref().is_some_and(|v|v.window.id()==*window_id){service_gate.revoke();inbox.abort.stop();let _=media.stop_reading(session);}
+            if view.as_ref().is_some_and(|v|v.window.id()==*window_id){peer.cancel.revoke();service_gate.revoke();inbox.abort.stop();let _=media.stop_reading(session);}
         }
         // Drain before handling any queued release, prompt or PCM result.
         // A same-model replacement is a new generation even if the count is one.
@@ -1436,6 +1440,10 @@ pub fn launch() -> Result<()> {
                     if (cmd.starts_with("task_command_")||cmd=="task_confirm"&&request.get("owner").is_some())
                         && (cancelled||service_epoch!=service_gate.epoch()||before||!media.command_ready()||keys.deadline().is_some()){
                         return Err("请先结束双机连接、听写、连续口述、返回窗口或按键观察");
+                    }
+                    if cmd.starts_with("peer_roster_")&&(inbox.busy()||media.needs_foreground()||keys.deadline().is_some()||
+                        media.destination_active()||cancelled||service_epoch!=service_gate.epoch()){
+                        return Err("请先结束当前收音、窗口绑定、助手任务或按键观察");
                     }
                     if cmd=="desktop_quit"{
                         if testing||session.locked||request["confirmed"]!=true||session.revision!=request["revision"]||

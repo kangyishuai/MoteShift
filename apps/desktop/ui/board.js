@@ -1,15 +1,29 @@
-// Filters only select existing local registrations. No title, hint or display
+// Paired summaries have their own read-only actions. No title, hint or display
 // position is a session identity. The store orders manual waits by (since, id).
 const taskGroups={all:'全部',question:'待答复',approval:'待审批',review:'待核对',running:'进行中',other:'其他'};
-const noTaskFilter=()=>({group:'all',provider:'',project:'',search:'',expanded:false});
+const noTaskFilter=()=>({group:'all',machine:'',provider:'',project:'',search:'',expanded:false});
 let taskFilter=noTaskFilter(),taskClock,boardCovered=false;
-const taskGroup=t=>t.pending?'review':['question','approval','running'].includes(t.state)?t.state:'other';
-function taskSubset(items,f){
+const taskGroup=t=>t.pending||t.remote&&t.state==='review'?'review':['question','approval','running'].includes(t.state)?t.state:'other';
+function orderedTasks(items,other,now){
+    const entries=items.map((task,index)=>({task,index}));
+    if(!other.length)return entries;
+    entries.push(...other.map((task,index)=>({task,index})));
+    const rank=t=>{
+        if(!['question','approval'].includes(taskGroup(t)))return -2;
+        if(t.remote)return t.minutes??-1;
+        return !Number.isSafeInteger(t.since)||t.since<=0||t.since>now?-1:Math.floor((now-t.since)/60);
+    };
+    // Use whole minutes reported by each side, without comparing clocks.
+    // Stable ties retain local order first, then the approved remote order.
+    return entries.sort((a,b)=>rank(b.task)-rank(a.task));
+}
+function taskSubset(items,f,other=[]){
     const key=f.search.trim().toLowerCase();
     const counts=Object.fromEntries(Object.keys(taskGroups).map(k=>[k,0]));
     const results=[],running=[];
     let first=null;
-    items.forEach((task,index)=>{
+    orderedTasks(items,other,taskLink?.compareAt??Math.floor(Date.now()/1000)).forEach(({task,index})=>{
+        if(f.machine&&f.machine!==(task.remote?'peer':'local'))return;
         if((f.provider&&task.provider!==f.provider)||(f.project&&f.project!=='#'+task.project))return;
         if(key&&![task.title,task.reference,task.project].some(s=>s.toLowerCase().includes(key)))return;
         const group=taskGroup(task);
@@ -59,15 +73,20 @@ function receiptTag(t){
 function taskAttributes({task:t,index}){
     return 'data-id="'+h(t.id)+'" data-index="'+index+'" data-revision="'+t.revision+'" data-receipt="'+h(receiptTag(t))+'"';
 }
+function earliestTask(first){
+    if(!first)return '';
+    return first.task.remote?btn('rosterFirst','最早待办 · 对方','peer','',remoteAttributes(first.task)):
+        btn('taskFirst',peerTasks().length?'最早待办 · 本机':'最早待办','history','',taskAttributes(first));
+}
 function taskHeader(first){
     const stop=board.items.some(t=>t.watching)?btn('taskWatchEnd','停止全部接收','stop','chip','id="stopHints"'):'';
-    const top=board.sending?'<span class="small" role="status">正在核对助手。停止不会中断助手正在执行的任务。</span>':'<h2>本机任务 · '+board.items.length+'</h2>';
+    const top=board.sending?'<span class="small" role="status">正在核对助手。停止不会中断助手正在执行的任务。</span>':'<h2>'+(peerTasks().length?'本机 '+board.items.length+' · 对方 '+peerTasks().length:'本机任务 · '+board.items.length)+'</h2>';
     const actions=board.sending?btn('taskStop','停止等待','stop','danger'):
-        (first?btn('taskFirst','最早待办','history','',taskAttributes(first)):'')+btn('taskNew','登记任务','plus','primary');
+        earliestTask(first)+(peerTasks().length?'':btn('taskNew','登记任务','plus','primary'));
     return top+'<div class="actions">'+stop+actions+'</div>';
 }
 function taskProjects(){
-    const labels=new Set(board.items.map(t=>t.project));
+    const labels=new Set([...board.items,...peerTasks()].map(t=>t.project));
     const options=['<option value="">全部项目</option>'];
     const selected=taskFilter.project;
     // Keep a vanished filter empty instead of silently widening it.
@@ -82,6 +101,7 @@ function taskProjects(){
 function taskFilters(){
     const controls='<div class="task-filters">'+
         input('taskSearch',taskFilter.search,'搜索名称、项目或编号','aria-label="搜索任务名称、项目或编号" maxlength="144" autocomplete="off" spellcheck="false"')+
+        (peerTasks().length?select('taskMachine',{'':'两台电脑',local:hostName(),peer:'对方 · '+peerName()},taskFilter.machine,'aria-label="按电脑筛选"'):'')+
         select('taskProvider',{'':'全部助手',...agentNames},taskFilter.provider,'aria-label="按助手筛选"')+
         '<select id="taskProjectFilter" aria-label="按项目筛选">'+taskProjects()+'</select>'+
         btn('taskReset','清空筛选','','quiet')+'</div>';
@@ -102,7 +122,7 @@ function taskLabel(t,ref){
 }
 function refreshProjectChoices(){
     const field=$('#taskProjectFilter'),current=field.value;
-    const labels=new Set(board.items.map(t=>'#'+t.project));
+    const labels=new Set([...board.items,...peerTasks()].map(t=>'#'+t.project));
     const hasMissing=taskFilter.project&&!labels.has(taskFilter.project);
     if(!hasMissing&&field.options.length===labels.size+1&&[...field.options].slice(1).every(o=>labels.has(o.value)&&!o.disabled))return;
     const picking=selectorEdit?.el===field;
@@ -113,6 +133,7 @@ function refreshProjectChoices(){
     if(selectorEdit?.el===field)field.value=current;
 }
 function taskRow({task:t,index},labels){
+    if(t.remote)return remoteTaskRow(t);
     const kind=taskGroup(t),approval=kind==='approval',question=kind==='question';
     const hint=t.pending?(t.pending.queued?'已入队，未结束':'回执未知'):((t.runtime||t.turn||t.claude||t.dsh||t.watching)?'手动 · ':'')+taskStates[t.state];
     const wait=question||approval?'<small data-wait-since="'+h(t.since)+'">'+waitTime(t.since)+'</small>':'';
@@ -127,18 +148,18 @@ function taskRows(){
     if(!board)return '<p class="small" role="status">正在读取本机登记…</p>';
     const head='<div id="taskHead" class="spread">'+taskHeader(null)+'</div>';
     if(boardCovered)return head+'<p class="small">已隐藏任务，回到窗口继续。</p>';
-    if(!board.items.length)return head+'<p class="small">把常用会话放在这里。只保存你填的名称、编号和标记，不扫描聊天记录。</p>';
+    if(!board.items.length&&!peerTasks().length)return head+'<p class="small">把常用会话放在这里。只保存你填的名称、编号和标记，不扫描聊天记录。</p>';
     return head+taskFilters()+'<p id="taskCount" class="small" role="status"></p><div class="task-list" role="group" aria-label="任务列表"></div>';
 }
 function paintTasks(refresh=false){
     const area=$('#taskArea');
     if(!area||page!=='agents')return;
-    if(!$('#taskSearch')||!board?.items.length||state.locked||state.private||boardCovered){
+    if(!$('#taskSearch')||!board||!board.items.length&&!peerTasks().length||Boolean($('#taskMachine'))!==Boolean(peerTasks().length)||state.locked||state.private||boardCovered){
         area.innerHTML=taskRows();
         if(!$('#taskSearch'))return;
     }else if(refresh)refreshProjectChoices();
     const rows=$('.task-list'),focus=document.activeElement,scroll=refresh||focus?.dataset.action==='taskFold'?rows.scrollTop:0;
-    const {counts,results,running,first}=taskSubset(board.items,taskFilter);
+    const {counts,results,running,first}=taskSubset(board.items,taskFilter,peerTasks());
     const count=results.length+running.length;
     $('#taskHead').innerHTML=taskHeader(first);
     for(const b of $$('#taskArea [data-group]')){
@@ -146,8 +167,8 @@ function paintTasks(refresh=false){
         b.textContent=taskGroups[k]+' '+counts[k];
         b.setAttribute('aria-pressed',String(taskFilter.group===k));
     }
-    const unseen=board.items.filter(t=>t.pending).length-results.filter(e=>e.task.pending).length;
-    $('#taskCount').textContent='匹配 '+count+' 项'+(unseen?' · 筛选外还有 '+unseen+' 项待核对':'')+'。按本机标记时间排序，状态提示不改变顺序。';
+    const unseen=[...board.items,...peerTasks()].filter(t=>taskGroup(t)==='review').length-results.filter(e=>taskGroup(e.task)==='review').length;
+    $('#taskCount').textContent='匹配 '+count+' 项'+(unseen?' · 筛选外还有 '+unseen+' 项待核对':'')+(peerTasks().length?'。等待时长按各自标记估算。同一分钟内本机在前。':'。按本机标记时间排序，状态提示不改变顺序。');
     const labels=taskLabels(board.items),row=item=>taskRow(item,labels);
     let body=results.map(row).join('');
     if(running.length){
@@ -157,7 +178,7 @@ function paintTasks(refresh=false){
     }
     rows.innerHTML=body||'<p class="tip">没有匹配的任务。可以换个条件，或点「清空筛选」。</p>';
     rows.scrollTop=scroll;
-    if(!dom.dialog.open&&focus?.matches('[data-action=taskShow],[data-action=taskFirst],[data-action=taskFold]')){
+    if(!dom.dialog.open&&focus?.matches('[data-action=taskShow],[data-action=taskFirst],[data-action=rosterFirst],[data-action=rosterTask],[data-action=taskFold]')){
         const match=$$('#taskArea [data-action]').find(b=>b.dataset.action===focus.dataset.action&&
             b.dataset.id===focus.dataset.id&&b.dataset.revision===focus.dataset.revision&&b.dataset.receipt===focus.dataset.receipt);
         const next=match&&!match.disabled?match:$('#taskArea [aria-pressed=true]');
@@ -168,16 +189,16 @@ function paintTasks(refresh=false){
 function filterTasks(){
     if(!$('#taskSearch')||page!=='agents'||state.private||state.locked||boardCovered)return;
     cancelGestures();
-    Object.assign(taskFilter,{provider:$('#taskProvider').value,project:$('#taskProjectFilter').value,search:$('#taskSearch').value,expanded:false});
+    Object.assign(taskFilter,{machine:$('#taskMachine')?.value||'',provider:$('#taskProvider').value,project:$('#taskProjectFilter').value,search:$('#taskSearch').value,expanded:false});
     paintTasks();
 }
 document.addEventListener('input',e=>{if(e.target.id==='taskSearch'&&!e.isComposing)filterTasks();});
 document.addEventListener('compositionend',e=>{if(e.target.id==='taskSearch')filterTasks();});
-document.addEventListener('change',e=>{if(['taskProvider','taskProjectFilter'].includes(e.target.id))filterTasks();});
+document.addEventListener('change',e=>{if(['taskMachine','taskProvider','taskProjectFilter'].includes(e.target.id))filterTasks();});
 function openTaskRow(b){
     if(!b.isConnected||b.disabled||!b.closest('#taskArea')||page!=='agents'||boardCovered||dom.dialog.open)return;
     const task=taskAt(b);
-    const {results,running,first}=taskSubset(board.items,taskFilter);
+    const {results,running,first}=taskSubset(board.items,taskFilter,peerTasks());
     if(b.dataset.action==='taskFirst'?task!==first?.task:
         !results.some(e=>e.task===task)&&!((taskFilter.expanded||!results.length)&&running.some(e=>e.task===task)))return;
     showTask(Number(b.dataset.index));
@@ -193,6 +214,7 @@ function boardActions(){
         taskReset:b=>{
             if(!b.isConnected)return;
             taskFilter=noTaskFilter();
+            if($('#taskMachine'))$('#taskMachine').value='';
             $('#taskSearch').value=$('#taskProvider').value=$('#taskProjectFilter').value='';
             filterTasks();
         }

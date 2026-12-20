@@ -5,10 +5,11 @@ let receiveEpoch=0,pageReception=null,requestingReview=0;
 function revokePageReception(){pageReception=null;receiveEpoch++;peerVersion++;}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)revokePageReception();});
 let peers={},cards=[],peerTimer,peerDeadline=0,peerConfirm='',peerReview='',peerVersion=0;
-const peerActive=()=>peers.offering||peers.receiving||peers.selected||peers.sending;
+const peerActive=()=>!!taskLink||peers.roster||peers.offering||peers.receiving||peers.selected||peers.sending;
 const peerName=()=>peers.other?.name||'另一台电脑';
-const peerSummary=()=>peers.selected?((peers.textOnly?'仅传草稿 · ':'本机操作 · 已连接 ')+peerName()):peers.receiving?'正接收 '+peerName():peers.sending?'正在连接':peers.offering?'配对中':'仅控制本机';
+const peerSummary=()=>peers.roster?'本机控制 · 临时待办 · '+peerName():peers.selected?((peers.textOnly?'仅传草稿 · ':'本机操作 · 已连接 ')+peerName()):peers.receiving?'正接收 '+peerName():peers.sending?'正在连接':peers.offering?'配对中':'仅控制本机';
 function peerClear(){
+    closeTaskLink();
     revokePageReception();
     sharingList=null;windowGrantPending=null;peers={};cards=[];peerReview="";peerVersion++;clearTimeout(peerTimer);peerConfirm='';
 }
@@ -17,6 +18,7 @@ function peerReady(){
 }
 function peerState(info){
     if(!info||info.type!=='peer'||!state||state.locked||state.private)return;
+    if(!acceptTaskLink(info))return;
     if(!info.receiving?.pages)revokePageReception();
     if(info.interfaces)cards=info.interfaces;
     if(sharingList&&!info.listing){sharingList=null;dismiss();}
@@ -28,7 +30,7 @@ function peerState(info){
     peers=info;
     clearTimeout(peerTimer);
     if(info.remaining!=null){
-        peerDeadline=performance.now()+info.remaining*1000;
+        peerDeadline=info.roster&&taskLink?taskLink.until:performance.now()+info.remaining*1000;
         tickPeer();
     }
     if(page==='peer'){
@@ -53,7 +55,7 @@ function tickPeer(){
 function peerBanner(){
     if(page==='peer'||!peerActive()||!peerReady())return '';
     return '<div class="spread route-banner" id="peerBanner"><div>'+icon('peer',18)+' '+h(peerSummary())+
-        (peers.incoming?' · 有新来稿':'')+'</div><div class="actions">'+jump('peer','查看')+btn('peerStop','停止','stop','quiet')+'</div></div>';
+        (peers.incoming?' · 有新来稿':'')+(peers.roster?'<small id="peerTime">剩余 '+Math.max(0,Math.ceil((peerDeadline-performance.now())/1000))+' 秒</small>':'')+'</div><div class="actions">'+jump('peer','查看')+btn('peerStop','停止','stop','quiet')+'</div></div>';
 }
 const peerApi=(kind,data={})=>api('peer_'+kind,{revision:state.revision,...data});
 async function peerDo(kind,data={}){
@@ -71,7 +73,8 @@ const peerAddress=()=>field('对方的内网地址',input('peerAddress',peers.re
 const fingerprint=(title,c)=>'<section class="panel inset"><div class="spread"><h3>'+h(title)+'</h3>'+badge(c.name)+'</div>'+
     '<code class="fingerprint">'+(c.print?.match(/.{1,4}/g)||[]).map(x=>'<span>'+h(x)+'</span>').join('')+'</code></section>';
 function peer(){
-    const p=peers;
+    const p=taskLink&&!peers.roster?{...peers,local:taskLink.route.local,remote:taskLink.route.remote,
+        status:'本次仅核对待办，控制目标仍是本机。'}:peers;
     const head=title('双机互联','遥控器留在手边，连接另一台电脑上的轻遥。',
         peerActive()?btn('peerStop',p.selected?'返回本机并停止':'停止连接','stop','danger'):'');
     if(state.private)return head+empty('lock','隐私模式已开启','退出隐私模式后再连接其他电脑。');
@@ -92,6 +95,11 @@ function peer(){
             (p.checked?'<p class="alert">没有找到可用的内网 IPv4 地址。请检查连接后再试。</p>':'')+
             '<div class="actions">'+btn('peerPrepare',p.checked?'重新检查':'检查本机','refresh','primary')+
             (!p.checked?btn('peerForget','清除失效配对','trash','quiet'):'')+'</div></section>';
+    }else if(taskLink&&!p.roster){
+        body=empty('agents',taskLink.mode==='prepare'?'正在核对本机登记与许可':'正在开启临时待办',
+            '可以点「停止连接」或按 Esc 结束。已传出的内容无法收回。');
+    }else if(p.roster){
+        body=rosterPanel(p.roster);
     }else if(p.candidate){
         body='<section class="panel stack"><h2>两台电脑上的指纹要一一对应</h2>'+
             '<p>本机指纹应与另一台屏幕中的对方指纹相同。请核对两组完整数字和字母，名称相同也要核对。</p>'+
@@ -138,6 +146,8 @@ function peer(){
             '<div class="actions">'+btn('peerReceive','本机接收','download')+btn('peerPrepare','刷新网卡','refresh','quiet')+'</div>'+
             '<div class="split"></div><h3>连接对方</h3><div class="actions">'+btn('peerTextOnly','仅传草稿','note','primary')+btn('peerSelect','更多控制','arrow')+'</div>'+
             '<small>更多控制可按对方许可逐次申请翻页或切窗。方向键只用于本机，不会直接发送给对方。</small></section>'+
+            '<section class="panel stack"><h2>临时待办</h2><p class="small">在上方填好双方地址。分享方先选任务和短名，另一方再连接。浏览不切机，不传原编号或消息。</p>'+
+            (state.monitored?'<div class="actions">'+btn('offerRoster','选择本机待办','agents')+btn('readRoster','查看对方待办','peer')+'</div>':'<p class="alert">请先启用系统锁定保护。</p>')+'</section>'+
             '<section class="panel">'+row('pickWindows','windows','允许对方切一次窗口','先在本机选择窗口并起短名。单独授权，最多两分钟。','','violet')+'</section>';
     }
     return head+'<div class="stack">'+status+note+body+'</div>';
@@ -283,7 +293,9 @@ function peerActions(){
     return {
         allowLan:()=>confirmDialog('允许局域网处理','<p>将处理范围从仅本机扩大到局域网。仍需单独选择网卡、配对和授权。已配置的局域网服务也可在你确认后使用。</p>','允许局域网',()=>update({boundary:'lan'})),
         peerPrepare:()=>peerDo('prepare'),
+        ...rosterActions(),
         peerStop:async()=>{
+            if(taskLink)return stopTaskLink();
             if(peers.incoming){
                 confirmDialog('停止并清空来稿','<p>这段文字还没放入草稿。停止后将清空它。</p>','停止并丢弃',()=>peerDo('stop'),true);
                 return;

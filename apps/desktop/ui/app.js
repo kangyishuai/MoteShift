@@ -143,6 +143,7 @@ dom.dialog.addEventListener('close',()=>{
     if(routinePreview){routinePreview=null;api('routine_stop').catch(()=>{});}
     if(taskPreview)abortTask();
     releaseWindowList();clearDestinationReview();cancelWatch();
+    taskLinkCloseDialog();
     if(peerReview){const grant=peerReview;peerReview='';peerApi('cancel_review',{grant}).catch(()=>{});}
     if(peerConfirm){const token=peerConfirm;peerConfirm='';peerApi('decline',{token}).catch(()=>{});}
     closePractice();dom.dialog.replaceChildren();dialogCommit=null;
@@ -184,6 +185,7 @@ function render(){
 }
 function go(key){
     if(!Object.hasOwn(pages,key))return;
+    leaveTaskLink(key);
     endInventory();
     if(inputSession)endInput();
     if(page==='voice'){rememberRange();leaveLive();}
@@ -695,7 +697,7 @@ document.addEventListener('keyup',e=>{
 
 });
 window.addEventListener('blur',()=>{
-    endInventory();closeBattery();hideBattery();
+    stopTaskLink();endInventory();closeBattery();hideBattery();
     leaveLive();revokePageReception();dropSpeech();
     if(computerPanel||micSheet)closeComputer();
     if(inputSession)stopInput('临时输入已清空。请在输入法中单独停录');

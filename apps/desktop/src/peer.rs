@@ -1,5 +1,6 @@
 //! Own the current connection generation on the foreground UI thread.
 //! No network listener, discovery, key generation or vault access at boot.
+mod roster;
 use crate::session::Session;
 use crate::targets as windows;
 use moteshift::{
@@ -24,6 +25,7 @@ const BUSY: &str = "前一个动作还在等待回执";
 const WINDOW: Duration = Duration::from_secs(900);
 
 pub enum Event {
+    Roster(roster::Notice),
     Candidates(Vec<Ipv4Addr>),
     Offer(Ipv4Addr, Candidate),
     Error(&'static str),
@@ -69,6 +71,7 @@ struct Parcel {
 struct Live {
     epoch: u64,
     route: Option<Switch>,
+    roster: bool,
 }
 /// Allows the platform ingress to invalidate an enrolled route before
 /// slower UI events, discovery, review or transport receipts are dispatched.
@@ -85,17 +88,43 @@ impl Interlock {
             v.stop();
         }
     }
-    fn bind(&self, epoch: u64, gate: &Switch) {
+    pub fn revoke_roster(&self) {
+        let mut s = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if s.roster || s.route.is_none() {
+            s.epoch = s.epoch.saturating_add(1);
+            if let Some(v) = s.route.take() {
+                v.stop();
+            }
+        }
+    }
+    fn bind(&self, epoch: u64, gate: &Switch, roster: bool) {
         if let Ok(mut s) = self.0.lock()
             && s.epoch == epoch
             && epoch != u64::MAX
         {
+            s.roster = roster;
             s.route = Some(gate.clone());
         } else {
             gate.stop();
         }
     }
     pub fn incoming(&self, r: &Value) {
+        if matches!(
+            r["type"].as_str(),
+            Some(
+                "save"
+                    | "rollback"
+                    | "import_apply"
+                    | "task_add"
+                    | "task_remove"
+                    | "task_mark"
+                    | "task_confirm"
+                    | "voice_start"
+                    | "voice_retake"
+            )
+        ) {
+            self.revoke_roster();
+        }
         if matches!(
             r["type"].as_str(),
             Some("peer_stop" | "lock" | "private" | "emergency" | "peer_forget")
@@ -159,6 +188,11 @@ pub struct Peer {
     pending: Option<Pending>,
     review: Option<Review>,
     received: Option<Parcel>,
+    roster: Option<roster::Roster>,
+    mark: moteshift_core::agent::MarkPermit,
+    // Only the random, local generation survives cleanup. Delayed empty state
+    // must not cover a later share while leaving its listener active.
+    last_roster: Option<String>,
     page: Option<(String, Incoming)>,
     sending: bool,
     status: &'static str,
@@ -299,7 +333,11 @@ impl Peer {
         if let Some(s) = self.gate.take() {
             s.stop();
         }
-        self.status = if self.sending {
+        self.roster = None;
+        self.mark.retire();
+        self.status = if self.mark.unconfirmed() {
+            roster::UNCERTAIN
+        } else if self.sending {
             "已停止后续动作。已交付的内容可能送达，请在另一端核对。"
         } else {
             "已停止双机操作"
@@ -330,6 +368,7 @@ impl Peer {
     pub fn deadline(&self) -> Option<Instant> {
         [
             self.gate.as_ref().map(Switch::expires),
+            self.roster.as_ref().map(roster::Roster::deadline),
             self.listing.as_ref().map(|v| v.until),
             self.shared.as_ref().and_then(WindowSet::deadline),
             self.selected.as_ref().map(Selection::expires),
@@ -341,6 +380,18 @@ impl Peer {
         .min()
     }
     pub fn expire(&mut self) -> bool {
+        if self
+            .roster
+            .as_ref()
+            .is_some_and(|r| r.deadline() <= Instant::now() || self.gate().is_err())
+        {
+            let marking = self.roster.as_ref().is_some_and(roster::Roster::marking);
+            self.stop(false);
+            if !marking {
+                self.status = "待办分享已过期，请重新确认";
+            }
+            return true;
+        }
         if self
             .listing
             .as_ref()
@@ -401,9 +452,11 @@ impl Peer {
             "candidate":offer.is_some(),"incoming":self.received.as_ref().map(|p|json!({"token":p.token,"text":p.text})),
             "listing":self.listing.is_some(),"choices":self.selected.as_ref().filter(|_|self.scope==Scope::Reviewed).map(Selection::choices),"sharing":self.shared.as_ref().map(|v|&v.public),
             "previewing":self.pending.is_some(),"reviewing":self.review.is_some(),"receiving":self.receiver,"selected":self.selected.as_ref().map(|choice|self.scope.grants(choice.grants())),
+            "endedRoster":if self.roster.is_none(){self.last_roster.as_ref()}else{None},
+            "roster":self.roster.as_ref().filter(|_|self.gate().is_ok()).map(roster::Roster::state),
             "textOnly":self.scope==Scope::Text,
             "control":self.control,"sending":self.sending,"status":self.status,
-            "remaining":self.selected.as_ref().map(|s|seconds(s.expires())).or_else(||self.gate.as_ref().map(|g|seconds(g.expires())))})
+            "remaining":self.roster.as_ref().map(|v|seconds(v.deadline())).or_else(||self.selected.as_ref().map(|s|seconds(s.expires()))).or_else(||self.gate.as_ref().map(|g|seconds(g.expires())))})
     }
 
     fn gate(&self) -> Result<&Switch> {
@@ -445,13 +498,15 @@ impl Peer {
         ip: Ipv4Addr,
         remote: Option<Ipv4Addr>,
         span: Duration,
+        roster: bool,
     ) -> Switch {
         self.stop(false);
+        self.mark = Default::default();
         self.config = s.revision;
         self.local = Some(ip);
         self.remote = remote;
         let gate = Switch::window(span);
-        self.cancel.bind(self.entered, &gate);
+        self.cancel.bind(self.entered, &gate, roster);
         self.gate = Some(gate.clone());
         gate
     }
@@ -471,6 +526,7 @@ impl Peer {
             return Some(self.state());
         }
         match event {
+            Event::Roster(notice) => self.roster_notice(s, &gate, notice),
             Event::Candidates(list) => {
                 if self.invitation.is_none() || self.candidate.is_some() {
                     return None;
@@ -712,6 +768,31 @@ impl Peer {
         recording: bool,
     ) -> Result<Option<Value>> {
         let kind = r["type"].as_str().unwrap_or("");
+        if self.roster.is_some()
+            && !kind.starts_with("peer_roster_")
+            && !matches!(
+                kind,
+                "peer_state"
+                    | "peer_stop"
+                    | "snapshot"
+                    | "device"
+                    | "key_profile"
+                    | "shortcut_state"
+                    | "apps"
+                    | "voice_state"
+                    | "task_list"
+                    | "task_hints"
+                    | "task_abort"
+                    | "task_watch_end"
+                    | "task_watch_stop"
+                    | "task_watch_cancel"
+            )
+        {
+            if kind.starts_with("peer_") {
+                return Err("请先结束待办查看");
+            }
+            self.stop(false);
+        }
         if (self.shared.is_some() || self.listing.is_some())
             && !matches!(
                 kind,
@@ -796,10 +877,20 @@ impl Peer {
             return Err(DISABLED);
         }
         if kind == "peer_state" {
+            if self.roster.is_some() && (!self.current(s) || !s.monitored) {
+                self.stop(false);
+            }
             return Ok(Some(self.state()));
         }
         if s.testing {
             return Err("自测模式不会打开局域网或系统凭据");
+        }
+        if kind.starts_with("peer_roster_") {
+            self.refresh_allowed(s, r)?;
+            if recording {
+                return Err(BUSY);
+            }
+            return self.roster_action(kind, s, r, post).map(Some);
         }
         if kind == "peer_review" {
             let action = r["action"].as_str().ok_or(CHANGED)?;
@@ -956,7 +1047,7 @@ impl Peer {
                 let identity = Identity::create(r["name"].as_str().ok_or("请填本机别名")?)?;
                 let card = identity.public();
                 let discover = r["discover"] == true;
-                let gate = self.begin(s, ip, None, Duration::from_secs(120));
+                let gate = self.begin(s, ip, None, Duration::from_secs(120), false);
                 let listener = Listener::pairing(ip, &gate)?;
                 std::thread::Builder::new()
                     .name("mote-pair".into())
@@ -1014,7 +1105,7 @@ impl Peer {
                         (Receiver::new(grants)?, WINDOW)
                     };
                     self.refresh_allowed(s, r)?;
-                    let gate = self.begin(s, ip, Some(remote), span);
+                    let gate = self.begin(s, ip, Some(remote), span, false);
                     let listener = Listener::secured(ip, &gate)?;
                     std::thread::Builder::new()
                         .name("mote-receive".into())
@@ -1031,7 +1122,7 @@ impl Peer {
                     } else {
                         channel
                     };
-                    self.begin(s, ip, Some(remote), WINDOW);
+                    self.begin(s, ip, Some(remote), WINDOW, false);
                     self.scope = scope;
                     self.channel = Some(channel);
                     self.send(Command::Select {}, post)?;
@@ -1144,14 +1235,14 @@ mod tests {
         let gate = Interlock::default();
         let old = gate.epoch();
         let live = Switch::window(Duration::from_secs(3));
-        gate.bind(old, &live);
+        gate.bind(old, &live, false);
         gate.incoming(&json!({"type":"peer_stop"}));
         assert!(live.check().is_err());
         let from_queue = Switch::window(Duration::from_secs(3));
-        gate.bind(old, &from_queue);
+        gate.bind(old, &from_queue, false);
         assert!(from_queue.check().is_err());
         let next = Switch::window(Duration::from_secs(3));
-        gate.bind(gate.epoch(), &next);
+        gate.bind(gate.epoch(), &next, false);
         assert!(next.check().is_ok());
         gate.incoming(&json!({"type":"lock"}));
         assert!(next.check().is_err());
@@ -1346,6 +1437,12 @@ mod tests {
         let mut p = Peer::default();
         for command in [
             "peer_prepare",
+            "peer_roster_begin",
+            "peer_roster_preview",
+            "peer_roster_start",
+            "peer_roster_propose",
+            "peer_roster_mark",
+            "peer_roster_local",
             "peer_windows",
             "peer_focus",
             "peer_review",

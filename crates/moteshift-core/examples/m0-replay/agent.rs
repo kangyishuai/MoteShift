@@ -78,7 +78,42 @@ impl Store {
     }
 }
 
+fn marks(enabled: bool, events: &[&str]) -> Result<Counts> {
+    let mut gate = moteshift_core::agent::MarkPermit::view(2, enabled);
+    let mut out = Counts::from([("first_marks", 0), ("second_marks", 0), ("receipts", 0)]);
+    for e in events {
+        match *e {
+            "mark_first" | "mark_second" => {
+                let slot = usize::from(*e == "mark_second");
+                gate.request(slot, |n| {
+                    increment(
+                        &mut out,
+                        if n == 0 {
+                            "first_marks"
+                        } else {
+                            "second_marks"
+                        },
+                    );
+                    true
+                });
+            }
+            "stop_view" | "drop_view" => gate.retire(),
+            "mark_receipt" | "late_mark_receipt" => {
+                if gate.acknowledge() {
+                    increment(&mut out, "receipts");
+                }
+            }
+            _ => return Err("unknown task view event"),
+        }
+    }
+    out.insert("unconfirmed", usize::from(gate.unconfirmed()));
+    Ok(out)
+}
+
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
+    if matches!(setup, "view_only" | "one_mark") {
+        return marks(setup == "one_mark", events);
+    }
     let capability = match setup {
         "turn_checked" => Control::TurnChecked,
         "admission_only" => Control::AdmissionOnly,
