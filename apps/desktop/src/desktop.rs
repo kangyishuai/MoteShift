@@ -75,6 +75,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/task-window.js"),
     "\n",
+    include_str!("../ui/claude.js"),
+    "\n",
     include_str!("../ui/tasks.js"),
     "\n",
     include_str!("../ui/diagnostics.js"),

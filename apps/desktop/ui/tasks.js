@@ -85,6 +85,12 @@ function expireRuntimes(){
                 for(const n of $$('[data-turn]'))if(n.dataset.turn===task.id)n.textContent='轮次查询已过期';
             }else delay=Math.min(delay,task.turn.until-now);
         }
+        if(task.claude){
+            if(task.claude.until<=now){
+                delete task.claude;
+                for(const n of $$('[data-claude]'))if(n.dataset.claude===task.id)n.textContent='状态查询已过期';
+            }else delay=Math.min(delay,task.claude.until-now);
+        }
         if(!task.runtime)continue;
         if(task.runtime.until<=now){
             delete task.runtime;
@@ -105,9 +111,9 @@ function abortTask(){
     clearQuestionList();
     boardVersion++;prepareSeq++;hintRequest++;clearTimeout(catalogExpiry);clearTimeout(probeTimer);clearTimeout(runtimeTimer);
     taskPreview=null;
-    if(board)for(const task of board.items){delete task.scope;delete task.runtime;delete task.turn;delete task.catalog;}
+    if(board)for(const task of board.items){delete task.scope;delete task.runtime;delete task.turn;delete task.claude;delete task.catalog;}
     for(const n of $$("[data-model]"))n.textContent="";
-    for(const n of $$('[data-runtime],[data-turn]'))n.textContent='';
+    for(const n of $$('[data-runtime],[data-turn],[data-claude]'))n.textContent='';
     stopAgentWork().then(loadBoard).catch(()=>notify('未收到停止回执，请核对助手状态',true));
 }
 async function loadBoard(){
@@ -119,6 +125,15 @@ async function loadBoard(){
     for(const node of $$('#dialog [data-runtime]')){
         const fresh=list.items.find(t=>t.id===node.dataset.runtime);
         if(!fresh?.runtime)node.textContent='查询已过期';
+    }
+    for(const task of list.items)if(task.claude){
+        const left=task.claude.remaining;
+        if(!Number.isInteger(left)||left<=0||left>40000||!task.canReadClaude)delete task.claude;
+        else task.claude.until=began+left;
+    }
+    for(const node of $$('#dialog [data-claude]')){
+        const t=list.items.find(t=>t.id===node.dataset.claude);
+        if(!t?.claude||!claudeLine(t))node.textContent='状态查询已过期';
     }
     for(const task of list.items)if(task.turn){
         const left=task.turn.remaining;
@@ -154,13 +169,13 @@ function taskRows(){
         '<div class="actions">'+(waiting.length?btn('taskFirst','最早待办','history'):'')+btn('taskNew','登记任务','plus','primary')+'</div></div>';
     if(!board.items.length)return top+'<p class="small">把常用会话放在这里。只保存你填的名称、编号和标记，不扫描聊天记录。</p>';
     const watching=board.items.some(t=>t.watching);
-    const queried=board.items.some(t=>t.runtime||t.turn);
+    const queried=board.items.some(t=>t.runtime||t.turn||t.claude);
     const stop=watching?btn('taskWatchEnd','停止全部接收','stop','chip','id="stopHints"'):'';
     const rows=board.items.map((t,i)=>{
         const hint=t.pending?(t.pending.queued?'已入队，未结束':'回执未知'):((watching||queried)&&t.state!=='unknown'?'手动 · ':'')+taskStates[t.state];
         return '<button type="button" class="row" data-action="taskShow" data-id="'+h(t.id)+'" data-index="'+i+'" data-revision="'+t.revision+'" '+(board.sending?'disabled':'')+'>'+
             tile(t.pending?'lock':t.state==='approval'?'warn':t.state==='question'?'agents':'note','violet')+
-            '<span class="body"><b>'+h(t.title)+'</b><small>'+h(taskLabel(t))+'</small>'+(t.catalog?'<small class="activity" data-model="'+h(t.id)+'">已选 · '+h(modelLabel(t.catalog.models.selected))+'</small>':'')+runtimeLine(t)+turnView(t)+questionRow(t)+activityLine(t)+'</span>'+
+            '<span class="body"><b>'+h(t.title)+'</b><small>'+h(taskLabel(t))+'</small>'+(t.catalog?'<small class="activity" data-model="'+h(t.id)+'">已选 · '+h(modelLabel(t.catalog.models.selected))+'</small>':'')+runtimeLine(t)+turnView(t)+claudeLine(t)+questionRow(t)+activityLine(t)+'</span>'+
             badge(hint,t.pending||t.state==='approval'?'warn':'')+icon('right',16)+'</button>';
     }).join('');
     const help=watching||queried?'左侧为状态提示，右侧保留本机标记或回执。请回宿主核实。':'待答复和待审批按等待时间排列。点开任务可接收状态提示。';
@@ -209,7 +224,7 @@ function showTask(i){
         (board.queue&&t.provider==='codex'&&t.pending?btn('taskCheck','查原回执','refresh','',attributes):'')+
         (board.queue&&!t.pending&&t.canQueue&&state.draft.trim()&&state.preferences.boundary==='cloud'?btn(t.scope?'taskQueue':'taskProbe',t.scope?'核对草稿':'检查会话','note','',attributes):'')+
         (t.pending?'':btn('taskRemove','移除登记','trash','quiet',attributes))+'</div>';
-    body+=questionSection(t,attributes)+modelSection(t,attributes);
+    body+=claudeSection(t,attributes)+questionSection(t,attributes)+modelSection(t,attributes);
     body+='<div class="spread"><div><b>本机状态提示</b>'+activityLine(t)+'</div><div class="actions">'+
         btn('taskWatch',t.watching?'接入说明':'接收提示','agents','chip',attributes)+
         (t.watching?btn('taskWatchStop','停止接收','stop','chip',attributes):'')+'</div></div>'+
@@ -254,30 +269,42 @@ async function prepareTask(b,action,extra={},target=null){
         if(!stale()&&(send||action==='check'))throw Error('会话、目录、草稿或原操作已变化，请重新检查');return;
     }
     taskPreview=preview.token;
-    const inspect=action==='status',probe=action==='probe',models=action==='models';
+    const inspect=action==='status',probe=action==='probe',models=action==='models',claude=action==='claude_status';
+    if(claude&&(!t.canReadClaude||t.provider!=='claude'||preview.target.provider!=='claude'||
+       !preview.claudeProgram||!currentTaskOnBoard(board,preview.target)||preview.body!=='')){
+        taskPreview=null;await api('task_drop',{token:preview.token});throw Error('请重新核对程序与任务');
+    }
     const switching=action==='switch_model';
     const left=Math.min(60000,Number(preview.remaining??60000))-(performance.now()-started)-(switching?17000:0);
     if(!Number.isFinite(left)||left<=0){
         taskPreview=null;await api('task_drop',{token:preview.token});throw Error('确认时间不足，请重新读取');
     }
     const turn=action==='turn',forms=action==='forms';
-    const warning=forms?formReview(preview.models):turn?'<p>向本机 Codex 请求这个会话最近一轮的编号、状态和时间。不请求消息列表。基本信息可能附带预览，轻遥不展示或保存预览。</p><p>只读一次。答复和中断仍需回原助手确认。</p>':switching?modelChangePreview(preview.change):models?modelReview(preview.models):send?queueReview(preview,'草稿全文'):
+    const warning=claude?claudeWarning(preview):forms?formReview(preview.models):turn?'<p>向本机 Codex 请求这个会话最近一轮的编号、状态和时间。不请求消息列表。基本信息可能附带预览，轻遥不展示或保存预览。</p><p>只读一次。答复和中断仍需回原助手确认。</p>':switching?modelChangePreview(preview.change):models?modelReview(preview.models):send?queueReview(preview,'草稿全文'):
         inspect||probe?'<p>通过本机 Codex 代理核对这一条已登记会话。只请求基本信息，不恢复会话、不查询历史轮次或提交文字。</p>'+
         '<p class="small">宿主可能附带标题和摘要，不会显示或保存这些内容。</p>'+
         (probe?'<p>仅在会话进行中且没有待处理请求时允许进一步核对草稿。不会自动入队。</p>':
         '<p>状态只在当前视图短暂显示。不会解冻未决操作，也不能证明任务已完成或正在使用哪个模型。</p>'):
         '<p><strong>本次仅核对操作 #'+h(preview.operation)+'</strong></p><p>只向本机 Codex 请求这个会话最多 96 轮摘要和 256 项队列，用编号核对原消息。摘要仅在内存中核对，不进历史。</p>';
-    confirmDialog(forms?'只读核对待答问题':turn?'读取最近一轮':switching?'确认更改此会话':models?'只读核对模型':send?'确认加入队列':inspect?'查当前状态':probe?'入队前核对':'核对原操作',identity(preview.target)+warning+
-        '<p class="small">本次确认最多 '+Math.ceil(left/1000)+' 秒，离开窗口须重新核对。</p>',forms?'读取选项':turn?'只查轮次':switching?'确认切换':models?'确认读取':send?'确认入队':inspect?'只查状态':probe?'检查会话':'只读核对',async()=>{
+    confirmDialog(claude?'查询 Claude Code 状态':forms?'只读核对待答问题':turn?'读取最近一轮':switching?'确认更改此会话':models?'只读核对模型':send?'确认加入队列':inspect?'查当前状态':probe?'入队前核对':'核对原操作',identity(preview.target)+warning+
+        '<p class="small">本次确认最多 '+Math.ceil(left/1000)+' 秒，离开窗口须重新核对。</p>',claude?'只查一次':forms?'读取选项':turn?'只查轮次':switching?'确认切换':models?'确认读取':send?'确认入队':inspect?'只查状态':probe?'检查会话':'只读核对',async()=>{
             if(taskPreview!==preview.token||ctx!==contextVersion||state.private||state.locked||!document.hasFocus())throw Error('已过期，请重新核对');
             if(send&&(edit!==state.edit||state.draft!==preview.body||!validQueueTarget(preview,t)))throw Error('草稿已更新，请重新预览');
+            if(claude&&(!$('#claudeScope')?.checked||!currentTaskOnBoard(board,preview.target)||
+                $('#claudeProgram')?.textContent!==preview.claudeProgram))throw Error('请重新核对读取范围和程序');
             const response=api('task_confirm',{token:preview.token,reference:t.reference,operation:preview.operation,models:preview.models,change:preview.change,confirmed:true,action,
+                ...(claude?{...taskKey(t),provider:t.provider,claudeProgram:preview.claudeProgram,activeMetadata:true}:{}),
                 ...(send?queueApproval(preview):{})});
             taskPreview=null;
             dismiss();
             if(board){board.sending=true;render();}
             try{await response;}finally{await loadBoard();}
         },send||switching);
+    if(claude){
+        const accept=dom.dialog.querySelector('[data-action="accept"]');
+        accept.disabled=true;
+        $('#claudeScope').addEventListener('change',e=>{accept.disabled=!e.target.checked;});
+    }
     if(send)bindQueueReview();
     dom.dialog.querySelector('[data-action="dismiss"]')?.focus();
     setTimeout(()=>{
@@ -334,7 +361,7 @@ function taskActions(){
                 await api('task_remove',taskKey(t));await loadBoard();
             },true);
         },
-        taskTurn:b=>prepareTask(b,'turn'),taskLive:b=>prepareTask(b,'status'),taskProbe:b=>prepareTask(b,'probe'),
+        taskClaude:b=>prepareTask(b,'claude_status'),taskTurn:b=>prepareTask(b,'turn'),taskLive:b=>prepareTask(b,'status'),taskProbe:b=>prepareTask(b,'probe'),
         taskQueue:b=>prepareTask(b,'queue'),taskCheck:b=>prepareTask(b,'check'),
         taskStop:async()=>{boardVersion++;hintRequest++;await stopAgentWork();notify('已请求停止。交付状态以回执为准。');await loadBoard();}
     };

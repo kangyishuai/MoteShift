@@ -10,6 +10,8 @@
 - `python3 tools/dev.py m0` 启动[独立验证程序](../tools/replay.py)，只向 [Rust 回放器](../crates/moteshift-core/examples/m0-replay/main.rs)传递规则、初始条件与事件。案例编号、描述、期望结果均不进入子进程。每案重新建立 1,000 次相同环境，结果不一致直接失败。Python 逐项检查计数，期望零次也不能缺项。固定输入重复仅检查确定性。
 - [Rust 集成测试](../crates/moteshift-core/tests/policies.rs)直接调用策略，覆盖同名请求、失效、忙闲转换与恢复。其他同目录测试覆盖帧顺序、取消、收件人和时间间隔。Python 单测负责验证工具。回放中的模拟宿主、模拟对端与虚拟时间都不能代替真实平台。
 
+针对 Claude Code 的进程测试用固定 Rust 编译器在独立临时目录构建[自有测试程序](../crates/moteshift/tests/support/agent_listing.rs)。只启动该程序，不读取真实助手的配置、会话或程序。覆盖完整列表、异常退出、超限、超时、取消、程序替换和后代进程仍持有输出管道。
+
 ## 怎么核对反例
 
 - [工具规则](../tools/contract_rules.py)独立规定必需的案例、场景、事件顺序和预期计数。更新语义时先改设计与反例，观察旧规则报错，再审查规则本身。工具测试会逐个翻转计数，并故意改错场景或时序。
