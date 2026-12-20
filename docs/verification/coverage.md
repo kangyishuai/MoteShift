@@ -80,7 +80,7 @@
 | E04 | 有限 | [核对本机会话与工作目录后受限入队](../../crates/moteshift/src/codex.rs) | 实际代理、会话和费用待单独验证 | T20 T21 T24 |
 | E05 | 有限 | [窗口定位与本机活跃列表状态核对](../decisions/0017-claude-status.md) | 完整编号、可信程序和兼容版本，实际宿主未验。不控制会话 | T20 |
 | E06 | 有限 | [窗口、提示与本机 ACP 保存记录核对](../decisions/0018-dsh-list.md) | 限已有配置和目录匹配。真实版本与插件待验，不控制会话 | T20 T24 |
-| E07 | 有限 | [五类助手限时提示、Codex 与 Claude Code 状态查询](../../apps/desktop/src/inbox.rs) | 部分宿主需适配器，未验证真实事件覆盖率 | T19 T25 |
+| E07 | 有限 | [本机待办分类、五类助手限时提示及状态查询](../../apps/desktop/src/inbox.rs) | 部分宿主需适配器，未验证真实事件覆盖率 | T19 T25 |
 | E08 | 有限 | [OpenCode V2 按会话核对并切换模型或档位](../engineering/opencode.md) | 实际步骤模型仍未知，其他宿主需手动配置 | T14 T19 T24 |
 
 ## F　双机互联
@@ -128,4 +128,4 @@
 | I07 | 接入 | [分项核对代码词、数字和否定等变化](../../apps/desktop/ui/review.js) | 不保证识别纠错覆盖所有术语 | T17 |
 | I08 | 接入 | [按段改写、重说、撤销和补齐](../../apps/desktop/src/media/segments.rs) | 复核交错完成、原尝试迟到、隐私清除 | T10 T18 |
 | I09 | 有限 | [分列连接、服务自报及本机刷新间隔](../../apps/desktop/src/media/diagnostics.rs) | 不推断纯网络耗时和外部应用显示 | T35 T37 |
-| I10 | 有限 | [登记待办、定位、按等待时间排序](../../apps/desktop/ui/tasks.js) | 应用、所选窗口与深链分开，百次实机验证待做 | T25 |
+| I10 | 有限 | [筛选和定位本机待办](../../apps/desktop/ui/board.js) | 应用、所选窗口与深链分开，跨机汇总和百次实机验证待做 | T25 |

@@ -1,8 +1,11 @@
 // Keep both full versions visible. Limit alignment work on very long
 // edits instead of dropping any part of the original or proposed text.
-function markedText(text){
+function markedText(text,plain=false){
     return h(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu,
-        c=>'<span class="invisible-char">U+'+c.codePointAt(0).toString(16).toUpperCase().padStart(4,'0')+'</span>');
+        c=>{
+            const code='U+'+c.codePointAt(0).toString(16).toUpperCase().padStart(4,'0');
+            return plain?'['+code+']':'<span class="invisible-char">'+code+'</span>';
+        });
 }
 function textDiff(before,after){
     const split=s=>{
