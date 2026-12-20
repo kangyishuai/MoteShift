@@ -608,17 +608,16 @@ impl Session {
                 }
                 Ok(preview)
             }
-            "expand" => {
-                let index = r["index"].as_u64().ok_or("模板不存在")? as usize;
-                let prompt = self.preferences.prompts.get(index).ok_or("模板已移除")?;
-                let supplied =
-                    serde_json::from_value(r["variables"].clone()).map_err(|_| "变量格式错误")?;
-                Ok(json!({"text":text::template(&prompt.text,&supplied)?}))
-            }
             "save" => {
                 let revision = r["revision"].as_u64().ok_or("缺少版本")?;
+                if revision != self.revision {
+                    return Err("当前页面的设置已变化，请重新核对");
+                }
                 let next: Preferences =
                     serde_json::from_value(r["preferences"].clone()).map_err(|_| "设置格式错误")?;
+                if next.prompts != self.preferences.prompts {
+                    return Err("修改提示词库前请逐项预览");
+                }
                 for item in &next.services {
                     if !self.preferences.services.contains(item) {
                         item.transfer_url(moteshift::config::Boundary::Cloud)?;

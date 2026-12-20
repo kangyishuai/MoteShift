@@ -17,7 +17,7 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const urgentAudio=new Map();
 function native(type,data={}){
-    const key=type==='voice_unlist'?data.list:type==='voice_cancel'?data.job:['live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','history_drop'].includes(type)?data.token:['task_command_drop','task_window_drop'].includes(type)?data.owner:null;
+    const key=type==='voice_unlist'?data.list:type==='voice_cancel'?data.job:['live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','history_drop','prompt_drop'].includes(type)?data.token:['task_command_drop','task_window_drop'].includes(type)?data.owner:null;
     if(!key)return postNative(type,data,false);
     const id=type+'-'+key;
     if(urgentAudio.has(id))return urgentAudio.get(id);
@@ -29,9 +29,9 @@ function native(type,data={}){
 }
 const postNative=(type,data,retire)=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','history_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
+    const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','history_drop','prompt_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
     if(!retire&&!['practice_stop','routine_stop','player_stop','speech_stop','emergency','lock','task_abort'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
-    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:type.startsWith('history_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
+    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
     calls.set(id,{resolve,reject,timeout});
     window.ipc.postMessage(JSON.stringify({...data,inventory:inventoryVersion.toString(),type,seq:id}));
 });
@@ -93,7 +93,16 @@ window.moteReceive=payload=>{
     }
 };
 async function api(type,data){
+    const sheetAtStart=type==='snapshot'?templateSheet:null,turnAtStart=sheetAtStart?.serial;
     const value=(await native(type,data)).data;
+    if(type==='snapshot'&&(templateSheet||templateSync)){
+        if(protectHistory(value))return value;
+        const sheet=templateSheet;
+        if(sheet&&sheet===sheetAtStart&&sheet.serial===turnAtStart&&!sheet.writing&&sheet.step!=='paused'&&
+            (!value||value.revision!==sheet.revision||value.edit!==sheet.edit)){
+            dismiss();notify('输入或配置已变化，请重新核对模板。',true);
+        }
+    }
     if(type==='snapshot'&&historySheet&&!protectHistory(value)&&
         (!value||value.edit!==historySheet.edit||value.revision!==historySheet.revision))expireHistory(historySheet);
     return value;
@@ -118,6 +127,7 @@ const empty=(name,title,description,actions='')=>'<div class="empty">'+tile(name
 const title=(name,sub,controls='')=>'<header><div><h1>'+h(name)+'</h1><p class="lead">'+h(sub)+'</p></div><div class="actions">'+controls+'</div></header>';
 function confirmDialog(name,body,accept,run,destructive=false,owner=null){
     if(windowMenu?.review)dropWindowPrompt();
+    if(templateSheet&&owner!=='prompts')closeTemplate();
     if(historySheet&&owner!=='history')closeHistory();
     if(restoreView&&owner!=='restore')dropRestore();
     cancelPendingVoice();clearWordConsent();
@@ -139,11 +149,11 @@ function confirmDialog(name,body,accept,run,destructive=false,owner=null){
     if(!dom.dialog.open)dom.dialog.showModal();
     newDialogFocus();
 }
-function dismiss(){closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
-dom.dialog.addEventListener('cancel',()=>{closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
+function dismiss(){closeTemplate();closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
+dom.dialog.addEventListener('cancel',()=>{closeTemplate();closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
-    closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();forgetFlowSheet();dropEquipment();
+    closeTemplate();closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();forgetFlowSheet();dropEquipment();
     if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();
     if(commandPanel)closeCommand();
     if(livePrompt)closeLivePrompt();
@@ -159,6 +169,7 @@ dom.dialog.addEventListener('close',()=>{
     if(peerReview){const grant=peerReview;peerReview='';peerApi('cancel_review',{grant}).catch(()=>{});}
     if(peerConfirm){const token=peerConfirm;peerConfirm='';peerApi('decline',{token}).catch(()=>{});}
     closePractice();dom.dialog.replaceChildren();dialogCommit=null;
+    if(templateSync)queueMicrotask(syncTemplate);
     if(pendingRecall)queueMicrotask(syncRecalled);
     if(lastFocus?.isConnected)lastFocus.focus();else dom.page.focus({preventScroll:true});});
 function renderRail(){
@@ -178,12 +189,13 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>state&&
 function cover(){
     endInventory();
     lastBindings=null;rememberedRange=null;badSelection=null;reconciliation=null;leaveLive();contextVersion++;dismiss();cancelGestures();
-    pendingRecall=null;restorePending=null;restoreAttempt++;wordBrowser=null;pendingWords=null;activeView++;endWindowList();voiceStatus={phase:'idle'};hideBattery();delete actions.restoreText;
+    templateSync=null;pendingRecall=null;restorePending=null;restoreAttempt++;wordBrowser=null;pendingWords=null;activeView++;endWindowList();voiceStatus={phase:'idle'};hideBattery();delete actions.restoreText;
     leaveCable();leavePointer();leavePlayers();clearRoutines();leaveLayer();keySource=null;peerClear();clearTasks();state.locked=true;state.draft='';
     render();
 }
 function render(){
     if(state?.private||state?.locked){pendingRecall=null;restorePending=null;restoreReload=false;}
+    if(templateSheet&&(state.private||state.locked||state.revision!==templateSheet.revision||state.edit!==templateSheet.edit))dismiss();
     if(historySheet&&!historyCurrent(historySheet))dismiss();
     if(restoreView&&!restoreLive(restoreView))dismiss();
     if(equipment&&!equipmentCurrent(equipment))closeEquipment();
@@ -226,6 +238,7 @@ function go(key){
     dismiss();page=key;activeView++;
     render();dom.page.scrollTop=0;dom.page.focus({preventScroll:true});
     if(state.locked)return;
+    if(page==='voice'||page==='agents')syncTemplate();
     if(page==='voice'&&!state.private){syncRecalled();api('voice_state').then(voiceEvent).catch(report);}
     if(page==='remote'&&!state.private)api('voice_state').then(voiceEvent).catch(report);
     if(page==='windows')listWindows().catch(report);
@@ -319,15 +332,10 @@ function agentLaunchers(){
 }
 
 function agents(){
-    const prompts=state.preferences.prompts;
-    return title('助手','先找到正在等你的会话，再决定下一步。',btn('promptNew','新建提示词','plus'))+
+    return title('助手','先找到正在等你的会话，再决定下一步。',btn('promptNew','新建提示词','plus','',state.private?'disabled':''))+
         '<section id="taskArea" class="panel">'+taskRows()+'</section><div class="spacer"></div>'+
-        '<div class="cols"><section class="panel"><h2>本机应用</h2><div id="agentLaunchers">'+agentLaunchers()+'</div></section><div class="stack">'+
-
-        '<section class="panel"><h2>常用提示词</h2>'+prompts.map((p,i)=>'<div class="row">'+
-            '<button type="button" class="body flat" style="text-align:left;display:block;padding:0" data-action="promptUse" data-key="'+i+'"><b>'+h(p.name)+'</b><small>'+h(p.text.slice(0,76))+'</small></button>'+
-            btn('promptEdit','','edit','square quiet','aria-label="编辑 '+h(p.name)+'" data-key="'+i+'"')+
-            btn('promptRemove','','trash','square quiet','aria-label="移除 '+h(p.name)+'" data-key="'+i+'"')+'</div>').join('')+'</section></div></div>';
+        '<div class="cols"><section class="panel"><h2>本机应用</h2><div id="agentLaunchers">'+agentLaunchers()+'</div></section>'+
+        '<div class="stack">'+promptPanel()+'</div></div>';
 }
 function voice(){
     const p=state.preferences;
@@ -347,6 +355,7 @@ function voice(){
         area('editor',state.draft,'可以在这里手动输入，或接收听写结果…','class="editor" aria-label="编辑草稿"')+
         '<p class="small" id="selectionSize"></p>'+
         '<div class="actions">'+workflowControl()+
+        btn('promptLibrary','提示词','note','quiet',state.private?'disabled':'')+
         btn('remember','保存历史','history','quiet',state.private?'disabled':'')+
         '<span class="grow"></span>'+btn('commandOnce','作为口令','bolt','quiet',state.private?'disabled':'')+btn('undoDraft','撤回采用','back','quiet','id="undoDraft"'+(state.undo?'':' hidden disabled'))+btn('clear','清空','','quiet')+btn('copy','复制文字','copy','primary',state.private?'disabled':'')+'</div>'+
         '<div id="narration">'+narrationControls()+'</div>'+
@@ -409,16 +418,6 @@ async function setDraft(text,replace=false){
     state.draft=text;state.undo=false;state.edit=status?.edit;
     if(page!=='voice')go('voice');else render();
 }
-function promptDialog(index){
-    const list=[...state.preferences.prompts];
-    const old=list[index];
-    confirmDialog(old?'编辑提示词':'新建提示词',field('标题',input('promptTitle',old?.name))+field('正文',area('promptText',old?.text,'可用 {{text}}、{{project}}、{{selection}}')),'保存',async()=>{
-        const item={name:$('#promptTitle').value.trim(),text:$('#promptText').value};
-        if(old)list[index]=item;else list.push(item);
-        await update({prompts:list});
-    });
-}
-
 const keyMap={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Enter:'ok',Escape:'back',Home:'home',ContextMenu:'menu',F5:'voice',AudioVolumeUp:'volumeUp',AudioVolumeDown:'volumeDown',Backquote:'tv'};
 const actions={
     go:b=>go(b.dataset.page),reload:async()=>{if(await refresh())notify('已重新检查');},
@@ -468,17 +467,7 @@ const actions={
     ...flowActions(),...serviceActions(),addLive:()=>registerRealtime(),chooseLive,
     ...backupActions(),
     diagnostics:reviewReport,
-    promptNew:()=>promptDialog(-1),promptEdit:b=>promptDialog(Number(b.dataset.key)),
-    promptRemove:b=>confirmDialog('移除提示词','<p>确认从本机删除这条模板？</p>','移除',()=>update({prompts:state.preferences.prompts.filter((_,i)=>i!==Number(b.dataset.key))}),true),
-    promptUse:b=>{
-        const index=Number(b.dataset.key),p=state.preferences.prompts[index],opening=contextVersion;
-        const fields=['text','project','selection'].filter(k=>p.text.match(new RegExp('{{\\s*'+k+'\\s*}}')));
-        confirmDialog('放入草稿','<p class="limit">'+h(p.text)+'</p>'+fields.map(k=>field(({text:'正文',project:'项目',selection:'选区'})[k],area('variable-'+k,k==='text'?state.draft:''))).join(''),
-            '添加到草稿',async()=>{
-                const variables=Object.fromEntries(fields.map(k=>[k,$('#variable-'+k).value]));
-                const data=await api('expand',{index,variables});if(opening===contextVersion&&dom.dialog.open&&!state.locked)await setDraft(data.text);
-            });
-    },
+    ...templateActions(),
     copy:async()=>{const span=editorSpan();await api('copy',{span});notify(span.selected?'已复制选区，未发送':'已复制全文，未发送');},
     clear:()=>confirmDialog('清空当前草稿','<p>已保存的历史记录不受影响。</p>','清空',()=>setDraft('',true),true),
     ...historyActions(),
@@ -678,7 +667,7 @@ window.addEventListener('blur',()=>{
     if(computerPanel||micSheet)closeComputer();
     if(inputSession)stopInput('临时输入已清空。请在输入法中单独停录');
     holdStamp=null;clearTimeout(unlockTimer);endPicker();focusCycle++;contextVersion++;
-    if(dom.dialog.open&&!$('#routineSteps')&&!$('#svcName')&&!$('#taskRef')&&!$('#wordEntry')&&!$('#promptTitle')&&!$('#takeBody'))dismiss();
+    if(dom.dialog.open&&!$('#routineSteps')&&!$('#svcName')&&!$('#taskRef')&&!$('#wordEntry')&&!$('#promptTitle')&&!$('#promptPaused')&&!$('#takeBody'))dismiss();
     const clearProfile=!!keySource||layer!=='base'||keyScope!=='global';
     leaveLayer();keySource=null;keyScope='global';lastBindings=null;sourceChange++;
     if(clearProfile&&page==='remote'&&!state.locked)render();

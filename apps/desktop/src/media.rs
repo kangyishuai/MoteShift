@@ -15,6 +15,7 @@ mod hotwords;
 mod ime;
 mod launch;
 mod narration;
+mod prompts;
 mod providers;
 mod realtime;
 mod recovery;
@@ -154,6 +155,7 @@ pub struct Media {
     mics: Option<computer::Menu>,
     versions: updates::Versions,
     inspection: equipment::Inspection,
+    prompt: Option<prompts::Pending>,
     history: Option<history::Browser>,
     next_purge: Option<Instant>,
     local_windows: Option<switcher::List>,
@@ -257,6 +259,7 @@ impl Media {
             .chain(self.reports.deadline())
             .chain(self.versions.deadline())
             .chain(self.inspection.deadline())
+            .chain(self.prompt_deadline())
             .chain(self.history_deadline())
             .chain(self.switch_deadline())
             .chain(self.backups.deadline())
@@ -298,6 +301,7 @@ impl Media {
         self.reports.expire(session, &self.gate);
         self.versions.expire(session);
         self.inspection.expire(session);
+        self.expire_prompt(session);
         self.expire_history(session);
         self.expire_switch(session);
         self.backups.expire(session);
@@ -402,6 +406,7 @@ impl Media {
         self.versions.stop();
         self.dictionary = None;
         self.word_review = None;
+        self.forget_prompt();
         self.forget_history();
         self.clear_switch();
         self.backups = backup::Backups::default();
@@ -504,6 +509,7 @@ impl Media {
         self.versions.stop();
         self.dictionary = None;
         self.word_review = None;
+        self.forget_prompt();
         self.forget_history();
         self.clear_switch();
         self.backups = backup::Backups::default();

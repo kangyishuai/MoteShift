@@ -110,6 +110,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/switcher.js"),
     "\n",
+    include_str!("../ui/prompts.js"),
+    "\n",
     include_str!("../ui/history.js"),
     "\n",
     include_str!("../ui/backup.js"),
@@ -140,6 +142,8 @@ enum LocalSettings {
     Equipment,
     Hotwords,
     VoiceOffer,
+    Prompt,
+    PromptWrite,
     History,
     BackupRead,
     BackupWrite,
@@ -162,6 +166,8 @@ impl LocalSettings {
             "restore_choose" | "restore_preview" | "restore_page" | "restore_review"
             | "backup_export" => Some(Self::BackupRead),
             "restore_apply" => Some(Self::BackupWrite),
+            "prompt_sample" | "prompt_preview" | "prompt_apply" => Some(Self::Prompt),
+            "prompt_save" => Some(Self::PromptWrite),
             "recognizer_point" if request["operation"] == "restore" => Some(Self::Restore),
             "recognizer_point" => Some(Self::Remember),
             "equipment_prepare" | "equipment_check" => Some(Self::Equipment),
@@ -171,7 +177,11 @@ impl LocalSettings {
     fn changes_defaults(self) -> bool {
         matches!(
             self,
-            Self::Workflow | Self::Restore | Self::DictionarySave | Self::BackupWrite
+            Self::Workflow
+                | Self::Restore
+                | Self::DictionarySave
+                | Self::BackupWrite
+                | Self::PromptWrite
         )
     }
     fn admit(
@@ -451,6 +461,7 @@ fn open_view(
                                 | "voice_offer_drop"
                                 | "dictionary_drop"
                                 | "restore_drop"
+                                | "prompt_drop"
                                 | "history_drop"
                                 | "switch_drop"
                                 | "equipment_drop"
@@ -931,6 +942,7 @@ pub fn launch() -> Result<()> {
             peer.cancel.revoke();
             service_gate.revoke();
             session.inventory.end();
+            media.forget_prompt();
             media.forget_history();
             media.clear_switch();
             inbox.abort.stop();
@@ -1517,6 +1529,10 @@ pub fn launch() -> Result<()> {
                     tell(&view,match answer{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
                     return;
                 }
+                if cmd=="prompt_drop"{
+                    media.drop_prompt(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));return;
+                }
                 if cmd=="history_drop"{
                     media.drop_history(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));return;
@@ -1600,7 +1616,8 @@ pub fn launch() -> Result<()> {
                             let notify=proxy.clone();
                             return media.inspect_audio(session,&request,move|reply|{let _=notify.send_event(Message::Equipment(reply));});
                         }
-                        let result=if matches!(action,LocalSettings::BackupRead|LocalSettings::BackupWrite){media.backup_request(session,&request)?}
+                        let result=if matches!(action,LocalSettings::Prompt|LocalSettings::PromptWrite){media.prompt_request(session,&request)?}
+                            else if matches!(action,LocalSettings::BackupRead|LocalSettings::BackupWrite){media.backup_request(session,&request)?}
                             else if matches!(action,LocalSettings::DictionaryReview|LocalSettings::DictionarySave){media.dictionary_request(session,&request)?}
                             else if action==LocalSettings::Workflow{media.workflow_default(session,&request)?}
                             else{media.recognizer_point(session,&request)?};
@@ -1950,6 +1967,10 @@ mod local_settings_tests {
             ("workflow_default", "", LocalSettings::Workflow),
             ("hotwords_preview", "", LocalSettings::Hotwords),
             ("voice_offer", "", LocalSettings::VoiceOffer),
+            ("prompt_sample", "", LocalSettings::Prompt),
+            ("prompt_preview", "", LocalSettings::Prompt),
+            ("prompt_apply", "", LocalSettings::Prompt),
+            ("prompt_save", "", LocalSettings::PromptWrite),
             ("history_open", "", LocalSettings::History),
             ("history_search", "", LocalSettings::History),
             ("history_save_review", "", LocalSettings::History),
@@ -1986,6 +2007,7 @@ mod local_settings_tests {
                                 LocalSettings::Equipment
                                     | LocalSettings::Remember
                                     | LocalSettings::Hotwords
+                                    | LocalSettings::Prompt
                                     | LocalSettings::History
                                     | LocalSettings::VoiceOffer
                                     | LocalSettings::BackupRead

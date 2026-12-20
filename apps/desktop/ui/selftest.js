@@ -22,6 +22,7 @@ async function checkLocalView(){
     await checkDictionaryBridge(check,denied);
     await checkRestoreBridge(check,denied);
     await checkHistoryBridge(check,denied);
+    await checkPromptBridge(check,denied);
     await checkFlows(check,denied);
     await denied('recognizer_point',{operation:'remember',confirmed:true,revision:state.revision});
     check(deviceKind(device)==='absent'&&deviceKind({})==='uncertain'&&deviceKind({matched:true,count:2})==='multiple','guide-device');
@@ -309,7 +310,7 @@ async function checkLocalView(){
     try{
         const a=native('voice_unlist',{list:'synthetic'}),b=native('voice_unlist',{list:'synthetic'});
         check(a===b,'voice-cancel-dedup');await a;
-        for(const cmd of ['voice_offer_drop','hotwords_drop','restore_drop','switch_drop','history_drop']){
+        for(const cmd of ['voice_offer_drop','hotwords_drop','restore_drop','switch_drop','history_drop','prompt_drop']){
             const release=native(cmd,{token:'synthetic'});
             check(release===native(cmd,{token:'synthetic'}),'voice-offer-dedup');
             await release;
@@ -781,4 +782,53 @@ async function checkHistoryBridge(check,denied){
     await api('draft',{...base(),before:state.draft,text:''});
     state=await api('save',{revision:state.revision,preferences:start});
     page=prior;rememberedRange=null;badSelection=null;render();
+}
+
+async function checkPromptBridge(check,denied){
+    const old=page;page='voice';render();
+    const base=()=>({revision:state.revision,edit:state.edit});
+    const before=state.preferences,original=before.prompts.length;
+    const item={name:'验证 <b>标题</b>',text:'请检查 {{selection}} / {{project}}'};
+    const change={kind:'create',item};
+    const save=async change=>{
+        const p=await api('prompt_preview',{...base(),kind:'library',change});
+        const request={...base(),confirmed:true,review:p.review,token:p.token};
+        const after=await api('prompt_save',request);
+        check(matchesLibraryResult(state.preferences,after.preferences,change)&&after.promptReceipt===p.token,'template-store');
+        await denied('prompt_save',request);
+        return after;
+    };
+    await denied('expand',{index:0,variables:{}});
+    await denied('save',{revision:state.revision,preferences:{...before,prompts:[]}});
+    const sample=await api('prompt_sample',{...base(),source:item.text});
+    check(templateExample(sample,item.text).includes('示例项目'),'template-sample');
+    check(!templateLabel(item,0).includes('<b>标题</b>')&&!templateFields('{{unknown}}'),'template-escape');
+    const many='{{text}}'.repeat(1024);
+    const compact=await api('prompt_sample',{...base(),source:many});
+    check(compact.short&&templateExample(compact,many).includes('简短'),'template-dense');
+    state=await save(change);
+    const input='👋 编译 编译';
+    await api('draft',{...base(),before:state.draft,text:input});
+    state=await api('snapshot');render();
+    const editor=$('#editor');editor.setSelectionRange(6,8);
+    const span=editorSpan();
+    const vars={project:{from:'manual',value:'{{text}}'},selection:{from:'selection',value:span.text}};
+    const args={...base(),kind:'draft',index:original,original:item,variables:vars,mode:'replace',span};
+    const preview=await api('prompt_preview',args);
+    check(checkDraftProof({index:original,item,fields:templateFields(item.text)},args,preview.review),'template-source');
+    editor.setSelectionRange(3,5);
+    await denied('prompt_apply',{...base(),review:preview.review,token:preview.token,confirmed:true,span:editorSpan()});
+    editor.setSelectionRange(6,8);
+    const second=await api('prompt_preview',args);
+    const req={...base(),review:second.review,token:second.token,confirmed:true,span};
+    const result=await api('prompt_apply',req);
+    check(matchesPromptDraft(input,args,second,result)&&result.text==='👋 编译 请检查 编译 / {{text}}','template-replacement');
+    await denied('prompt_apply',req);
+    state=await api('undo_draft',{edit:result.edit,before:result.text});
+    check(state.draft===input&&state.restoredSelection.start===6,'template-replacement-undo');
+    state=await save({kind:'remove',index:original,original:item});
+    await api('draft',{...base(),before:input,text:''});
+    state=await api('snapshot');
+    check(objectSame(state.preferences,before)&&!state.draft,'template-reset');
+    page=old;rememberedRange=null;badSelection=null;render();
 }
