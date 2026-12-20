@@ -216,6 +216,8 @@ async function checkLocalView(){
     checkPracticeDisplay(check);
     const interrupted=practiceDisplay({hid:{active:false,reviewable:false,rows:[]},last:'left',window:{}});
     check(interrupted.interrupted&&!interrupted.key&&!interrupted.held&&interrupted.count===null,'practice-interrupted');
+    const gapLabel=$('#practiceGap');
+    check(gapLabel.hidden&&!gapLabel.textContent,'practice-window-no-interval');
     const previousId=simulated.id;
     simulated.waiting={kind:'start',run:++checkSerial,generation:inventoryVersion};
     stroke('ArrowRight',true);stroke('ArrowRight',false);stroke('ArrowDown',true);
@@ -238,20 +240,44 @@ async function checkLocalView(){
     check(display()==='right'&&practiceDisplay(simulated).count===0&&!!$('#practiceFace .pressed')&&
         $('#practiceSource').textContent.includes('遥控器'),'practice-ignore-keyboard');
     check(!simulated.waiting&&$('#keyOverview').textContent.includes('等待松开'),'practice-live');
+    const rightReleased={...deviceEvent.rows[0],held:false,pairs:1,duration:570,hold:1};
+    const gapReading={...deviceEvent,sequence:14,key:'ok',gap:{key:'ok',ms:235,limit:235},
+        rows:[rightReleased,{key:'ok',press:2,pairs:2,held:false,orphan:0,repeats:0,hold:0,duration:52}],
+        summary:{pressed:3,paired:3,positions:2,missingDown:0,missingUp:0,repeats:1,long:1}};
+    practiceEvent(gapReading);
+    const same=gapLabel.textContent;
+    check(!gapLabel.hidden&&same.includes('235 毫秒')&&same.includes('未超过'),'practice-gap-inclusive');
+    stroke('Enter',true);stroke('Enter',false);stroke('Enter',true);stroke('Enter',false);
+    check(same===gapLabel.textContent&&display()==='ok','practice-window-cannot-change-gap');
+    for(const gap of [null,{key:'ok',ms:60000,limit:250},{key:'ok',ms:-1,limit:250},{key:'ok',ms:125,limit:501},
+        {key:'ok',ms:1.2,limit:250},{key:'up',ms:125,limit:250}]){
+        check(!shortPressGap({...simulated,hid:{...gapReading,gap}},'ok'),'practice-invalid-interval');
+    }
+    const gapTest=extra=>shortPressGap({...simulated,hid:{...gapReading,...extra}},'ok');
+    check(!gapTest({uncertain:true})&&!gapTest({active:false,reviewable:false})&&
+        gapTest({gap:{key:'ok',ms:0,limit:235}}).includes('时间戳相同')&&
+        gapTest({gap:{key:'ok',ms:236,limit:235}}).includes('，超过'),'practice-gap-bounds');
+    const voiceTiming={...gapReading,key:'voice',gap:{key:'voice',ms:200,limit:250},rows:[{...gapReading.rows[1],key:'voice'}]};
+    check(!shortPressGap({...simulated,hid:voiceTiming},'voice'),'practice-voice-outside-gap');
+    const repeatedKey={...deviceEvent,sequence:16,rows:[{...rightReleased,held:true,press:2},gapReading.rows[1]],
+        summary:{...gapReading.summary,pressed:4,missingUp:1}};
+    practiceEvent(repeatedKey);
+    practiceEvent(gapReading);
+    check(gapLabel.hidden&&!gapLabel.textContent&&!$('#deviceHint').textContent.includes('570'),'practice-new-edge-retires-interval');
     stroke('ArrowLeft',true);
     simulated.waiting={kind:'stop',since:performance.now()};
     stroke('ArrowLeft',false);
     check(!simulated.window.left.held&&!simulated.window.left.pairs&&!simulated.ignore?.has('left'),'practice-stop-held-release');
     stroke('ArrowRight',true);stroke('ArrowRight',false);
     check(!simulated.window.right,'practice-no-window-after-stop');
-    const terminal={...deviceEvent,sequence:5,active:false,reviewable:true};
+    const terminal={...repeatedKey,sequence:17,active:false,reviewable:true,rows:repeatedKey.rows.map(r=>({...r,held:false}))};
     practiceEvent(terminal);
     practiceEvent(deviceEvent);
-    practiceEvent({...deviceEvent,sequence:9});
+    practiceEvent({...gapReading,sequence:20});
     practiceEvent({...terminal,run:simulated.id+1});
     check(!simulated.waiting&&simulated.hid===terminal&&$('#keyOverview').textContent.includes('缺松开')&&
         !$('#practiceReport').hidden,'practice-monotonic');
-    check(display()==='right'&&!$('#practiceFace .pressed')&&$('#practiceSource').textContent.includes('已停止'),'practice-stopped-highlight');
+    check(gapLabel.hidden&&display()==='right'&&!$('#practiceFace .pressed')&&$('#practiceSource').textContent.includes('已停止'),'practice-stopped-highlight');
     if(state.platform==='macos'){
         const old=device;
         device={...device,matched:true,read:false};refreshPractice();

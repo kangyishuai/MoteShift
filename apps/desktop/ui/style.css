@@ -755,7 +755,8 @@ dialog:has(#practice){max-width:min(94vw,53rem)}
 #practice{display:grid;gap:.45rem;padding:.85rem 1rem;outline-offset:2px;min-width:0}
 #practice .spread{font-size:.84rem;color:var(--sub);flex-wrap:wrap;gap:.3rem}
 #practice .spread b{color:var(--accent2)}
-#practiceFive{font-variant-numeric:tabular-nums}
+#practiceFive,#practiceGap{font-variant-numeric:tabular-nums}
+#practiceGap{margin:.4rem 0 0;color:var(--accent2);font-weight:600;overflow-wrap:anywhere}
 #practice h2{font-size:1.35rem;line-height:1.25}
 .practice-detail{min-width:0;align-self:start;gap:.7rem}
 @media(max-width:42rem){
@@ -778,6 +779,19 @@ dialog:has(#practice) .dialog-body>.actions{justify-content:space-between}
  dialog:has(#practice) .dialog-body>.spread,dialog:has(#practice) .dialog-body>.actions{
    padding:min(.45rem,3vw) min(1rem,4vw);gap:.45rem;flex:none}
  dialog:has(#practice) .dialog-body>.actions button{font-size:.89rem;min-height:2.35rem;padding:.4rem .58rem}
+}
+
+/* Keep all five primary rows above the fixed footer at the default
+   desktop size. Longer lists and zoomed text still scroll inside the sheet. */
+@media(min-width:42.01rem) and (max-height:880px){
+ dialog:has(#practice){max-height:92vh}
+ dialog:has(#practice) .dialog-body{max-height:91vh}
+ dialog:has(#practice) .dialog-body>.spread,dialog:has(#practice) .dialog-body>.actions{padding-block:.6rem}
+ dialog:has(#practice) .dialog-body>.stack>.alert{padding-block:.55rem}
+ .practice-board,.practice-detail{row-gap:.55rem}
+ #practice{padding-block:.6rem;gap:.3rem}
+ #keyOverview{padding-block:.6rem}
+ .keyCounts th,.keyCounts td{padding-block:.27rem}
 }
 
 .key-changes{border:1px solid var(--line);border-inline-start:3px solid var(--accent);

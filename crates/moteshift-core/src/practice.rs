@@ -90,11 +90,22 @@ impl Completion {
     }
 }
 
+// Only the tail of this one device stream matters. Another key, a
+// repeated down, an overlapping hold or an orphan release breaks a pair.
+#[derive(Clone, Copy, Default)]
+enum ShortPress {
+    #[default]
+    None,
+    Down(&'static str, Option<u64>),
+    Up(&'static str, Option<u64>),
+}
+
 /// One short practice window. Monotonic timestamps are relative to its start.
 pub struct Practice {
     generation: u64,
     hold_ms: u64,
     last: u64,
+    recent: ShortPress,
     counts: BTreeMap<&'static str, Count>,
     active: bool,
 }
@@ -105,6 +116,7 @@ impl Practice {
             generation,
             hold_ms,
             last: 0,
+            recent: ShortPress::None,
             counts: KEYS.iter().map(|key| (*key, Count::default())).collect(),
             active: true,
         })
@@ -119,7 +131,27 @@ impl Practice {
             self.stop();
             return None;
         }
+        let (&position, _) = self.counts.get_key_value(key)?;
+        // A voice edge can be counted but must not start or complete
+        // double-press timing. It breaks any pending comparison.
+        let clean_start = down && position != "voice" && !self.counts.values().any(Count::held);
         let c = self.counts.get_mut(key)?;
+        self.recent = match (down, c.since) {
+            (true, None) if clean_start => {
+                let gap = match self.recent {
+                    ShortPress::Up(previous, _) if previous == position => Some(ms - self.last),
+                    _ => None,
+                };
+                ShortPress::Down(position, gap)
+            }
+            (false, Some(at)) if ms - at < self.hold_ms => match self.recent {
+                ShortPress::Down(previous, gap) if previous == position => {
+                    ShortPress::Up(position, gap)
+                }
+                _ => ShortPress::None,
+            },
+            _ => ShortPress::None,
+        };
         self.last = ms;
         match (down, c.since) {
             (true, None) => {
@@ -138,6 +170,15 @@ impl Practice {
             }
         }
         Some(*c)
+    }
+    /// Return the release-to-press gap only when the latest two observed
+    /// short presses were complete, adjacent and unambiguous. Never implies
+    /// a double-click action. Voice is excluded. A verified finish preserves a completed sample.
+    pub fn recent_gap(&self) -> Option<(&'static str, u64)> {
+        match self.recent {
+            ShortPress::Up(key, Some(gap)) => Some((key, gap)),
+            _ => None,
+        }
     }
     /// Whether this observation can accept more events.
     pub fn active(&self) -> bool {
@@ -165,13 +206,18 @@ impl Practice {
     /// original live context may yield a review. A readback is not a close.
     pub fn finish(&mut self, end: Completion, same_context: bool) -> bool {
         let review = self.active && end == Completion::Verified && same_context;
+        let previous = self.recent;
         self.stop();
+        if review && matches!(previous, ShortPress::Up(_, Some(_))) {
+            self.recent = previous;
+        }
         review
     }
 
-    /// Stop without inventing releases or crediting an incomplete pair.
+    /// Discard timing without inventing releases or crediting an incomplete pair.
     pub fn stop(&mut self) {
         self.active = false;
+        self.recent = ShortPress::None;
         for c in self.counts.values_mut() {
             c.since = None;
         }
@@ -181,6 +227,136 @@ impl Practice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_matches_the_tail_of_an_independent_trace() {
+        // The test may keep a trace. Production retains only a fixed-size
+        // state and the latest interval. Exercise all 7^6 orderings.
+        for mut code in 0..7_u32.pow(6) {
+            let Some(mut p) = Practice::new(1, 500) else {
+                panic!("fixture")
+            };
+            let (mut running, mut now) = (true, 0);
+            let mut raw = Vec::new();
+            let mut pressed = [false; 2];
+            for _ in 0..6 {
+                let step = code % 7;
+                code /= 7;
+                match step {
+                    0..=3 => {
+                        let i = (step / 2) as usize;
+                        let key = ["ok", "up"][i];
+                        let down = step % 2 == 0;
+                        p.observe(1, now, key, down);
+                        if running {
+                            raw.push((key, down, now, pressed == [false; 2]));
+                            pressed[i] = down;
+                        }
+                    }
+                    4 => {
+                        p.observe(2, now, "ok", false);
+                    }
+                    5 => {
+                        p.stop();
+                        running = false;
+                    }
+                    _ => now += 400,
+                }
+                let expected = match raw.as_slice() {
+                    [
+                        ..,
+                        (a, true, t0, true),
+                        (b, false, t1, _),
+                        (c, true, t2, _),
+                        (d, false, t3, _),
+                    ] if a == b && b == c && c == d && t1 - t0 < 500 && t3 - t2 < 500 => {
+                        Some((*a, t2 - t1))
+                    }
+                    _ => None,
+                };
+                assert_eq!(
+                    p.recent_gap(),
+                    if running { expected } else { None },
+                    "{raw:?}"
+                );
+                now += 50;
+            }
+        }
+    }
+
+    #[test]
+    fn candidate_positions_cannot_pair_across_keys_or_with_voice() {
+        for a in KEYS {
+            for b in KEYS {
+                let Some(mut p) = Practice::new(1, 500) else {
+                    panic!("fixture")
+                };
+                for (at, key, down) in [
+                    (10, a, true),
+                    (60, a, false),
+                    (160, b, true),
+                    (200, b, false),
+                ] {
+                    p.observe(1, at, key, down);
+                }
+                assert_eq!(p.summary().pairs, 2);
+                assert_eq!(
+                    p.recent_gap(),
+                    (a == b && a != "voice").then_some((a, 100)),
+                    "{a} then {b}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_complete_short_presses_can_supply_a_local_gap() {
+        let sequence = |gap, first, second| {
+            let Some(mut p) = Practice::new(1, 500) else {
+                panic!("fixture")
+            };
+            for (at, down) in [
+                (0, true),
+                (first, false),
+                (first + gap, true),
+                (first + gap + second, false),
+            ] {
+                p.observe(1, at, "ok", down);
+            }
+            p
+        };
+        for gap in [0, 1, 249, 250, 251, 500, 5100] {
+            let mut p = sequence(gap, 499, 499);
+            assert_eq!(p.recent_gap(), Some(("ok", gap)));
+            assert!(p.finish(Completion::Verified, true));
+            assert_eq!(p.recent_gap(), Some(("ok", gap)));
+            for (end, current) in [
+                (Completion::Interrupted, true),
+                (Completion::Uncertain, true),
+                (Completion::Verified, false),
+            ] {
+                let mut invalid = sequence(gap, 499, 499);
+                assert!(!invalid.finish(end, current));
+                assert_eq!(invalid.recent_gap(), None);
+                assert!(!invalid.finish(Completion::Verified, true));
+                assert_eq!(invalid.recent_gap(), None);
+            }
+            assert_eq!(sequence(gap, 500, 499).recent_gap(), None);
+            assert_eq!(sequence(gap, 499, 500).recent_gap(), None);
+        }
+        for at in [1, 60000] {
+            let mut p = sequence(250, 40, 50);
+            p.observe(1, at, "ok", true);
+            assert!(!p.active() && p.recent_gap().is_none());
+        }
+        let mut p = sequence(250, 40, 50);
+        p.observe(1, 350, "ok", true);
+        assert_eq!(p.recent_gap(), None);
+        p.observe(1, 351, "ok", false);
+        assert_eq!(p.recent_gap(), Some(("ok", 10)));
+        p.observe(1, 360, "ok", false);
+        assert_eq!(p.recent_gap(), None);
+    }
     #[test]
     fn every_pair_of_closure_decisions_is_single_use() {
         let signals =
