@@ -14,52 +14,101 @@ fn boundary(text: &str, start: usize, end: usize) -> bool {
     !inside_left && !inside_right
 }
 
-fn protected_len(tail: &str) -> usize {
-    for delimiter in ["```", "`", "\"", "'"] {
-        if let Some(rest) = tail.strip_prefix(delimiter) {
-            return rest
-                .find(delimiter)
-                .map_or(tail.len(), |n| n + 2 * delimiter.len());
+// Mark complete tokens before slicing the selected range. Scanning each
+// quote or path once also avoids rescanning a long unspaced paragraph for
+// every character. Only the selected result is returned to the caller.
+fn protected_bytes(text: &str) -> Vec<usize> {
+    let mut mask = vec![0usize; text.len() + 1];
+    let mut start = 0;
+    for (end, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        if c.is_whitespace() || "，。！？；、".contains(c) {
+            let word = &text[start..end];
+            let skip = if word.contains(['/', '\\']) || word.bytes().any(|b| b.is_ascii_digit()) {
+                Some(0)
+            } else {
+                word.find("--")
+            };
+            if let Some(offset) = skip {
+                mask[start + offset..end].fill(1);
+            }
+            start = end + c.len_utf8();
         }
     }
-    let token = tail
-        .split(|c: char| c.is_whitespace() || "，。！？；、".contains(c))
-        .next()
-        .unwrap_or("");
-    if token.contains('/')
-        || token.contains('\\')
-        || token.starts_with("--")
-        || token.bytes().any(|c| c.is_ascii_digit())
-    {
-        token.len()
-    } else {
-        0
+    let mut pos = 0;
+    while pos < text.len() {
+        let rest = &text[pos..];
+        let delimiter = match rest.as_bytes()[0] {
+            b'`' => &rest[..rest.bytes().take_while(|v| *v == b'`').count()],
+            b'"' | b'\'' => &rest[..1],
+            _ => {
+                let Some(next) = rest.find(['`', '"', '\'']) else {
+                    break;
+                };
+                pos += next;
+                continue;
+            }
+        };
+        let remaining = &rest[delimiter.len()..];
+        let after = remaining
+            .match_indices(delimiter)
+            .find(|(i, _)| {
+                if delimiter.starts_with('`') {
+                    return true;
+                }
+                remaining[..*i]
+                    .bytes()
+                    .rev()
+                    .take_while(|c| *c == b'\\')
+                    .count()
+                    % 2
+                    == 0
+            })
+            .map_or(text.len(), |(offset, _)| pos + offset + 2 * delimiter.len());
+        mask[pos..after].fill(1);
+        pos = after;
     }
+    let mut count = 0;
+    for slot in &mut mask {
+        let old = *slot;
+        *slot = count;
+        count += old;
+    }
+    mask
 }
 
-/// Apply longest literal matches once. Skip whitespace-delimited paths, numeric
-/// tokens, quoted strings and code. The preview always retains its original.
+/// Apply longest literal matches once, preserving code, paths and numbers.
 pub fn replace(text: &str, terms: &[Term]) -> Result<String, &'static str> {
-    if text.len() > 16384 || terms.len() > 500 {
-        return Err("内容超出单段限制");
+    replace_range(text, 0..text.len(), terms)
+}
+
+/// Inspect full local context but modify and return only an exact UTF-8
+/// selection. Never match a partial identifier or cross a protected range.
+pub fn replace_range(
+    text: &str,
+    range: std::ops::Range<usize>,
+    terms: &[Term],
+) -> Result<String, &'static str> {
+    if text.len() > 65536
+        || text.get(range.clone()).is_none_or(|v| v.len() > 16384)
+        || terms.len() > 500
+    {
+        return Err("请核对选区及单段长度限制");
     }
     let mut order: Vec<_> = terms
         .iter()
         .filter(|t| !t.replacement.is_empty() && !t.source.is_empty())
         .collect();
     order.sort_by_key(|t| std::cmp::Reverse(t.source.len()));
+    let protected = protected_bytes(text);
     let mut output = String::new();
-    let mut i = 0;
-    while i < text.len() {
-        let tail = &text[i..];
-        let skip = protected_len(tail);
-        if skip > 0 {
-            output.push_str(&tail[..skip]);
-            i += skip;
-        } else if let Some(t) = order
-            .iter()
-            .find(|t| tail.starts_with(&t.source) && boundary(text, i, i + t.source.len()))
-        {
+    let mut i = range.start;
+    while i < range.end {
+        let tail = &text[i..range.end];
+        if let Some(t) = order.iter().find(|t| {
+            tail.starts_with(&t.source)
+                && protected[i] == protected[i + t.source.len()]
+                && boundary(text, i, i + t.source.len())
+        }) {
             output.push_str(&t.replacement);
             i += t.source.len();
         } else if let Some(c) = tail.chars().next() {
@@ -172,6 +221,56 @@ mod tests {
             replace(input, &terms).as_deref(),
             Ok("Git github `git` 'git' a/git/file git7 Git")
         );
+    }
+    #[test]
+    fn selecting_only_the_alias_never_drops_the_surrounding_protection() -> Result<(), &'static str>
+    {
+        let terms = [Term {
+            source: "rust".into(),
+            replacement: "Rust".into(),
+        }];
+        for (sample, expected) in [
+            ("只检查 rust 这一个", "Rust"),
+            ("src/rust/main.rs", "rust"),
+            ("c:\\src\\rust", "rust"),
+            ("--rust", "rust"),
+            ("rustfmt", "rust"),
+            ("my_rust", "rust"),
+            ("rust-flag", "rust"),
+            ("rust9", "rust"),
+            ("`rust`", "rust"),
+            ("```sh\nrust --help\n```", "rust"),
+            ("'rust'", "rust"),
+            ("\"s\\\" rust\"", "rust"),
+            ("🌳\r\n原文 rust 末尾", "Rust"),
+        ] {
+            let start = sample.find("rust").ok_or("fixture")?;
+            assert_eq!(
+                replace_range(sample, start..start + 4, &terms)?,
+                expected,
+                "{sample}"
+            );
+        }
+        let terms = [Term {
+            source: "x `rust`".into(),
+            replacement: "changed".into(),
+        }];
+        assert_eq!(replace("x `rust`", &terms)?, "x `rust`");
+        assert!(replace_range("🌳", 1..2, &terms).is_err());
+        assert!(replace_range("word", 0..9, &terms).is_err());
+        let long = format!("{} rust", "a".repeat(64000));
+        assert_eq!(
+            replace_range(
+                &long,
+                64001..64005,
+                &[Term {
+                    source: "rust".into(),
+                    replacement: "Rust".into()
+                }]
+            )?,
+            "Rust"
+        );
+        Ok(())
     }
     #[test]
     fn sensitive_changes_are_highlighted() {

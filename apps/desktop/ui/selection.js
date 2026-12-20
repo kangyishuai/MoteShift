@@ -109,24 +109,43 @@ function dropRewrite(){
     api('rewrite_drop',{token}).catch(()=>{});
 }
 async function rewriteRange(){
-    const span=editorSpan(),frame=focusCycle;
-    if(state.private)throw Error('隐私模式不允许整理服务');
-    const preview=await api('rewrite_preview',{span});
-    if(!sameSpan(span)||frame!==focusCycle||!document.hasFocus()||state.private||state.locked){await api('rewrite_drop',{token:preview.token});return;}
+    const span=editorSpan(),frame=focusCycle,workflow=activeFlow(),visibility=flowVisibility,until=performance.now()+60000;
+    if(state.private||localFlows.includes(workflow))throw Error('请先核对当前工作流和处理范围');
+    const preview=await api('rewrite_preview',{span,workflow});
+    const matches=()=>{
+        const p=state.preferences,service=p.services.find(s=>s.kind==='llm'&&s.id===p.selected.llm);
+        return service&&JSON.stringify(service)===JSON.stringify(preview.service)&&
+            preview.workflow===workflow&&activeFlow()===workflow&&typeof preview.prompt==='string'&&preview.prompt.trim()&&
+            typeof preview.original==='string'&&preview.original.replace(/\r\n?/g,'\n')===span.text;
+    };
+    if(!sameSpan(span)||frame!==focusCycle||!document.hasFocus()||document.hidden||state.private||state.locked||!matches()||
+        visibility!==flowVisibility||performance.now()>=until){
+        await api('rewrite_drop',{token:preview.token});
+        if(frame===focusCycle&&document.hasFocus())throw Error('选区、流程或服务已变化，请重新核对');
+        return;
+    }
     rewritePermit=preview.token;
     const hint=span.selected?'仅发送以下选区和整理要求。不会发送前后段落。':'未选中文字，将发送以下整份草稿和整理要求。';
-    confirmDialog(span.selected?'只整理选区':'整理全文','<p>'+hint+'</p>'+sourceSummary('llm')+
-        '<section><strong>将发送的原文</strong><p class="limit">'+h(preview.original)+'</p></section>'+
-        '<details><summary>查看完整整理要求</summary><p class="limit">'+h(preview.prompt)+'</p></details>'+
-        '<p class="small">仅本次授权，服务可能收费。结果需再次核对，未采用前不改草稿。</p>',
+    confirmDialog(span.selected?'只整理选区':'整理全文','<div class="stack" id="rewriteReview"><b>'+h(workflowOptions[workflow])+'</b><p>'+hint+'</p>'+sourceSummary('llm')+
+        '<section><strong>将发送的原文</strong><p class="limit">'+markedText(preview.original)+'</p></section>'+
+        '<details><summary>查看完整整理要求</summary><p class="limit">'+markedText(preview.prompt)+'</p></details>'+
+        '<p class="small">仅本次授权，服务可能收费。结果需再次核对，未采用前不改草稿。</p></div>',
         span.selected?'发送选区':'发送全文',async()=>{
-            if(!sameSpan(span)||state.private||rewritePermit!==preview.token)throw Error('选区或授权已变化');
+            if(!sameSpan(span)||state.private||rewritePermit!==preview.token||!document.hasFocus()||document.hidden||visibility!==flowVisibility||performance.now()>=until||
+                !matches()||rewriteScope()!==shown)throw Error('选区、流程或授权已变化');
             rewritePermit=null;dismiss();
-            voiceEvent(await api('rewrite',{span,confirmed:true,revision:span.revision,token:preview.token}));
+            voiceEvent(await api('rewrite',{span,confirmed:true,revision:span.revision,token:preview.token,
+                workflow,service:preview.service,instruction:preview.prompt}));
         });
+    const shown=rewriteScope();
     setTimeout(()=>{
         if(rewritePermit===preview.token){dropRewrite();dismiss();notify('整理确认已过期');}
-    },60000);
+    },Math.max(0,until-performance.now()));
+}
+function rewriteScope(){
+    const node=$('#rewriteReview')?.cloneNode(true);
+    node?.querySelector('details')?.removeAttribute('open');
+    return node?.innerHTML;
 }
 
 function restoreSpan(span,text){

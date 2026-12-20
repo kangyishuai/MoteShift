@@ -97,6 +97,10 @@ impl Scope {
         }
         s.scratch.get(self.bytes.clone()).ok_or(STALE)
     }
+    pub fn correct(&self, s: &Session, terms: &[moteshift::config::Term]) -> Result<String> {
+        self.fragment(s)?;
+        moteshift::text::replace_range(&s.scratch, self.bytes.clone(), terms)
+    }
     pub fn selected_range(&self) -> Option<(usize, usize)> {
         self.selected.then_some((self.start, self.end))
     }

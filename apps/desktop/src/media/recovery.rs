@@ -95,11 +95,7 @@ impl Media {
                 (s.revision, cleared)
             }
             Some("restore") => {
-                if !self.media_idle()
-                    || self.needs_foreground()
-                    || self.mics.is_some()
-                    || self.slots.iter().any(|v| !v.adopted)
-                {
+                if !self.can_change_defaults() {
                     return Err(BUSY);
                 }
                 let point = current.as_ref().ok_or(CHANGED)?;
@@ -125,11 +121,7 @@ impl Media {
                     .select_remembered(s.revision, &prefs, &point.stamp)?;
                 // This idle-only action cannot start audio. Discard expired
                 // configuration-bound permissions even when the draft stays.
-                self.gate.revoke();
-                self.stop_probe(None);
-                self.versions.stop();
-                self.reports = diagnostics::Reports::default();
-                s.invalidate_import();
+                self.retire_defaults(s);
                 (revision, point.clone())
             }
             _ => return Err(CHANGED),
