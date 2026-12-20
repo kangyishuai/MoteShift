@@ -825,6 +825,7 @@ pub fn launch() -> Result<()> {
             tell(&view,change);
             if changed&&!session.private_context(){tell(&view,media.state());}
         }
+        keys.expire_counts(session);
         inbox.expire(session);
         if testing && Instant::now() >= deadline {
             eprintln!("Desktop view self-test timed out");
@@ -832,7 +833,7 @@ pub fn launch() -> Result<()> {
             return;
         }
         if let Some(v)=view.as_ref() && keys.matches(v.closed.load(std::sync::atomic::Ordering::Acquire))
-            && let Some(result)=keys.stop(session,"练习已经结束"){
+            && let Some(result)=keys.end_observation(session,"练习已经结束"){
             tell(&view,result);
         }
         let task_proxy = proxy.clone();
@@ -1026,6 +1027,7 @@ pub fn launch() -> Result<()> {
                 inbox.invalidate();
                 keys.forget_context();tell(&view,keys.profile());
                 if let Some(report)=keys.stop(session,"窗口失焦，已停止观察"){tell(&view,report);}
+                keys.purge_counts();
                 if peer.deadline().is_some() {
                     peer.stop(false);
                     tell(&view, peer.state());
@@ -1051,7 +1053,7 @@ pub fn launch() -> Result<()> {
             Event::WindowEvent{window_id,event:WindowEvent::Destroyed,..} if view.as_ref().is_some_and(|v|v.window.id()==window_id)=>{
                 service_gate.revoke();inbox.end();peer.stop(true);actions.stop(true);
                 pointer.stop(session,"窗口已销毁");players.stop(session,"窗口已销毁");cable.stop(session,"窗口已销毁");
-                keys.stop(session,"窗口已销毁");keys.forget_context();
+                keys.stop(session,"窗口已销毁");keys.purge_counts();keys.forget_context();
                 media.stop(session,session.no_retention());session.end_view();
                 closing=None;view.take();
                 if menu.is_none()&&!testing{
@@ -1063,7 +1065,7 @@ pub fn launch() -> Result<()> {
                 if closing==Some(epoch)&&view.as_ref().is_some_and(|v|v.generation==epoch)=>{
                 service_gate.revoke();
                 media.stop(session, session.no_retention());
-                keys.stop(session,"窗口关闭，已停止观察");
+                keys.stop(session,"窗口关闭，已停止观察");keys.purge_counts();
                 peer.stop(true);
                 keys.forget_context();
                 actions.stop(true);
@@ -1154,6 +1156,7 @@ pub fn launch() -> Result<()> {
                 if let Some(report)=players.stop(session,"已停止控制"){tell(&view,report);}
                 if let Some(report)=actions.stop(true){tell(&view,report);}
                 if let Some(report)=keys.stop(session,"菜单操作，已停止观察"){tell(&view,report);}
+                keys.purge_counts();
                 if matches!(id.as_str(),"emergency"|"lock"|"quit"){inbox.end();}else{inbox.invalidate();}
                 peer.stop(true);
                 tell(&view, peer.state());
@@ -1352,6 +1355,14 @@ pub fn launch() -> Result<()> {
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
                     return;
                 }
+                if cmd=="practice_report"{
+                    media.entered=service_epoch;
+                    let data=if cancelled||service_epoch!=service_gate.epoch()||before||closing==Some(epoch)||inbox.busy()||media.capturing(){
+                        Err("请先结束当前操作，再核对验键结果")
+                    }else{keys.report(session,&request).and_then(|sample|media.key_report(session,sample))};
+                    tell(&view,match data{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
+                    return;
+                }
                 if matches!(cmd,"task_hints"|"draft_painted"|"diagnostic_drop"){
                     let result=if cmd=="task_hints"{inbox.hints(session)}else{
                         media.report_action(session,&request)
@@ -1541,7 +1552,10 @@ pub fn launch() -> Result<()> {
                     }
                     if request["type"]=="practice_start" && before{return Err("请先停止双机连接，再核对按键");}
                     let had_source=keys.has_context();
-                    let key_reply=keys.handle(session,&request,media.capturing());
+                    let can_start=||!cancelled&&entered==barrier.current()&&service_epoch==service_gate.epoch()&&
+                        closing!=Some(epoch)&&view.as_ref().is_some_and(|v|v.generation==epoch&&
+                          request["run"].as_u64().is_some_and(|run|run>v.closed.load(std::sync::atomic::Ordering::Acquire)));
+                    let key_reply=keys.handle(session,&request,media.capturing(),can_start);
                     if had_source&&!keys.has_context(){tell(&view,keys.profile());}
                     if let Some(value)=key_reply?{return Ok(value);}
                     if let Some(value) = peer.handle(
@@ -1663,13 +1677,13 @@ pub fn launch() -> Result<()> {
         if let Some(report)=pointer.expire(session){tell(&view,report);}
         if let Some(report)=players.expire(session){tell(&view,report);}
         if keys.deadline().is_some_and(|t|t<=Instant::now()) &&
-           let Some(report)=keys.stop(session,"一分钟已到，观察已停止"){tell(&view,report);}
+           let Some(report)=keys.end_observation(session,"一分钟已到，观察已停止"){tell(&view,report);}
         if peer.expire() {
             tell(&view, peer.state());
         }
         if !testing
             && !matches!(flow, ControlFlow::ExitWithCode(_))
-            && let Some(until) = peer.deadline().into_iter().chain(inbox.deadline()).chain(media.deadline()).chain(media.playback_tick()).chain(media.stream_tick()).chain(keys.deadline()).chain(actions.deadline()).chain(players.deadline()).chain(pointer.deadline()).chain(cable.deadline()).min()
+            && let Some(until) = peer.deadline().into_iter().chain(inbox.deadline()).chain(media.deadline()).chain(media.playback_tick()).chain(media.stream_tick()).chain(keys.deadline()).chain(keys.counts_deadline()).chain(actions.deadline()).chain(players.deadline()).chain(pointer.deadline()).chain(cable.deadline()).min()
         {
             *flow = ControlFlow::WaitUntil(until);
         }

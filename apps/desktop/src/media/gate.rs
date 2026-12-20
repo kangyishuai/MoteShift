@@ -109,7 +109,7 @@ impl Gate {
         self.invalidate(false, |p| {
             matches!(
                 p.service.as_str(),
-                "@battery" | "@realtime" | "@stream-preview"
+                "@battery" | "@realtime" | "@stream-preview" | "@practice-report"
             )
         });
     }
@@ -173,9 +173,10 @@ impl Gate {
             Some("update_drop") => {
                 self.invalidate(false, |p| p.service == "@update" && r["token"] == p.job)
             }
-            Some("diagnostic_drop") => {
-                self.invalidate(false, |p| p.service == "@report" && r["token"] == p.job)
-            }
+            Some("practice_start") => self.invalidate(false, |p| p.service == "@practice-report"),
+            Some("diagnostic_drop") => self.invalidate(false, |p| {
+                matches!(p.service.as_str(), "@report" | "@practice-report") && r["token"] == p.job
+            }),
             Some("destination_cancel") => self.invalidate(false, |p| {
                 p.service == "@return-window" && r["token"] == p.job
             }),

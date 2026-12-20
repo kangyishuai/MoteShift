@@ -121,6 +121,30 @@ async function checkLocalView(){
     check((await api('shortcut_state')).value==='off','idle-hotkey');
     await denied('shortcut_save',{value:'M',confirmed:true});
     await denied('practice_start',{confirmed:true});
+    await denied('practice_report',{run:3,epoch:'other',revision:state.revision});
+    practice();
+    const simulated=checkRun;
+    simulated.generation=inventoryVersion;
+    simulated.waiting={kind:'start'};
+    const sampleWindow={press:0,pairs:0,held:false,repeats:0,orphan:0};
+    windowPractice(sampleWindow,true,true);windowPractice(sampleWindow,false,false);
+    check(!sampleWindow.pairs&&sampleWindow.orphan===1&&sampleWindow.repeats===1,'window-repeat');
+    const deviceEvent={type:'practice',run:simulated.id,epoch:'test-no-io',sequence:4,active:true,rows:[
+        {key:'right',press:1,pairs:0,held:true,orphan:0,repeats:1,hold:0}],
+        summary:{pressed:1,paired:0,positions:0,missingDown:0,missingUp:1,repeats:1,long:0}};
+    practiceEvent(deviceEvent);
+    check(!simulated.waiting&&$('#keyOverview').textContent.includes('等待松开'),'practice-live');
+    simulated.waiting={kind:'stop'};
+    const terminal={...deviceEvent,sequence:5,active:false,reviewable:true};
+    practiceEvent(terminal);
+    practiceEvent(deviceEvent);
+    practiceEvent({...deviceEvent,sequence:9});
+    practiceEvent({...terminal,run:simulated.id+1});
+    check(!simulated.waiting&&simulated.hid===terminal&&$('#keyOverview').textContent.includes('缺松开')&&
+        !$('#practiceReport').hidden,'practice-monotonic');
+    simulated.hid=null;closePractice();dismiss();
+    const noClientReport=await api('practice_summary',{run:3,epoch:'synthetic'});
+    check(noClientReport==null,'window-cannot-export');
     for(const type of ['inventory_follow','inventory_refresh'])await denied(type,{confirmed:true,revision:state.revision});
     check(deviceKind({changed:true,matched:true,count:1})==='changed'&&numberStamp('x')==null,'device-stale');
     check(!acceptInventory({turn:'0',generation:'0',matched:true,count:1})&&!device.matched,'device-old-response');

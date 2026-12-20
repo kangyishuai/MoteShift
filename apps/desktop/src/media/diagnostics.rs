@@ -7,6 +7,7 @@ const REVIEW_FOR: Duration = Duration::from_secs(90);
 const PAINT_FOR: Duration = Duration::from_secs(5);
 
 struct Preview {
+    device: Option<u64>,
     body: String,
     token: String,
     view: u64,
@@ -61,6 +62,7 @@ impl Reports {
         if self.preview.as_ref().is_some_and(|p| {
             p.view != s.view
                 || p.config != s.revision
+                || p.device.is_some_and(|d| !s.inventory.unchanged(d))
                 || p.permit.stopped()
                 || p.expires <= Instant::now()
                 || s.private_context()
@@ -87,6 +89,7 @@ impl Reports {
         if r["token"] != pending.token
             || r["confirmed"] != true
             || r["preview"] != pending.body
+            || pending.device.is_some_and(|d| !s.inventory.unchanged(d))
             || s.private_context()
             || pending.permit.stopped()
             || pending.expires <= Instant::now()
@@ -170,20 +173,52 @@ impl Media {
         let mut info = session.handle(&json!({"type":"diagnostics"}))?;
         info["schema"] = json!(2);
         info["timings"] = self.measurements();
+        self.arm_report(session, info, Instant::now() + REVIEW_FOR, None)
+    }
+    pub fn key_report(&mut self, s: &Session, sample: crate::keys::KeyReport) -> Result<Value> {
+        self.reports.preview = None;
+        if !s.testing {
+            Self::require_front(s)?;
+        }
+        let (info, until, device) = sample.into_parts();
+        if !s.inventory.unchanged(device) || s.private_context() {
+            return Err(EXPIRED);
+        }
+        self.arm_report(s, info, until, Some(device))
+    }
+    fn arm_report(
+        &mut self,
+        session: &Session,
+        info: Value,
+        expires: Instant,
+        device: Option<u64>,
+    ) -> Result<Value> {
+        if expires <= Instant::now() {
+            return Err(EXPIRED);
+        }
         let body = serde_json::to_string_pretty(&info).map_err(|_| "无法生成摘要")?;
         let token = format!("{:016x}{:016x}", local_ref()?, local_ref()?);
-        let permit = self.gate.arm(self.entered, &token, "@report");
+        let permit = self.gate.arm(
+            self.entered,
+            &token,
+            if device.is_some() {
+                "@practice-report"
+            } else {
+                "@report"
+            },
+        );
         if permit.stopped() {
             return Err(EXPIRED);
         }
-        let result = json!({"token":token,"preview":body});
+        let result = json!({"token":token,"preview":body,"remaining":expires.saturating_duration_since(Instant::now()).as_millis() as u64});
         self.reports.preview = Some(Preview {
             body,
             token,
             permit,
             view: session.view,
             config: session.revision,
-            expires: Instant::now() + REVIEW_FOR,
+            expires,
+            device,
         });
         Ok(result)
     }
@@ -206,9 +241,12 @@ impl Media {
             Some("diagnostic_export") => {
                 let job = self.reports.consume(session, r)?;
                 Self::require_front(session)?;
+                let changes = session.inventory.changes.clone();
                 let request = json!({"type":"export","name":"report","text":job.body}).to_string();
                 let response = moteshift_platform::guarded(&request, move || {
-                    !job.permit.stopped() && Instant::now() < job.expires
+                    !job.permit.stopped()
+                        && Instant::now() < job.expires
+                        && job.device.is_none_or(|d| changes.matches(d))
                 })?;
                 let result: Value =
                     serde_json::from_str(&response).map_err(|_| "请核对导出文件")?;
@@ -234,6 +272,38 @@ mod tests {
         json!({"type":"diagnostic_export","token":v["token"],"preview":v["preview"],"confirmed":true})
     }
 
+    #[test]
+    fn practice_preview_has_its_own_source_and_gate() -> Result<()> {
+        for case in 0..6 {
+            fixture(|m, s| {
+                let sample = crate::keys::sample_report(s)?;
+                let preview = m.key_report(s, sample)?;
+                let text = preview["preview"].as_str().ok_or("sample")?;
+                let data: Value = serde_json::from_str(text).map_err(|_| "preview")?;
+                assert_eq!(data["source"], "selected_hid");
+                assert_eq!(data.as_object().map(serde_json::Map::len), Some(4));
+                assert!(!text.contains("sensitive") && !text.contains("timings"));
+                let mut cmd = approve(&preview);
+                match case {
+                    0 => {
+                        assert_eq!(m.reports.consume(s, &cmd)?.body, text);
+                    }
+                    1 => cmd["preview"] = json!("another report"),
+                    2 => {
+                        s.inventory.changes.announce();
+                    }
+                    3 => m.gate.remote_change(),
+                    4 => m.gate.incoming(&json!({"type":"practice_start"})),
+                    _ => m
+                        .gate
+                        .incoming(&json!({"type":"diagnostic_drop","token":preview["token"]})),
+                }
+                assert!(m.reports.consume(s, &cmd).is_err());
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
     #[test]
     fn only_fixed_measurements_enter_the_exact_export_bytes() -> Result<()> {
         fixture(|m, s| {

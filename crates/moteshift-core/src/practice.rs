@@ -36,10 +36,34 @@ pub struct Count {
     since: Option<u64>,
 }
 impl Count {
+    /// Presses without an observed release. Stopping never fabricates a pair.
+    pub fn unmatched(self) -> u32 {
+        self.presses.saturating_sub(self.pairs)
+    }
     /// Active press at this moment.
     pub fn held(&self) -> bool {
         self.since.is_some()
     }
+}
+
+/// Counts are descriptive only. A complete pair is not proof of isolation
+/// or a record of the command that the operating system may have performed.
+#[derive(Default, Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Summary {
+    /// Number of candidate positions with at least one complete pair.
+    pub positions: u64,
+    /// Distinct presses, excluding repeat events.
+    pub presses: u64,
+    /// Fully paired presses.
+    pub pairs: u64,
+    /// Additional downs while held.
+    pub repeats: u64,
+    /// Paired presses that reached the hold threshold.
+    pub long: u64,
+    /// Downs without a paired up.
+    pub missing_up: u64,
+    /// Ups without a paired down.
+    pub missing_down: u64,
 }
 
 /// One short practice window. Monotonic timestamps are relative to its start.
@@ -91,6 +115,24 @@ impl Practice {
         }
         Some(*c)
     }
+    /// Whether this observation can accept more events.
+    pub fn active(&self) -> bool {
+        self.active
+    }
+    /// Recompute the totals from fixed positions, without recording a trace.
+    pub fn summary(&self) -> Summary {
+        let mut total = Summary::default();
+        for (_, v) in self.rows() {
+            total.positions += u64::from(v.pairs > 0);
+            total.presses += u64::from(v.presses);
+            total.pairs += u64::from(v.pairs);
+            total.repeats += u64::from(v.repeated);
+            total.long += u64::from(v.long);
+            total.missing_up += u64::from(v.unmatched());
+            total.missing_down += u64::from(v.orphan);
+        }
+        total
+    }
     /// Return aggregate observations only.
     pub fn rows(&self) -> impl Iterator<Item = (&'static str, Count)> + '_ {
         KEYS.iter().map(|key| (*key, self.counts[key]))
@@ -107,6 +149,75 @@ impl Practice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn all_six_event_observations_match_an_independent_pair_counter() {
+        // Current down/up, late old-device up, unsupported power, second
+        // position and explicit stop. Advance via synthetic monotonic time.
+        for mut code in 0..6_u32.pow(6) {
+            let Some(mut p) = Practice::new(1, 500) else {
+                panic!("fixture")
+            };
+            let (mut down, mut other) = (None, false);
+            let mut summary = Summary::default();
+            let mut running = true;
+            for i in 0..6_u64 {
+                let step = code % 6;
+                code /= 6;
+                let ms = i * 250;
+                match step {
+                    0 => {
+                        p.observe(1, ms, "ok", true);
+                        if running {
+                            if down.is_some() {
+                                summary.repeats += 1;
+                            } else {
+                                summary.presses += 1;
+                                down = Some(ms);
+                            }
+                        }
+                    }
+                    1 => {
+                        p.observe(1, ms, "ok", false);
+                        if running {
+                            if let Some(time) = down.take() {
+                                summary.pairs += 1;
+                                summary.long += u64::from(ms - time >= 500);
+                            } else {
+                                summary.missing_down += 1;
+                            }
+                        }
+                    }
+                    2 => {
+                        p.observe(2, ms, "ok", false);
+                    }
+                    3 => {
+                        p.observe(1, ms, "power", true);
+                    }
+                    4 => {
+                        p.observe(1, ms, "up", true);
+                        if running {
+                            if other {
+                                summary.repeats += 1;
+                            } else {
+                                summary.presses += 1;
+                                other = true;
+                            }
+                        }
+                    }
+                    _ => {
+                        p.stop();
+                        running = false;
+                    }
+                }
+                summary.positions = u64::from(summary.pairs > 0);
+                summary.missing_up = u64::from(down.is_some()) + u64::from(other);
+                assert_eq!(p.summary(), summary);
+                assert_eq!(p.active(), running);
+            }
+            p.stop();
+            assert_eq!(p.summary(), summary);
+        }
+    }
     #[test]
     fn only_balanced_presses_from_this_remote_contribute() {
         let Some(mut p) = Practice::new(8, 500) else {

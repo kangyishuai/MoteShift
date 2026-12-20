@@ -116,7 +116,7 @@ function inventoryChanged(change,ready=false){
     inventoryVersion=generation;device={generation:change.generation,changed:true,watching:change.watching===true};
     if(!state)return;
     if(!device.watching)endInventory();
-    if(rehearsal)dismiss();
+    if(rehearsal||$('#keyReportPreview')){dropReport();dismiss();}
     if(taskWindow)rejectWindowTask(taskWindow);
     cancelGestures();endPicker();pointPress=null;deckPress=null;
     if(computerPanel)computerPanel.key=null;
@@ -127,10 +127,9 @@ function inventoryChanged(change,ready=false){
     }
     hideBattery();
     if(checkRun&&$('#practice')){
-        for(const item of Object.values(checkRun.window))item.held=false;
-        checkRun.last=null;
-        if(checkRun.hid)checkRun.hid={...checkRun.hid,active:false,label:'连接已变，本次观察已结束。'};
-        checkRun.hint='设备有变化，旧按下已清除。请重新核对。';
+        clearTimeout(checkRun.expiry);clearTimeout(checkRun.timeout);
+        checkRun={id:++checkSerial,generation:null,window:{},hint:'设备已变化，计数已清除。请先核对连接。'};
+        refreshPractice();
     }
     if(ready)return;
     if($('#guide')&&dom.dialog.open)showGuide();
