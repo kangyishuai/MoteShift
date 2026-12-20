@@ -124,24 +124,51 @@ static id attribute(AXUIElementRef element,CFStringRef key) {
 // Opaque references last for one inventory only. Window names are display data,
 // never a fallback to identify a recipient.
 static NSMutableDictionary<NSString*,NSDictionary*> *targets;
-static BOOL privateWindow(NSRunningApplication *app,NSArray *blocked){
-    if(!blocked)return NO;
-    if(!app.bundleIdentifier.length||!app.executableURL.path.length)return YES;
-    for(NSString *item in blocked){
-        NSString *name=[item stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
-        if([name isEqual:app.bundleIdentifier.lowercaseString]||[name isEqual:app.executableURL.path.lowercaseString]||
-           [name isEqual:app.bundleURL.path.lowercaseString]||[name isEqual:app.localizedName.lowercaseString])return YES;
+static NSMutableDictionary<NSString*,NSDictionary*> *switchTargets;
+static NSString *switchOwner;
+static BOOL excludedApplication(NSString *bundle,NSString *name,NSString *executable,NSString *package,NSArray *blocked){
+    if(!bundle.length||!executable.length||![blocked isKindOfClass:NSArray.class])return YES;
+    for(NSString *raw in blocked){
+        if(![raw isKindOfClass:NSString.class])return YES;
+        NSString *item=[raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        while(item.length&&[item hasSuffix:@"/"])item=[item substringToIndex:item.length-1];
+        if(!item.length)continue;
+        NSString *lower=item.lowercaseString;
+        NSString *basename=lower.lastPathComponent;
+        NSString *stem=[basename hasSuffix:@".app"]?basename.stringByDeletingPathExtension:basename;
+        if([lower isEqual:bundle.lowercaseString]||[lower isEqual:executable.lowercaseString]||
+           [lower isEqual:package.lowercaseString]||[lower isEqual:name.lowercaseString]||
+           [basename isEqual:executable.lastPathComponent.lowercaseString]||
+           [basename isEqual:package.lastPathComponent.lowercaseString]||
+           [stem isEqual:package.lastPathComponent.stringByDeletingPathExtension.lowercaseString]||
+           [stem isEqual:name.lowercaseString])return YES;
     }
     return NO;
 }
-static NSArray *listWindows(NSArray *blocked) {
-    targets=[NSMutableDictionary dictionary];
+static BOOL privateWindow(NSRunningApplication *app,NSArray *blocked){
+    return blocked&&excludedApplication(app.bundleIdentifier,app.localizedName,
+        app.executableURL.path,app.bundleURL.path,blocked);
+}
+static BOOL switchPrivacyTest(void){
+    for(NSString *rule in @[@"Editor",@"Editor.app",@"/Applications/Editor.app/",@"org.example.editor",@"本地编辑器",@"EditorHelper",@" Another.app "]){
+        BOOL blocked=excludedApplication(@"org.example.editor",@"本地编辑器",
+            @"/Applications/Editor.app/Contents/MacOS/EditorHelper",@"/Applications/Editor.app",@[rule]);
+        if(blocked==[rule isEqual:@" Another.app "])return NO;
+    }
+    return YES;
+}
+static NSArray *listWindows(NSArray *blocked,NSString *owner) {
+    NSMutableDictionary *index=[NSMutableDictionary dictionary];
+    const BOOL local=owner!=nil;
+    if(local){switchTargets=index;switchOwner=[owner copy];}
+    else targets=index;
     NSMutableArray *rows=[NSMutableArray array];
     NSTimeInterval until=NSProcessInfo.processInfo.systemUptime+0.45;
     for(NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
         if(app.activationPolicy!=NSApplicationActivationPolicyRegular || app.terminated ||
            app.processIdentifier==NSProcessInfo.processInfo.processIdentifier || !app.localizedName.length) continue;
-        if(blocked&&(app.hidden||privateWindow(app,blocked)))continue;
+        if(blocked&&((!local&&app.hidden)||privateWindow(app,blocked)))continue;
+        NSUInteger before=rows.count;
         NSMutableArray *handles=[NSMutableArray array];
         if (AXIsProcessTrusted() && NSProcessInfo.processInfo.systemUptime<until) {
             AXUIElementRef ax=AXUIElementCreateApplication(app.processIdentifier);
@@ -162,14 +189,35 @@ static NSArray *listWindows(NSArray *blocked) {
             if(exact) AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)handle,0.035);
             id title=exact && NSProcessInfo.processInfo.systemUptime<until ? attribute((__bridge AXUIElementRef)handle,kAXTitleAttribute) : nil;
             if(![title isKindOfClass:NSString.class]) title=@"";
+            if(local){
+                if(!exact||![title length]||[title length]>160)continue;
+                AXUIElementRef element=(__bridge AXUIElementRef)handle;
+                id mini=attribute(element,kAXMinimizedAttribute);
+                if(![mini isKindOfClass:NSNumber.class]||[attribute(element,kAXModalAttribute) boolValue])continue;
+                NSString *token=NSUUID.UUID.UUIDString;
+                index[token]=@{@"app":app,@"handle":handle};
+                [rows addObject:@{@"id":token,@"app":app.localizedName,@"bundle":app.bundleIdentifier?:@"",
+                    @"title":title,@"exact":@YES,@"hidden":msFlag(app.hidden),@"minimized":msFlag([mini boolValue])}];
+                if(rows.count>=150)return rows;
+                continue;
+            }
             if(blocked&&(!exact||![title length]||[title length]>160||
                ![attribute((__bridge AXUIElementRef)handle,kAXMinimizedAttribute) isEqual:@NO]))continue;
             if([title length]>160) title=[title substringToIndex:160];
             NSString *token=NSUUID.UUID.UUIDString;
-            targets[token]=@{@"app":app,@"handle":handle};
+            index[token]=@{@"app":app,@"handle":handle};
             [rows addObject:@{@"id":token,@"app":app.localizedName,@"bundle":app.bundleIdentifier?:@"",
                               @"title":title,@"exact":msFlag(exact),@"hidden":msFlag(app.hidden)}];
             if(rows.count>=150) return rows;
+        }
+        // Application activation is a separate, explicitly labelled choice.
+        // Never retry a failed exact-window operation using this path.
+        if(local&&rows.count==before){
+            NSString *token=NSUUID.UUID.UUIDString;
+            index[token]=@{@"app":app,@"handle":NSNull.null};
+            [rows addObject:@{@"id":token,@"app":app.localizedName,@"bundle":app.bundleIdentifier?:@"",
+                @"title":@"",@"exact":@NO,@"hidden":msFlag(app.hidden),@"minimized":@NO}];
+            if(rows.count>=150)return rows;
         }
     }
     return rows;
@@ -178,24 +226,74 @@ static NSArray *listWindows(NSArray *blocked) {
 #include "Pointer.h"
 #include "WindowShare.h"
 
-static NSDictionary *focusTarget(NSString *key) {
-    NSDictionary *ref=targets[key];
+static BOOL isTargetWindow(NSRunningApplication *app,AXUIElementRef element,CFStringRef attributeKey){
+    AXUIElementRef root=AXUIElementCreateApplication(app.processIdentifier);
+    if(!root)return NO;
+    AXUIElementSetMessagingTimeout(root,0.05);
+    id current=attribute(root,attributeKey);
+    CFRelease(root);
+    return current&&CFEqual((__bridge CFTypeRef)current,element);
+}
+
+static BOOL stillSelected(NSDictionary *r,NSRunningApplication *app,NSWindow *origin,
+                          AXUIElementRef element,NSTimeInterval began,PermitCheck check){
+    pid_t pid=0;
+    if(!element||!AXIsProcessTrusted()||app.terminated||
+       ![app isEqual:[NSRunningApplication runningApplicationWithProcessIdentifier:app.processIdentifier]]||
+       privateWindow(app,r[@"private"])||AXUIElementGetPid(element,&pid)!=kAXErrorSuccess||pid!=app.processIdentifier||
+       ![attribute(element,kAXMinimizedAttribute) isEqual:@NO]||
+       [attribute(element,kAXModalAttribute) boolValue]||
+       ![attribute(element,kAXTitleAttribute) isEqual:r[@"title"]])return NO;
+    return !app.terminated&&[switchOwner isEqual:r[@"owner"]]&&
+        NSApp.active&&origin==NSApp.keyWindow&&origin==NSApp.mainWindow&&
+        NSProcessInfo.processInfo.systemUptime-began<=0.65&&check&&check();
+}
+
+static NSDictionary *focusTarget(NSDictionary *r,PermitCheck check) {
+    NSWindow *origin=NSApp.keyWindow;
+    NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
+    if(![switchOwner isEqual:r[@"owner"]]||!origin||!NSApp.active||origin!=NSApp.mainWindow)
+        return fail(@"窗口列表已失效");
+    NSDictionary *ref=switchTargets[r[@"id"]];
     NSRunningApplication *app=ref[@"app"];
-    if(!app || app.terminated || ![app isEqual:[NSRunningApplication runningApplicationWithProcessIdentifier:app.processIdentifier]]) {
-        return fail(@"窗口已关闭或已刷新，请重新选择");
-    }
     id handle=ref[@"handle"];
+    if(!app||!handle||app.terminated||![app isEqual:[NSRunningApplication runningApplicationWithProcessIdentifier:app.processIdentifier]]||
+        ![app.localizedName isEqual:r[@"app"]]||![app.bundleIdentifier isEqual:r[@"bundle"]]||
+        ![r[@"private"] isKindOfClass:NSArray.class]||privateWindow(app,r[@"private"])||
+        app.hidden!=[r[@"hidden"] boolValue]||(handle!=NSNull.null)!=[r[@"exact"] boolValue])return fail(@"应用或权限已变化");
+    AXUIElementRef element=NULL;
+    BOOL restore=[r[@"minimized"] boolValue];
     if(handle!=NSNull.null) {
-        if(!AXIsProcessTrusted())return fail(@"辅助功能权限已变更，请重新扫描窗口");
-        AXUIElementRef element=(__bridge AXUIElementRef)handle;
+        if(!AXIsProcessTrusted())return fail(@"权限已变化");
+        element=(__bridge AXUIElementRef)handle;
         pid_t pid=0;
-        if(AXUIElementGetPid(element,&pid)!=kAXErrorSuccess || pid!=app.processIdentifier) return fail(@"目标窗口已变化");
-        if([attribute(element,kAXMinimizedAttribute) boolValue])
-            AXUIElementSetAttributeValue(element,kAXMinimizedAttribute,kCFBooleanFalse);
-        if(AXUIElementPerformAction(element,kAXRaiseAction)!=kAXErrorSuccess) return fail(@"系统未能置顶该窗口");
+        if(AXUIElementGetPid(element,&pid)!=kAXErrorSuccess||pid!=app.processIdentifier||
+           ![attribute(element,kAXRoleAttribute) isEqual:(__bridge NSString*)kAXWindowRole]||
+           [attribute(element,kAXModalAttribute) boolValue]||
+           ![attribute(element,kAXMinimizedAttribute) isEqual:msFlag(restore)]||
+           ![attribute(element,kAXTitleAttribute) isEqual:r[@"title"]])return fail(@"窗口已变化");
+    }else if(restore||![r[@"title"] isEqual:@""])return fail(@"应用选择无效");
+    if(origin!=NSApp.keyWindow||!NSApp.active||origin!=NSApp.mainWindow||app.terminated||
+       ![switchOwner isEqual:r[@"owner"]]||app.hidden!=[r[@"hidden"] boolValue]||
+       NSProcessInfo.processInfo.systemUptime-start>0.30||(element&&!AXIsProcessTrusted())||
+       !check||!check())return fail(@"切换操作已取消");
+    if(element) {
+        if(restore&&AXUIElementSetAttributeValue(element,kAXMinimizedAttribute,kCFBooleanFalse)!=kAXErrorSuccess)
+            return fail(@"系统没有确认恢复窗口");
+        if(restore&&!stillSelected(r,app,origin,element,start,check))return @{@"ok":@YES,@"verified":@NO};
+        if(AXUIElementPerformAction(element,kAXRaiseAction)!=kAXErrorSuccess)return fail(@"窗口未接受置顶请求");
+        if(!app.active&&!isTargetWindow(app,element,kAXMainWindowAttribute))
+            return @{@"ok":@YES,@"verified":@NO};
+        // A different window or another foreground app must not become
+        // a fallback for the request while the OS processes the raise.
+        if(!app.active&&!stillSelected(r,app,origin,element,start,check))
+            return @{@"ok":@YES,@"verified":@NO};
     }
-    if(![app activateWithOptions:0]) return fail(@"系统未切换到目标应用");
-    return @{@"ok":@YES,@"message":handle==NSNull.null?@"已请求打开应用，未指定窗口":@"已请求切换窗口"};
+    if(!app.active&&![app activateWithOptions:0])return fail(@"系统没有确认切换");
+    BOOL verified=[app isEqual:NSWorkspace.sharedWorkspace.frontmostApplication]&&
+        (!element||(isTargetWindow(app,element,kAXFocusedWindowAttribute)&&
+                    [attribute(element,kAXTitleAttribute) isEqual:r[@"title"]]));
+    return @{@"ok":@YES,@"verified":msFlag(verified)};
 }
 
 static NSDictionary *saveDocument(NSDictionary *request,NSURL *url,PermitCheck check){
@@ -346,6 +444,21 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     if([cmd hasPrefix:@"vault"])return credential(r);
     NSDictionary *voiceReply=voiceAction(r);if(voiceReply)return voiceReply;
     if([cmd isEqual:@"invalidate"]){targets=nil;return ok();}
+    if([cmd isEqual:@"switchGuardTest"]){
+        unsigned mask=0;
+        for(unsigned n=0;n<4;n++)if(check&&check())mask|=1u<<n;
+        return @{@"mask":@(mask)};
+    }
+    if([cmd isEqual:@"switchPrivacyTest"])return @{@"ok":msFlag(switchPrivacyTest())};
+    if([cmd isEqual:@"switchForget"]){
+        if([switchOwner isEqual:r[@"owner"]]){switchOwner=nil;switchTargets=nil;}
+        return ok();
+    }
+    if([cmd isEqual:@"switchWindows"]){
+        if(![r[@"owner"] isKindOfClass:NSString.class]||![r[@"private"] isKindOfClass:NSArray.class]||
+           !NSApp.active||!NSApp.keyWindow||NSApp.keyWindow!=NSApp.mainWindow)return fail(@"请回到前台");
+        return @{@"items":listWindows(r[@"private"],r[@"owner"])};
+    }
     if([cmd isEqual:@"keyContext"]||[cmd isEqual:@"keyStamp"]){
         NSRunningApplication *front=NSWorkspace.sharedWorkspace.frontmostApplication;
         if(!front || front.processIdentifier==NSProcessInfo.processInfo.processIdentifier ||
@@ -359,9 +472,9 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     if([cmd isEqual:@"audioAccess"])return @{@"microphone":microphoneAccess(
         [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio])};
     if([cmd isEqual:@"device"])return deviceSummary();
-    if([cmd isEqual:@"windows"]||[cmd isEqual:@"peerWindows"])return @{@"items":listWindows(r[@"private"])};
+    if([cmd isEqual:@"windows"]||[cmd isEqual:@"peerWindows"])return @{@"items":listWindows(r[@"private"],nil)};
     if([cmd isEqual:@"peerPin"]||[cmd isEqual:@"peerFocus"])return sharedWindow(r,check);
-    if([cmd isEqual:@"focus"])return focusTarget(r[@"id"]);
+    if([cmd isEqual:@"switchFocus"])return focusTarget(r,check);
     if([cmd isEqual:@"apps"]){
         NSMutableDictionary *state=[NSMutableDictionary dictionary];
         for (NSString *name in knownApps()) state[name]=msFlag(appURL(name)!=nil);

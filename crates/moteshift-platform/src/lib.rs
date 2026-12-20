@@ -87,7 +87,7 @@ mod abi {
         let _clear = Clear;
         dispatch(input, decide)
     }
-    /// File exports alone have two ordered admission points. Authorize
+    /// File exports have two ordered admission points. Authorize
     /// creating a private temporary file first, then replacing the selected
     /// document after the write. Failure, early return or a third call denies.
     pub fn guarded_export(
@@ -101,6 +101,29 @@ mod abi {
             // decide() took the first callback out of CHECK. Only re-arm
             // after the first grant. Clear still owns the outer lifetime.
             CHECK.with_borrow_mut(|slot| *slot = Some(Box::new(live)));
+            true
+        })
+    }
+    /// An explicitly selected local window may require restore, raise and
+    /// application activation. Recheck at each observed boundary. A refusal
+    /// is terminal. This entry point is never used for general dispatch.
+    pub fn guarded_switch(
+        input: &str,
+        live: impl Fn() -> bool + 'static,
+    ) -> Result<String, &'static str> {
+        guarded(input, move || {
+            if !live() {
+                return false;
+            }
+            CHECK.with_borrow_mut(|slot| {
+                *slot = Some(Box::new(move || {
+                    if !live() {
+                        return false;
+                    }
+                    CHECK.with_borrow_mut(|slot| *slot = Some(Box::new(live)));
+                    true
+                }))
+            });
             true
         })
     }
@@ -151,7 +174,9 @@ mod abi {
     }
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub use abi::{backup_document, call, guarded, guarded_export, listen, window_owner};
+pub use abi::{
+    backup_document, call, guarded, guarded_export, guarded_switch, listen, window_owner,
+};
 
 /// Portable test environments cannot invoke native actions.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

@@ -15,6 +15,10 @@ async function checkLocalView(){
     check(state.asrStatus==='configured','guide-config');
     testRecognizerPoint(check);
     checkVoiceOffers(check);
+    checkSwitchChoices(check);
+    for(const cmd of ['windows','leave_windows','focus','switch_list','switch_focus','pointer_list','pointer_action']){
+        await denied(cmd,{confirmed:true,read:true,revision:state.revision,id:'offline'});
+    }
     await checkDictionaryBridge(check,denied);
     await checkRestoreBridge(check,denied);
     await checkFlows(check,denied);
@@ -304,7 +308,7 @@ async function checkLocalView(){
     try{
         const a=native('voice_unlist',{list:'synthetic'}),b=native('voice_unlist',{list:'synthetic'});
         check(a===b,'voice-cancel-dedup');await a;
-        for(const cmd of ['voice_offer_drop','hotwords_drop','restore_drop']){
+        for(const cmd of ['voice_offer_drop','hotwords_drop','restore_drop','switch_drop']){
             const release=native(cmd,{token:'synthetic'});
             check(release===native(cmd,{token:'synthetic'}),'voice-offer-dedup');
             await release;
@@ -713,4 +717,18 @@ async function checkRestoreBridge(check,denied){
     state=await apply(undo,await select(undo));
     check(state.revision===rev+2&&JSON.stringify(state.preferences)===JSON.stringify(before),'backup-undo');
     render();
+}
+
+function checkSwitchChoices(check){
+    const w=(n,title)=>({id:n.toString(16).padStart(32,'0'),title,app:'Example',hidden:false,exact:true,minimized:false});
+    const items=[w(1,'Café'),w(2,'Cafe\u0301'),w(3,'TEST'),w(4,'ＴＥＳＴ'),w(5,'Work')];
+    const source={items,token:'a'.repeat(32),mayInterrupt:false,duplicates:0};
+    const list=parseWindows(source);
+    check(list.duplicates===4&&list.rows.length===1&&list.rows[0]===items[4],'switch-duplicates');
+    for(const invalid of [[items[4],items[4]],[w(6,'')],[{...w(7,'title'),exact:false}],[{...w(8,'ok'),hidden:0}]]){
+        let rejected=false;try{parseWindows({...source,items:invalid});}catch{rejected=true;}
+        check(rejected,'switch-invalid-row');
+    }
+    check(distinctWindows(items).length===1,'pointer-same-title');
+    check(windowCaption({...items[4],minimized:true}).includes('最小化'),'switch-minimized');
 }

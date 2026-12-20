@@ -167,6 +167,7 @@ impl Gate {
                     | "@stream-preview"
                     | "@practice-report"
                     | "@equipment"
+                    | "@window-list"
                     | "@hotwords"
                     | "@device-launch"
             )
@@ -208,6 +209,10 @@ impl Gate {
             Some("hotwords_drop") => {
                 self.invalidate(false, |p| p.service == "@hotwords" && r["token"] == p.job)
             }
+            Some("switch_list") => self.invalidate(false, |p| p.service == "@window-list"),
+            Some("switch_drop") => self.invalidate(false, |p| {
+                p.service == "@window-list" && r["token"] == p.job
+            }),
             Some("restore_drop") => {
                 self.invalidate(false, |p| p.service == "@restore" && r["token"] == p.job)
             }

@@ -372,7 +372,6 @@ impl Session {
         }
         match cmd {
             "snapshot" => self.snapshot(),
-            "leave_windows" => self.call(json!({"type":"invalidate"})),
             "inventory_drop" => {
                 self.inventory.drop_token(r);
                 Ok(Value::Null)
@@ -406,8 +405,7 @@ impl Session {
                 self.inventory
                     .observe(|| device_status(inventory_probe(testing)?))
             }
-            "windows" | "apps" => self.call(json!({"type":cmd})),
-            "focus" => self.call(json!({"type":"focus","id":value(r,"id",128)?})),
+            "apps" => self.call(json!({"type":cmd})),
             "launch" => {
                 let app = value(r, "app", 30)?;
                 if !matches!(app, "codex" | "claude" | "opencode" | "dsh" | "antigravity") {

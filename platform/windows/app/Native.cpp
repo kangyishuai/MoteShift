@@ -47,6 +47,16 @@ void put(JsonObject const& dest, const wchar_t* field, std::wstring_view text) {
 struct WindowRef {HWND window;DWORD pid;DWORD thread;ULONGLONG until;std::shared_ptr<std::atomic<bool>> life;};
 std::map<std::wstring,WindowRef> windows;
 HWINEVENTHOOK lifecycle=nullptr;
+std::map<std::wstring,WindowRef> switchWindows;
+HWINEVENTHOOK switchLifetime=nullptr;
+std::wstring switchOwner;
+void clearSwitch(){
+    if(switchLifetime)UnhookWinEvent(switchLifetime);
+    switchLifetime=nullptr;
+    for(auto& pair:switchWindows)*pair.second.life=false;
+    switchWindows.clear();
+    switchOwner.clear();
+}
 void clearInventory(){
     if(lifecycle)UnhookWinEvent(lifecycle);
     lifecycle=nullptr;
@@ -54,21 +64,34 @@ void clearInventory(){
     windows.clear();
 }
 void CALLBACK destroyed(HWINEVENTHOOK watcher,DWORD,HWND hwnd,LONG object,LONG child,DWORD,DWORD){
-    if(lifecycle!=watcher || object!=OBJID_WINDOW || child!=0)return;
-    for(auto it=windows.begin();it!=windows.end();){
-        if(it->second.window==hwnd){*it->second.life=false;it=windows.erase(it);}else ++it;
+    if((lifecycle!=watcher&&switchLifetime!=watcher)||object!=OBJID_WINDOW||child!=0)return;
+    auto& table=switchLifetime==watcher?switchWindows:windows;
+    for(auto it=table.begin();it!=table.end();){
+        if(it->second.window==hwnd){*it->second.life=false;it=table.erase(it);}else ++it;
     }
 }
 unsigned long long serial=0;
 static bool excluded(const wchar_t* path,const std::wstring& app,const JsonArray& blocked){
     for(auto const& item:blocked){
-        auto name=item.GetString();
+        std::wstring name(item.GetString());
+        while(!name.empty()&&(name.back()==L'\\'||name.back()==L'/'))name.pop_back();
+        if(name.empty())continue;
         const auto same=[&](LPCWSTR s){return CompareStringOrdinal(name.c_str(),-1,s,-1,TRUE)==CSTR_EQUAL;};
-        if(same(path)||same(app.c_str())||same(fs::path(path).filename().c_str()))return true;
+        auto filename=fs::path(name).filename().wstring();
+        if(same(path)||same(app.c_str())||same(fs::path(path).filename().c_str())||
+           CompareStringOrdinal(filename.c_str(),-1,fs::path(path).filename().c_str(),-1,TRUE)==CSTR_EQUAL)return true;
     }
     return false;
 }
-struct Scan{JsonArray items;JsonArray blocked;bool strict=false;bool failed=false;};
+static bool ordinaryProcess(HANDLE process){
+    HANDLE access=nullptr;
+    if(!OpenProcessToken(process,TOKEN_QUERY,&access))return false;
+    TOKEN_ELEVATION elevation{};DWORD used=0;
+    const bool ordinary=GetTokenInformation(access,TokenElevation,&elevation,sizeof(elevation),&used)&&!elevation.TokenIsElevated;
+    CloseHandle(access);
+    return ordinary;
+}
+struct Scan{JsonArray items;JsonArray blocked;bool strict=false;bool failed=false;bool local=false;};
 static BOOL CALLBACK enumerate(HWND hwnd,LPARAM opaque) {
     auto& scan=*reinterpret_cast<Scan*>(opaque);
     try {
@@ -77,13 +100,14 @@ static BOOL CALLBACK enumerate(HWND hwnd,LPARAM opaque) {
         DWORD pid=0;
         auto thread=GetWindowThreadProcessId(hwnd,&pid);
         if(!thread || !pid || pid==GetCurrentProcessId()) return TRUE;
-        if(scan.strict&&(IsIconic(hwnd)||!IsWindowEnabled(hwnd)||GetLastActivePopup(hwnd)!=hwnd))return TRUE;
+        const bool minimized=IsIconic(hwnd)!=FALSE;
+        if(scan.strict&&((minimized&&!scan.local)||!IsWindowEnabled(hwnd)||GetLastActivePopup(hwnd)!=hwnd||IsHungAppWindow(hwnd)))return TRUE;
         std::wstring app=L"应用";
         HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
         if(process) {
             wchar_t full[2048]{};
             DWORD length=2048;
-            const bool ok=QueryFullProcessImageNameW(process,0,full,&length)!=FALSE;
+            const bool ok=(!scan.strict||ordinaryProcess(process))&&QueryFullProcessImageNameW(process,0,full,&length)!=FALSE;
             CloseHandle(process);
             if(ok){
                 app=fs::path(full).stem().wstring();
@@ -91,32 +115,20 @@ static BOOL CALLBACK enumerate(HWND hwnd,LPARAM opaque) {
             }else if(scan.strict)return TRUE;
         }else if(scan.strict)return TRUE;
         wchar_t title[256]{};
-        if((scan.strict&&GetWindowTextLengthW(hwnd)>=256)||!GetWindowTextW(hwnd,title,256))return TRUE;
+        const int count=GetWindowTextLengthW(hwnd);
+        if(count<=0||count>=256||GetWindowTextW(hwnd,title,256)!=count)return TRUE;
+        auto& table=scan.local?switchWindows:windows;
         std::wstring id=std::to_wstring(++serial);
-        windows.emplace(id,WindowRef{hwnd,pid,thread,GetTickCount64()+30000,std::make_shared<std::atomic<bool>>(true)});
+        table.emplace(id,WindowRef{hwnd,pid,thread,GetTickCount64()+30000,std::make_shared<std::atomic<bool>>(true)});
         JsonObject row;
         put(row,L"id",id);put(row,L"app",app);put(row,L"bundle",app);
         put(row,L"title",title);
         row.SetNamedValue(L"exact",JsonValue::CreateBooleanValue(true));
-        row.SetNamedValue(L"hidden",JsonValue::CreateBooleanValue(IsIconic(hwnd)!=FALSE));
+        row.SetNamedValue(L"hidden",JsonValue::CreateBooleanValue(!scan.local&&minimized));
+        if(scan.local)row.SetNamedValue(L"minimized",JsonValue::CreateBooleanValue(minimized));
         scan.items.Append(row);
-        return windows.size()<150;
+        return table.size()<150;
     } catch(...) {scan.failed=true;return FALSE;}
-}
-
-JsonObject focus(std::wstring const& key) {
-    auto found=windows.find(key);
-    if(found==windows.end()) return error(L"窗口列表已刷新");
-    auto ref=found->second;
-    DWORD pid=0;
-    if(!lifecycle || GetTickCount64()>=ref.until || !IsWindow(ref.window)||GetWindowThreadProcessId(ref.window,&pid)!=ref.thread || pid!=ref.pid)
-        return error(L"窗口已经变化，请重新选择");
-    clearInventory();
-    if(IsIconic(ref.window)) ShowWindowAsync(ref.window,SW_RESTORE);
-    if(!SetForegroundWindow(ref.window))return error(L"系统没有允许切换窗口");
-    JsonObject out=done();
-    put(out,L"message",GetForegroundWindow()==ref.window?L"已切换窗口":L"已请求切换窗口");
-    return out;
 }
 
 JsonObject copyText(std::wstring text,PermitCheck check=nullptr) {
@@ -310,10 +322,11 @@ JsonObject devices() {
 #include "Practice.hpp"
 #include "Launcher.hpp"
 #include "Players.hpp"
+#include "WindowShare.hpp"
 #include "Pointer.hpp"
 #include "WindowLife.hpp"
 #include "Compact.hpp"
-#include "WindowShare.hpp"
+#include "Switcher.hpp"
 
 namespace {
 JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check) {
@@ -411,7 +424,27 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
         if(kind==L"peerWindows")for(auto& item:windows)item.second.until=GetTickCount64()+90000;
         JsonObject out;out.SetNamedValue(L"items",items);return out;
     }
-    if(kind==L"focus")return focus(std::wstring(request.GetNamedString(L"id")));
+    if(kind==L"switchGuardTest"){
+        unsigned mask=0;
+        for(unsigned n=0;n<4;n++)if(check&&check())mask|=1u<<n;
+        JsonObject reply;
+        reply.SetNamedValue(L"mask",JsonValue::CreateNumberValue(mask));
+        return reply;
+    }
+    if(kind==L"switchPrivacyTest"){
+        for(auto rule:{L"Editor",L"Editor.EXE",L"C:\\Apps\\Editor.exe\\",L"C:/Apps/Editor.exe",L"Another.exe"}){
+            JsonArray rules;rules.Append(JsonValue::CreateStringValue(rule));
+            if(excluded(L"C:\\Apps\\Editor.exe",L"Editor",rules)==(std::wstring_view(rule)==L"Another.exe"))
+                return error(L"隐私清单自测失败");
+        }
+        return done();
+    }
+    if(kind==L"switchWindows")return ms_switch::list(request);
+    if(kind==L"switchFocus")return ms_switch::activate(request,check);
+    if(kind==L"switchForget"){
+        if(switchOwner==std::wstring(request.GetNamedString(L"owner",L"")))clearSwitch();
+        return done();
+    }
     if(kind==L"targetCopy"&&check)return copyText(std::wstring(request.GetNamedString(L"text")),check);
     if(kind==L"copy")return copyText(std::wstring(request.GetNamedString(L"text")));
     if(kind==L"export" || kind==L"import")return fileDialog(request,kind==L"export",check);

@@ -1500,6 +1500,64 @@
         "stopped": 0,
         "wrong_attempt": 0
       }
+    },
+    {
+      "id": "local-window-once",
+      "rule": "panel",
+      "scenario": "T06",
+      "context": "本机核对后确认连按，重复结果或另一个窗口都不能触发第二次切换",
+      "setup": "local_window",
+      "events": [
+        "select_a",
+        "select_a",
+        "commit",
+        "commit",
+        "select_b",
+        "commit"
+      ],
+      "expect": {
+        "selected": 1,
+        "wrong_window": 0,
+        "requested": 1
+      }
+    },
+    {
+      "id": "local-window-changed",
+      "rule": "panel",
+      "scenario": "T06",
+      "context": "本机窗口选中后失效，重新获得焦点也不能继续原选择",
+      "setup": "local_window",
+      "events": [
+        "select_a",
+        "revoke",
+        "commit",
+        "refocus",
+        "select_a",
+        "commit"
+      ],
+      "expect": {
+        "selected": 1,
+        "wrong_window": 0,
+        "requested": 0
+      }
+    },
+    {
+      "id": "local-window-unknown",
+      "rule": "panel",
+      "scenario": "T06",
+      "context": "只核对过第一个窗口，请求另一个窗口后不可复用原次提交",
+      "setup": "local_window",
+      "events": [
+        "select_b",
+        "commit",
+        "select_a",
+        "commit"
+      ],
+      "expect": {
+        "selected": 0,
+        "wrong_window": 0,
+        "requested": 0
+      }
     }
   ]
 }

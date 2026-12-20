@@ -73,6 +73,9 @@ class ScopeTests(unittest.TestCase):
         items = {case["id"]: case for case in data["cases"]}
         self.assertEqual(items["panel-isolated"]["expect"]["background_enter"], 0)
         self.assertEqual(items["direct-only"]["expect"]["target_enter"], 1)
+        for suffix, picked, requested in [("once", 1, 1), ("changed", 1, 0), ("unknown", 0, 0)]:
+            row = items["local-window-" + suffix]["expect"]
+            self.assertEqual((row["selected"], row["wrong_window"], row["requested"]), (picked, 0, requested))
         self.assertEqual(items["voice-finish"]["expect"]["tail_words"], 1)
         for suffix, expected in [
             ("cancel-early", (0, 0, 0)), ("cancel-active", (1, 0, 1)), ("current-only", (1, 1, 0)),

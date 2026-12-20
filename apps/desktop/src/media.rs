@@ -26,6 +26,7 @@ use gate::Permit;
 pub use updates::Checked;
 mod segments;
 mod standby;
+mod switcher;
 use crate::{selection::Scope, session::Session};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use moteshift::{
@@ -152,6 +153,7 @@ pub struct Media {
     mics: Option<computer::Menu>,
     versions: updates::Versions,
     inspection: equipment::Inspection,
+    local_windows: Option<switcher::List>,
     backups: backup::Backups,
     dictionary: Option<dictionary::Pending>,
     word_review: Option<hotwords::Review>,
@@ -252,6 +254,7 @@ impl Media {
             .chain(self.reports.deadline())
             .chain(self.versions.deadline())
             .chain(self.inspection.deadline())
+            .chain(self.switch_deadline())
             .chain(self.backups.deadline())
             .chain(self.dictionary_deadline())
             .chain(self.words_deadline())
@@ -291,6 +294,7 @@ impl Media {
         self.reports.expire(session, &self.gate);
         self.versions.expire(session);
         self.inspection.expire(session);
+        self.expire_switch(session);
         self.backups.expire(session);
         self.expire_dictionary(session);
         self.expire_words(session);
@@ -393,6 +397,7 @@ impl Media {
         self.versions.stop();
         self.dictionary = None;
         self.word_review = None;
+        self.clear_switch();
         self.backups = backup::Backups::default();
         self.reports = diagnostics::Reports::default();
     }
@@ -493,6 +498,7 @@ impl Media {
         self.versions.stop();
         self.dictionary = None;
         self.word_review = None;
+        self.clear_switch();
         self.backups = backup::Backups::default();
         self.launch = None;
         self.inspection.stop();
