@@ -384,7 +384,7 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
     if(kind==L"playerList"||kind==L"playerCommand"||kind==L"playerStop")return ms_players::handle(request,callback);
     if(kind==L"pointer")return ms_point::action(request,callback);
     if(kind==L"practiceStart")return mote_practice::start(std::wstring(request.GetNamedString(L"epoch")),callback);
-    if(kind==L"practiceStop"){return mote_practice::stop()?done():error(L"未确认释放，请退出轻遥");}
+    if(kind==L"practiceStop")return mote_practice::finishObservation(request.GetNamedString(L"epoch",L""));
     if(kind==L"ping") return signalTest()?done():error(L"解码检查失败");
     if(kind==L"vaultGet"||kind==L"vaultSet"||kind==L"vaultForget")return credential(request);
     if(kind==L"foreground"||kind==L"inputs"||kind==L"inputs_clear"||kind==L"speech_stop"||kind==L"voice_start"||kind==L"voice_finish"||kind==L"voice_cancel"||kind==L"battery_start"||kind==L"battery_stop"||kind==L"soundcheck_start"||kind==L"soundcheck_stop"||kind==L"soundcheck_idle"||kind==L"speak")

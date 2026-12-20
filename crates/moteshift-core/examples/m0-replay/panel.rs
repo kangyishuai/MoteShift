@@ -4,6 +4,12 @@ use moteshift_core::input::{Binding, Edge, Isolation, Panel, Route};
 /// Synthetic native window and UU pass-through. A candidate adapter must
 /// separately prove that it can enforce Suppress for the entire gesture.
 pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
+    if setup == "observation" {
+        return observation(events);
+    }
+    if setup == "practice" {
+        return practice(events);
+    }
     if matches!(setup, "source" | "private_list") {
         use moteshift_core::input::{Opening, Origin, opening};
         let mut counts = Counts::from([
@@ -139,4 +145,96 @@ pub fn run(setup: &str, events: &[&str]) -> Result<Counts> {
     }
     observed.insert("confirm_hint", usize::from(panel.enabled()));
     Ok(observed)
+}
+
+// Only the actual bounded device counter is measured here. The native
+// release evidence and the inventory state are synthetic test inputs.
+fn practice(events: &[&str]) -> Result<Counts> {
+    use moteshift_core::practice::{Completion, Practice};
+    let mut sample = Practice::new(1, 500).ok_or("invalid practice setup")?;
+    let mut result = Counts::from([("reviews", 0), ("unconfirmed", 0)]);
+    let mut same = true;
+    for (i, event) in events.iter().enumerate() {
+        let now = (i as u64) * 50;
+        match *event {
+            "press" | "release" | "old_release" => {
+                let source = if *event == "old_release" || !same {
+                    2
+                } else {
+                    1
+                };
+                sample.observe(source, now, "ok", *event == "press");
+            }
+            "clock_expired" => {
+                sample.observe(1, 60000, "ok", false);
+            }
+            "replaced" => same = false,
+            "end" | "lost" | "discard" | "interrupted" => {
+                let end = Completion::from_evidence(
+                    *event != "discard",
+                    *event != "lost",
+                    *event != "interrupted",
+                );
+                if sample.active() && end == Completion::Uncertain {
+                    increment(&mut result, "unconfirmed");
+                }
+                if sample.finish(end, same) {
+                    increment(&mut result, "reviews");
+                }
+            }
+            _ => return Err("unknown practice event"),
+        }
+    }
+    let counts = sample.summary();
+    result.insert("paired", counts.pairs as usize);
+    result.insert("missing_up", counts.missing_up as usize);
+    result.insert("repeats", counts.repeats as usize);
+    Ok(result)
+}
+
+// Each token is a synthetic queue or native-admission input. The measured
+// permit, publication and stop decisions all come from the production gate.
+fn observation(events: &[&str]) -> Result<Counts> {
+    use moteshift_core::practice::gate::{Gate, Stop};
+    let mut gate = Gate::default();
+    let mut result = Counts::from([("admissions", 0), ("published", 0), ("prioritized", 0)]);
+    for event in events {
+        let (op, which) = event.rsplit_once('_').ok_or("missing practice run")?;
+        let (run, epoch) = match which {
+            "a" => (1, "first"),
+            "b" => (2, "next"),
+            _ => return Err("unknown practice run"),
+        };
+        match op {
+            "queue" => gate.queue(run),
+            "begin" | "busy" => {
+                if gate.begin(run, op == "begin") {
+                    increment(&mut result, "admissions");
+                }
+            }
+            "publish" => {
+                if gate.publish(run, epoch) {
+                    increment(&mut result, "published");
+                }
+            }
+            "review" | "abandon" | "mismatch" => {
+                let (id, action) = match op {
+                    "abandon" => (None, Stop::Discard),
+                    "mismatch" => (Some("unrelated"), Stop::Review),
+                    _ => (Some(epoch), Stop::Review),
+                };
+                if gate.request_stop(run, id, action) {
+                    increment(&mut result, "prioritized");
+                }
+            }
+            _ => return Err("unknown practice request"),
+        }
+    }
+    let pending = gate.pending();
+    result.insert("pending_run", pending.map_or(0, |(run, _)| run as usize));
+    result.insert(
+        "discard",
+        usize::from(matches!(pending, Some((_, Stop::Discard)))),
+    );
+    Ok(result)
 }

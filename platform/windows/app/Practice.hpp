@@ -25,6 +25,8 @@ static const wchar_t* candidate(USHORT vk){
 }
 enum class Registration{Available,Own,Other,Unknown};
 static bool releaseUncertain=false;
+// Retain at most one clean expiry until the matching host stop is received.
+static std::wstring expiredEpoch;
 static Registration registered(HWND window){
     UINT count=0;
     if(GetRegisteredRawInputDevices(nullptr,&count,sizeof(RAWINPUTDEVICE))!=0||count>1024)return Registration::Unknown;
@@ -38,7 +40,7 @@ static Registration registered(HWND window){
     }
     return Registration::Available;
 }
-static bool stop(const wchar_t* reason=nullptr) noexcept{
+static bool stop(const wchar_t* reason=nullptr,bool timedOut=false) noexcept{
     State old=std::move(session);
     session=State{};
     if(!old.window)return !releaseUncertain;
@@ -48,7 +50,10 @@ static bool stop(const wchar_t* reason=nullptr) noexcept{
         if(ownership==Registration::Own){
             RAWINPUTDEVICE remove{1,6,RIDEV_REMOVE,nullptr};
             if(!RegisterRawInputDevices(&remove,1,sizeof(remove)))releaseUncertain=true;
-        }else if(ownership==Registration::Unknown)releaseUncertain=true;
+        }else{
+            timedOut=false;
+            if(ownership==Registration::Unknown)releaseUncertain=true;
+        }
     }catch(...){releaseUncertain=true;}
     if(!DestroyWindow(old.window))releaseUncertain=true;
     if(releaseUncertain)reason=L"未确认释放，请退出轻遥";
@@ -60,14 +65,30 @@ static bool stop(const wchar_t* reason=nullptr) noexcept{
             old.emit(reinterpret_cast<const uint8_t*>(payload.data()),payload.size());
         }catch(...){}
     }
+    if(timedOut&&!releaseUncertain)expiredEpoch=std::move(old.epoch);
+    else expiredEpoch.clear();
     return !releaseUncertain;
 }
 static bool same(){
-    if(!session.window||GetTickCount64()>=session.deadline||GetForegroundWindow()!=session.owner||!isFront())
+    if(!session.window||GetForegroundWindow()!=session.owner||!isFront())
         return false;
     GUID current{};HANDLE found{};
     return mote_ble::uniqueKeyboard(current,&found) && found==session.device &&
         IsEqualGUID(current,session.container) && registered(session.window)==Registration::Own;
+}
+static JsonObject finishObservation(std::wstring_view epoch){
+    bool valid=false;
+    try{
+        if(!epoch.empty()){
+            valid=session.window ? epoch==session.epoch && same() : epoch==expiredEpoch && isFront();
+        }
+    }catch(...){valid=false;}
+    const bool released=stop();
+    expiredEpoch.clear();
+    if(!released)return error(L"未确认释放，请退出轻遥");
+    auto reply=done();
+    reply.SetNamedValue(L"reviewable",JsonValue::CreateBooleanValue(valid));
+    return reply;
 }
 static void readKey(HRAWINPUT handle){
     RAWINPUTHEADER header{};UINT size=sizeof(header);
@@ -90,18 +111,22 @@ static void readKey(HRAWINPUT handle){
 static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM w,LPARAM l) noexcept{
     if(wnd!=session.window || (msg!=WM_INPUT && msg!=WM_INPUT_DEVICE_CHANGE && msg!=WM_TIMER))
         return DefWindowProcW(wnd,msg,w,l);
-    bool finish=false;
+    bool finish=false,timedOut=false;
     try{
-        if(msg==WM_INPUT){
-            if(GET_RAWINPUT_CODE_WPARAM(w)==RIM_INPUT && isFront() && GetForegroundWindow()==session.owner &&
-                GetTickCount64()<session.deadline)readKey(reinterpret_cast<HRAWINPUT>(l));
-            else finish=true;
-        }else if(msg==WM_INPUT_DEVICE_CHANGE && w==GIDC_REMOVAL && reinterpret_cast<HANDLE>(l)==session.device){
+        if((msg==WM_INPUT_DEVICE_CHANGE && w==GIDC_REMOVAL && reinterpret_cast<HANDLE>(l)==session.device) ||
+            (msg==WM_INPUT && GET_RAWINPUT_CODE_WPARAM(w)!=RIM_INPUT)){
             finish=true;
+        }else if(GetTickCount64()>=session.deadline){
+            finish=true;
+            timedOut=same();
+        }else if(msg==WM_INPUT){
+            if(isFront() && GetForegroundWindow()==session.owner)readKey(reinterpret_cast<HRAWINPUT>(l));
+            else finish=true;
         }else finish=!same();
-    }catch(...){finish=true;}
+    }catch(...){finish=true;timedOut=false;}
     const auto result=DefWindowProcW(wnd,msg,w,l);
-    if(finish && wnd==session.window)stop(L"观察结束或设备状态变化");
+    if(finish && wnd==session.window)
+        stop(timedOut?L"一分钟已到，观察已停止":L"观察结束或设备状态变化",timedOut);
     return result;
 }
 static JsonObject start(std::wstring epoch,Emitter emit){
@@ -113,6 +138,7 @@ static JsonObject start(std::wstring epoch,Emitter emit){
     HWND owner=GetForegroundWindow();
     auto wnd=CreateWindowExW(0,className,L"",0,0,0,0,0,HWND_MESSAGE,nullptr,wc.hInstance,nullptr);
     if(!wnd)return error(L"无法创建观察窗口");
+    expiredEpoch.clear();
     session=State{wnd,owner,keyboard,container,std::move(epoch),emit,GetTickCount64()+60000};
     RAWINPUTDEVICE device{1,6,RIDEV_DEVNOTIFY,wnd};
     if(!RegisterRawInputDevices(&device,1,sizeof(device))||!SetTimer(wnd,1,700,nullptr)){

@@ -253,7 +253,7 @@ struct View {
     window: Owned,
     generation: u64,
     draft_ingress: Arc<crate::media::DraftIngress>,
-    closed: Arc<std::sync::atomic::AtomicU64>,
+    observations: Arc<crate::keys::ObservationGate>,
     pending: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -341,8 +341,8 @@ fn open_view(
     let content = HTML
         .replace("/*MOTE_STYLE*/", CSS)
         .replace("/*MOTE_APP*/", &script);
-    let closed = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let stop_run = closed.clone();
+    let observations = Arc::new(crate::keys::ObservationGate::default());
+    let stop_run = observations.clone();
     let draft_ingress = Arc::new(crate::media::DraftIngress::default());
     let edits = Arc::downgrade(&draft_ingress);
     let pending = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -429,17 +429,6 @@ fn open_view(
                 return;
             }
             use std::sync::atomic::Ordering::Relaxed;
-            // A close may arrive during native startup. Revoke even before
-            // dispatch, independently of the ordinary queue capacity.
-            let stop = request.body().len() <= 1024
-                && serde_json::from_str::<Value>(request.body()).is_ok_and(|r| {
-                    if r["type"] == "practice_stop"
-                        && let Some(id) = r["run"].as_u64()
-                    {
-                        return stop_run.fetch_max(id, std::sync::atomic::Ordering::AcqRel) < id;
-                    }
-                    false
-                });
             if request.body().len() <= 2048
                 && serde_json::from_str::<Value>(request.body()).is_ok_and(|r| {
                     matches!(
@@ -475,6 +464,9 @@ fn open_view(
             let speech_epoch = service_gate.speech_epoch();
             let entered = barrier.current();
             let n = pending.load(Relaxed);
+            let stop = request.body().len() <= 1024
+                && serde_json::from_str::<Value>(request.body())
+                    .is_ok_and(|r| stop_run.incoming(&r, n < 64 && refusal.is_none()));
             let urgent = n >= 64
                 && request.body().len() <= 2048
                 && serde_json::from_str::<Value>(request.body()).is_ok_and(|r| {
@@ -559,7 +551,7 @@ fn open_view(
         window,
         generation,
         draft_ingress,
-        closed,
+        observations,
         pending: queue,
     })
 }
@@ -698,6 +690,21 @@ fn sound_compatible(cmd: &str) -> bool {
 }
 
 fn verify_bridge() -> Result<()> {
+    // This process has never started an observation. A clean, idempotent
+    // release must never substitute for an actual reviewed result.
+    for cleanup in [
+        json!({"type":"practiceStop"}),
+        json!({"type":"practiceStop","epoch":"0000000000000051"}),
+    ] {
+        let absent = crate::session::native(cleanup)?;
+        if absent["ok"] != true || absent["reviewable"] != false {
+            return Err("未开始的验键不应产生可复查结果");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if crate::session::native(json!({"type":"practiceIdentityTest"}))?["ok"] != true {
+        return Err("验键身份自测未通过");
+    }
     if crate::session::native(json!({"type":"soundcheckTest"}))?["ok"] != true {
         return Err("遥控器试音计量检查未通过");
     }
@@ -1089,8 +1096,8 @@ pub fn launch() -> Result<()> {
             *flow = ControlFlow::ExitWithCode(1);
             return;
         }
-        if let Some(v)=view.as_ref() && keys.matches(v.closed.load(std::sync::atomic::Ordering::Acquire))
-            && let Some(result)=keys.end_observation(session,"练习已经结束"){
+        if let Some(v)=view.as_ref()
+            && let Some(result)=keys.stop_requested(session,&v.observations){
             tell(&view,result);
         }
         let task_proxy = proxy.clone();
@@ -2068,16 +2075,16 @@ pub fn launch() -> Result<()> {
                         if cmd=="routine_start"{media.close_group();}
                         return Ok(value);
                     }
-                    if request["type"]=="practice_start"&&view.as_ref().is_some_and(|v|
-                        request["run"].as_u64().unwrap_or(0)<=v.closed.load(std::sync::atomic::Ordering::Acquire)){
+                    if request["type"]=="practice_start"&&(msg.len()>1024 || !view.as_ref().is_some_and(|v|
+                        v.observations.admit(&request,keys.deadline().is_none()))){
                         return Err("练习已关闭");
                     }
                     if request["type"]=="practice_start" && before{return Err("请先停止双机连接，再核对按键");}
                     let had_source=keys.has_context();
                     let can_start=||!cancelled&&entered==barrier.current()&&service_epoch==service_gate.epoch()&&
                         closing!=Some(epoch)&&view.as_ref().is_some_and(|v|v.generation==epoch&&
-                          request["run"].as_u64().is_some_and(|run|run>v.closed.load(std::sync::atomic::Ordering::Acquire)));
-                    let key_reply=keys.handle(session,&request,media.capturing(),can_start);
+                          request["run"].as_u64().is_some_and(|run|v.observations.live(run)));
+                    let key_reply=keys.handle(session,&request,media.capturing(),view.as_ref().map(|v|v.observations.as_ref()),can_start);
                     if had_source&&!keys.has_context(){tell(&view,keys.profile());}
                     if let Some(value)=key_reply?{return Ok(value);}
                     if let Some(value) = peer.handle(

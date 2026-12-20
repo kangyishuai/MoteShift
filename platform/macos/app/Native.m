@@ -428,8 +428,14 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     if([cmd isEqual:@"cableProfile"])return outputProfile(r[@"uid"],NO);
     if([cmd isEqual:@"speakerProfile"])return outputProfile(r[@"uid"],YES);
     if([cmd isEqual:@"pointer"])return pointerAction(r);
+    if([cmd isEqual:@"practiceIdentityTest"]){
+        BOOL valid=practiceConfirmed(1,YES,7,7) && !practiceConfirmed(1,YES,7,8) &&
+          !practiceConfirmed(2,YES,7,7) && !practiceConfirmed(0,NO,7,0) &&
+          !practiceConfirmed(1,NO,7,7) && !practiceConfirmed(1,YES,0,0);
+        return valid?ok():fail(@"验键身份自测未通过");
+    }
     if([cmd isEqual:@"practiceStart"])return practiceStart(r[@"epoch"]);
-    if([cmd isEqual:@"practiceStop"]){return practiceEnd(nil)?ok():fail(@"未确认释放，请退出轻遥");}
+    if([cmd isEqual:@"practiceStop"])return practiceFinish(r[@"epoch"]);
     if([cmd isEqual:@"ping"]){
         if(!signalTest())return fail(@"解码自测未通过");
         if(![microphoneAccess(AVAuthorizationStatusNotDetermined) isEqual:@"undecided"]

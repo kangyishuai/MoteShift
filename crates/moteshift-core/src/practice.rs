@@ -1,5 +1,6 @@
 //! A bounded counter for an explicitly selected, read-only remote. Never
 //! generates input, translates characters or infers isolation from evidence.
+pub mod gate;
 use std::collections::BTreeMap;
 
 /// The allowlist only describes candidate positions. Power is never probed.
@@ -64,6 +65,29 @@ pub struct Summary {
     pub missing_up: u64,
     /// Ups without a paired down.
     pub missing_down: u64,
+}
+
+/// Native release and observation eligibility are separate facts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Completion {
+    /// Requested review, confirmed release, and the same eligible observation.
+    Verified,
+    /// Released but discarded, incomplete or interrupted.
+    Interrupted,
+    /// A clean release was not confirmed. The host must not rearm.
+    Uncertain,
+}
+impl Completion {
+    /// Only an explicit positive response can preserve the sample.
+    pub fn from_evidence(requested: bool, released: bool, eligible: bool) -> Self {
+        if !released {
+            Self::Uncertain
+        } else if requested && eligible {
+            Self::Verified
+        } else {
+            Self::Interrupted
+        }
+    }
 }
 
 /// One short practice window. Monotonic timestamps are relative to its start.
@@ -137,6 +161,14 @@ impl Practice {
     pub fn rows(&self) -> impl Iterator<Item = (&'static str, Count)> + '_ {
         KEYS.iter().map(|key| (*key, self.counts[key]))
     }
+    /// Retire this observation. Only its first, verified close in the
+    /// original live context may yield a review. A readback is not a close.
+    pub fn finish(&mut self, end: Completion, same_context: bool) -> bool {
+        let review = self.active && end == Completion::Verified && same_context;
+        self.stop();
+        review
+    }
+
     /// Stop without inventing releases or crediting an incomplete pair.
     pub fn stop(&mut self) {
         self.active = false;
@@ -149,6 +181,27 @@ impl Practice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_pair_of_closure_decisions_is_single_use() {
+        let signals =
+            |mask: u8| Completion::from_evidence(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0);
+        for first in 0u8..16 {
+            for second in 0u8..16 {
+                let Some(mut p) = Practice::new(1, 500) else {
+                    panic!("fixture")
+                };
+                p.observe(1, 0, "ok", true);
+                let outcome = signals(first);
+                assert_eq!(outcome == Completion::Uncertain, first & 2 == 0);
+                assert_eq!(p.finish(outcome, first & 8 != 0), first == 15);
+                assert!(p.observe(1, 5, "ok", false).is_none());
+                assert!(!p.finish(signals(second), second & 8 != 0));
+                assert_eq!(p.summary().missing_up, 1);
+                assert_eq!(p.summary().pairs, 0);
+            }
+        }
+    }
+
     #[test]
     fn all_six_event_observations_match_an_independent_pair_counter() {
         // Current down/up, late old-device up, unsupported power, second

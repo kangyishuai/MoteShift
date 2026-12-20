@@ -73,6 +73,18 @@ class ScopeTests(unittest.TestCase):
         items = {case["id"]: case for case in data["cases"]}
         self.assertEqual(items["panel-isolated"]["expect"]["background_enter"], 0)
         self.assertEqual(items["direct-only"]["expect"]["target_enter"], 1)
+        self.assertEqual(items["observe-next"]["expect"], items["observe-reversed"]["expect"])
+        self.assertEqual(items["observe-cancel"]["expect"]["published"], 0)
+        self.assertEqual(items["observe-busy"]["expect"]["admissions"], 1)
+        self.assertEqual(items["observe-reused"]["expect"]["pending_run"], 2)
+        practice = {name: r["expect"] for name, r in items.items() if r["setup"] == "practice"}
+        self.assertEqual(len(practice), 7)
+        self.assertEqual({name for name, row in practice.items() if row["reviews"]},
+                         {"practice-confirmed", "practice-orphan"})
+        self.assertEqual({name for name, row in practice.items() if row["unconfirmed"]},
+                         {"practice-release-lost"})
+        self.assertEqual(practice["practice-replaced"]["missing_up"], 1)
+        self.assertEqual(practice["practice-confirmed"]["repeats"], 1)
         for suffix, picked, requested in [("once", 1, 1), ("changed", 1, 0), ("unknown", 0, 0)]:
             row = items["local-window-" + suffix]["expect"]
             self.assertEqual((row["selected"], row["wrong_window"], row["requested"]), (picked, 0, requested))
