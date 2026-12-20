@@ -141,18 +141,44 @@ JsonObject copyText(std::wstring text,PermitCheck check=nullptr) {
 JsonObject saveDocument(JsonObject const& request,fs::path const& path,PermitCheck check){
     auto body=to_string(request.GetNamedString(L"text"));
     if(body.size()>524288)return error(L"导出内容过大");
-    if(request.GetNamedString(L"name",L"")==L"report"&&(!check||!check()))return error(L"摘要已失效，请重新预览");
+    if(!check||!check())return error(L"导出已失效，请重新确认");
     auto tmp=path.wstring()+L".tmp."+std::to_wstring(GetCurrentProcessId());
     HANDLE file=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(file==INVALID_HANDLE_VALUE)return error(L"无法创建临时文件");
     DWORD n=0;
     bool saved=WriteFile(file,body.data(),static_cast<DWORD>(body.size()),&n,nullptr) && n==body.size() && FlushFileBuffers(file);
     CloseHandle(file);
-    if(!saved || !MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+    if(!saved || !check() || !MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(tmp.c_str());
         return error(L"无法保存，原文件未替换");
     }
     return done();
+}
+
+bool jsonExtension(fs::path const& path){
+    return CompareStringOrdinal(path.extension().c_str(),-1,L".json",-1,TRUE)==CSTR_EQUAL;
+}
+JsonObject readBackup(fs::path const& path) {
+    if(!jsonExtension(path))return error(L"请选择普通 JSON 文件");
+    std::string data(262145,'\0');
+    HANDLE file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
+    if(file==INVALID_HANDLE_VALUE)return error(L"无法打开备份");
+    BY_HANDLE_FILE_INFORMATION info{};
+    DWORD bytes=0;
+    bool read=GetFileType(file)==FILE_TYPE_DISK && GetFileInformationByHandle(file,&info)
+        && (info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))==0
+        && info.nFileSizeHigh==0 && info.nFileSizeLow>0 && info.nFileSizeLow<=262144
+        && ReadFile(file,data.data(),static_cast<DWORD>(data.size()),&bytes,nullptr)
+        && bytes==info.nFileSizeLow;
+    CloseHandle(file);
+    if(!read)return error(L"请选择不超过 256 KiB 的普通 JSON 文件");
+    if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,data.data(),static_cast<int>(bytes),nullptr,0))
+        return error(L"无法读取 UTF-8 文件");
+    data.resize(bytes);
+    JsonObject response;
+    put(response,L"text",to_hstring(data));
+    return response;
 }
 
 // Never accept a user-selected path in the hidden diagnostic test.
@@ -161,18 +187,37 @@ JsonObject reportTest(JsonObject const& request,PermitCheck check){
     if(serial.empty()||serial.size()>20||serial.find_first_not_of(L"0123456789")!=std::wstring::npos)return error(L"临时标识无效");
     const auto root=fs::temp_directory_path()/(L"moteshift-report-"+serial);
     if(!fs::create_directory(root))return error(L"无法准备临时摘要");
-    const auto file=root/L"sample.json";
+    const auto file=root/L"sample.JSON";
+    if(request.GetNamedString(L"name",L"")==L"limit"){
+        std::string body=R"({"schema":1})";
+        body.resize(262144,'\t');
+        {
+            std::ofstream full(file,std::ios::binary);
+            full.write(body.data(),static_cast<std::streamsize>(body.size()));
+        }
+        auto reply=readBackup(file);
+        std::error_code failure;
+        fs::remove(file,failure);
+        if(failure||!fs::remove(root,failure)||failure)return error(L"无法清理容量样例");
+        return reply;
+    }
+    {
+        std::ofstream existing(file,std::ios::binary);
+        existing<<"{}";
+    }
     JsonObject input;
-    put(input,L"name",L"report");
+    put(input,L"name",request.GetNamedString(L"name",L"")==L"backup" ? L"backup":L"report");
     put(input,L"text",LR"({"schema":2,"test":"合成样例"})");
     const auto response=saveDocument(input,file,check);
     const bool saved=response.GetNamedBoolean(L"ok",false);
-    bool verified=!fs::exists(file);
-    if(saved){
-        std::ifstream reader(file,std::ios::binary);
-        std::array<char,256> buffer{};
-        reader.read(buffer.data(),static_cast<std::streamsize>(buffer.size()));
-        verified=reader.eof()&&std::string(buffer.data(),static_cast<size_t>(reader.gcount()))==to_string(input.GetNamedString(L"text"));
+    const hstring expected=saved?input.GetNamedString(L"text"):hstring(L"{}");
+    bool verified=readBackup(file).GetNamedString(L"text",L"")==expected;
+    if(input.GetNamedString(L"name")==L"backup"){
+        {
+            std::ofstream large(file,std::ios::binary);
+            large<<std::string(262145,'x');
+        }
+        verified=verified&&fs::file_size(file)==262145&&readBackup(file).HasKey(L"error");
     }
     std::error_code problem;
     fs::remove(file,problem);
@@ -200,17 +245,9 @@ JsonObject fileDialog(JsonObject const& request,bool save,PermitCheck check) {
         return cancelled;
     }
     fs::path path(name.data());
-    if(path.extension()!=L".json" || fs::is_symlink(path))return error(L"请使用普通 JSON 文件");
+    if(!jsonExtension(path) || fs::is_symlink(path))return error(L"请使用普通 JSON 文件");
     if(save)return saveDocument(request,path,check);
-    if(!fs::is_regular_file(path)||fs::file_size(path)>262144) return error(L"请选择小于 256 KiB 的文件");
-    std::ifstream input(path,std::ios::binary);
-    std::string data(262145,'\0');
-    input.read(data.data(),static_cast<std::streamsize>(data.size()));
-    if(!input.eof() || input.gcount()<=0) return error(L"无法读取备份");
-    data.resize(static_cast<size_t>(input.gcount()));
-    JsonObject response;
-    put(response,L"text",to_hstring(data));
-    return response;
+    return readBackup(path);
 }
 
 const std::map<std::wstring,std::vector<std::wstring>> appPaths={

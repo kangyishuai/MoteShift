@@ -7,6 +7,11 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreBluetooth/CoreBluetooth.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef int32_t (*PermitCheck)(void);
 typedef void (*Emitter)(const uint8_t *,size_t);
@@ -197,12 +202,55 @@ static NSDictionary *saveDocument(NSDictionary *request,NSURL *url,PermitCheck c
     NSString *body=request[@"text"];
     if(![body isKindOfClass:NSString.class]||[body lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>524288)
         return fail(@"导出内容过大");
-    if([request[@"name"] isEqual:@"report"]&&(!check||!check()))return fail(@"摘要已失效，请重新预览");
-    return [body writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil] ? ok() : fail(@"无法保存文件");
+    if(!check||!check())return fail(@"导出已失效，请重新确认");
+    NSData *data=[body dataUsingEncoding:NSUTF8StringEncoding];
+    NSString *tmp=[@".moteshift-" stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSString *leaf=url.lastPathComponent;
+    if(!data||!leaf.length||!url.isFileURL)return fail(@"请选择本机文件");
+    int dir=open(url.URLByDeletingLastPathComponent.fileSystemRepresentation,O_DIRECTORY|O_RDONLY|O_CLOEXEC);
+    if(dir<0)return fail(@"无法打开保存目录");
+    int fd=openat(dir,tmp.fileSystemRepresentation,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+    if(fd<0){close(dir);return fail(@"无法创建临时文件");}
+    size_t offset=0;
+    while(offset<data.length){
+        ssize_t n=write(fd,(const uint8_t *)data.bytes+offset,data.length-offset);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)break;
+        offset+=(size_t)n;
+    }
+    BOOL complete=offset==data.length&&fsync(fd)==0;
+    if(close(fd)!=0)complete=NO;
+    BOOL saved=complete&&check()&&renameat(dir,tmp.fileSystemRepresentation,dir,leaf.fileSystemRepresentation)==0;
+    if(!saved)unlinkat(dir,tmp.fileSystemRepresentation,0);
+    close(dir);
+    return saved?ok():fail(@"保存已取消或未完成，请核对原文件");
+}
+
+static NSDictionary *readBackup(NSURL *url){
+    if(!url.isFileURL)return fail(@"请选择本机文件");
+    int file=open(url.fileSystemRepresentation,O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
+    if(file<0)return fail(@"无法打开备份");
+    struct stat st;
+    BOOL valid=fstat(file,&st)==0&&S_ISREG(st.st_mode)&&st.st_size>0&&st.st_size<=262144;
+    // Check and read the same open file. One extra byte detects growth
+    // without allowing an unbounded allocation on the UI thread.
+    NSMutableData *bytes=[NSMutableData dataWithLength:262145];
+    size_t used=0;
+    while(valid&&used<bytes.length){
+        ssize_t n=read(file,(uint8_t *)bytes.mutableBytes+used,bytes.length-used);
+        if(n<0&&errno==EINTR)continue;
+        if(n<0)valid=NO;
+        if(n<=0)break;
+        used+=(size_t)n;
+    }
+    close(file);
+    if(!valid||used!=(size_t)st.st_size||used>262144)return fail(@"请选择不超过 256 KiB 的普通 JSON 文件");
+    NSString *value=[[NSString alloc] initWithBytes:bytes.bytes length:used encoding:NSUTF8StringEncoding];
+    return value?@{@"text":value}:fail(@"无法读取 UTF-8 文件");
 }
 
 // The self-test chooses its own new temporary directory and accepts no path.
-static NSDictionary *reportTest(PermitCheck check){
+static NSDictionary *reportTest(NSDictionary *request,PermitCheck check){
     NSFileManager *files=NSFileManager.defaultManager;
     NSURL *root=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
         URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
@@ -210,11 +258,25 @@ static NSDictionary *reportTest(PermitCheck check){
             attributes:@{NSFilePosixPermissions:@0700} error:nil])return fail(@"无法准备临时摘要");
     NSURL *file=[root URLByAppendingPathComponent:@"sample.json"];
     NSString *text=@"{\"schema\":2,\"test\":\"合成样例\"}";
-    NSDictionary *result=saveDocument(@{@"name":@"report",@"text":text},file,check);
-    NSData *data=[NSData dataWithContentsOfURL:file];
+    if([request[@"name"] isEqual:@"limit"]){
+        NSString *full=[@"{\"schema\":1}" stringByPaddingToLength:262144 withString:@"\t" startingAtIndex:0];
+        BOOL ready=[full writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        NSDictionary *response=ready?readBackup(file):fail(@"无法写入容量样例");
+        if(![files removeItemAtURL:root error:nil])return fail(@"无法清理容量样例");
+        return response;
+    }
+    NSString *prior=@"{}";
+    if(![prior writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]){
+        [files removeItemAtURL:root error:nil];return fail(@"无法准备合成文件");
+    }
+    NSDictionary *result=saveDocument(@{@"name":[request[@"name"] isEqual:@"backup"]?@"backup":@"report",@"text":text},file,check);
     BOOL saved=[result[@"ok"] boolValue];
-    BOOL verified=saved?[data isEqualToData:[text dataUsingEncoding:NSUTF8StringEncoding]]:
-        ![files fileExistsAtPath:file.path];
+    BOOL verified=[readBackup(file)[@"text"] isEqual:(saved?text:prior)]&&
+        [files contentsOfDirectoryAtPath:root.path error:nil].count==1;
+    if([request[@"name"] isEqual:@"backup"]){
+        NSMutableData *big=[NSMutableData dataWithLength:262145];
+        verified=verified&&[big writeToURL:file atomically:YES]&&readBackup(file)[@"error"]!=nil;
+    }
     if(![files removeItemAtURL:root error:nil]||!verified)return fail(@"摘要自测未通过");
     return @{@"saved":msFlag(saved),@"verified":@YES};
 }
@@ -229,12 +291,7 @@ static NSDictionary *fileSheet(NSDictionary *request,BOOL save,PermitCheck check
     if([sheet runModal]!=NSModalResponseOK) return @{@"cancelled":@YES};
     NSURL *url=sheet.URL;
     if(save) return saveDocument(request,url,check);
-    NSNumber *regular=nil,*size=nil;
-    [url getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil];
-    [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
-    if(!regular.boolValue||!size||size.unsignedLongLongValue>262144) return fail(@"请选择小于 256 KiB 的 JSON 备份");
-    NSString *data=[NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
-    return data?@{@"text":data}:fail(@"无法读取 UTF-8 文件");
+    return readBackup(url);
 }
 
 static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
@@ -258,7 +315,7 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
         return @{@"path":item.path};
     }
     if([cmd isEqual:@"batteryTest"])return @{@"ok":msFlag(ms_battery_test())};
-    if([cmd isEqual:@"reportTest"])return reportTest(check);
+    if([cmd isEqual:@"reportTest"])return reportTest(r,check);
     if([cmd isEqual:@"guardTest"]){
         int first=check();int again=check();
         return @{@"accepted":msFlag(first),@"again":msFlag(again)};

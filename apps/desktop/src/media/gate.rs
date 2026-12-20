@@ -208,6 +208,9 @@ impl Gate {
             Some("hotwords_drop") => {
                 self.invalidate(false, |p| p.service == "@hotwords" && r["token"] == p.job)
             }
+            Some("restore_drop") => {
+                self.invalidate(false, |p| p.service == "@restore" && r["token"] == p.job)
+            }
             Some("dictionary_drop") => {
                 self.invalidate(false, |p| p.service == "@dictionary" && r["token"] == p.job)
             }

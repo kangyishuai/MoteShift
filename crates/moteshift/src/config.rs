@@ -1,4 +1,6 @@
 //! Validated preferences, portable imports and endpoint boundaries.
+mod portable;
+pub use portable::RestorePlan;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use url::{Host, Url};
@@ -356,6 +358,25 @@ impl Default for Preferences {
 impl Preferences {
     /// Validate both persisted and newly edited data at the same boundary.
     pub fn validate(&self) -> Result<(), &'static str> {
+        self.validate_contents()?;
+        if serde_json::to_vec(self).map_err(|_| "配置编码失败")?.len() > MAX_CONFIG {
+            let mut compatible = self.clone();
+            compatible.services.retain(|s| !s.is_realtime());
+            if compatible.services.len() == self.services.len()
+                || serde_json::to_vec(&compatible)
+                    .map_err(|_| "配置编码失败")?
+                    .len()
+                    > MAX_CONFIG
+            {
+                return Err("配置过大");
+            }
+        }
+        Ok(())
+    }
+
+    // The user may choose just one valid group from a file whose complete
+    // overlay would exceed this machine's remaining storage budget.
+    fn validate_contents(&self) -> Result<(), &'static str> {
         if self.schema != 1
             || !matches!(self.theme.as_str(), "system" | "light" | "dark")
             || !matches!(self.language.as_str(), "zh" | "en")
@@ -434,65 +455,18 @@ impl Preferences {
         {
             return Err("无效应用或保留键");
         }
-        if serde_json::to_vec(self).map_err(|_| "配置编码失败")?.len() > MAX_CONFIG {
-            let mut compatible = self.clone();
-            compatible.services.retain(|s| !s.is_realtime());
-            if live == 0
-                || serde_json::to_vec(&compatible)
-                    .map_err(|_| "配置编码失败")?
-                    .len()
-                    > MAX_CONFIG
-            {
-                return Err("配置过大");
-            }
-        }
         Ok(())
     }
 
     /// Parse a portable backup. Keep machine-bound destinations, privacy,
     /// microphone choice and retention in force. Import cannot enable live actions.
     pub fn restore(&self, input: &str) -> Result<Self, &'static str> {
-        if input.len() > MAX_CONFIG {
-            return Err("备份过大");
-        }
-        let raw = crate::response::parse(input.as_bytes()).ok_or("无效备份或含重复字段")?;
-        if raw.get("schema").and_then(|v| v.as_u64()) != Some(1) {
-            return Err("备份版本不支持");
-        }
-        let mut incoming: Self = serde_json::from_value(raw).map_err(|_| "备份含未知或重复字段")?;
-        incoming.services.clone_from(&self.services);
-        incoming.selected.clone_from(&self.selected);
-        incoming.boundary = self.boundary;
-        incoming.microphone.clone_from(&self.microphone);
-        incoming.history_minutes = self.history_minutes;
-        incoming.private_apps.clone_from(&self.private_apps);
-        incoming.bindings.retain(|k, v| portable(k, v));
-        for (key, action) in &self.bindings {
-            if !portable(key, action) {
-                incoming.bindings.insert(key.clone(), action.clone());
-            }
-        }
-        incoming.validate()?;
-        Ok(incoming)
+        portable::restore(self, input)
     }
 
-    /// Export only user-approved portable settings. No secrets, bind addresses or task records.
+    /// Export only known portable settings. No credentials or task records.
     pub fn backup(&self) -> Result<String, &'static str> {
-        let mut shared = self.clone();
-        shared.bindings.retain(|k, v| portable(k, v));
-        let mut val = serde_json::to_value(shared).map_err(|_| "无法生成备份")?;
-        let obj = val.as_object_mut().ok_or("无效配置")?;
-        for key in [
-            "services",
-            "selected",
-            "boundary",
-            "microphone",
-            "history_minutes",
-            "private_apps",
-        ] {
-            obj.remove(key);
-        }
-        serde_json::to_string(&val).map_err(|_| "无法生成备份")
+        portable::export(self)
     }
 }
 

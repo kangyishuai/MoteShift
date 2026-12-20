@@ -177,7 +177,7 @@ impl Store {
 
     /// Keep exactly one portable backup. A stale editor must reload instead of overwriting.
     pub fn save(&mut self, revision: u64, next: &Preferences) -> Result<u64> {
-        self.save_configuration(revision, next, None)
+        self.save_configuration(revision, next, None, None, || true)
     }
 
     fn save_configuration(
@@ -185,6 +185,8 @@ impl Store {
         revision: u64,
         next: &Preferences,
         point: Option<&str>,
+        reviewed_previous: Option<&str>,
+        allowed: impl Fn() -> bool,
     ) -> Result<u64> {
         next.validate()?;
         let (rev, active) = self.settings()?;
@@ -207,8 +209,8 @@ impl Store {
         let changed = txn
             .execute(
                 "UPDATE config SET revision=revision+1,data=?1,previous=?2
-                               WHERE id=1 AND revision=?3",
-                params![data, previous, revision],
+                               WHERE id=1 AND revision=?3 AND (?4 IS NULL OR previous=?4)",
+                params![data, previous, revision, reviewed_previous],
             )
             .map_err(|_| PERSIST)?;
         if changed != 1 {
@@ -230,21 +232,60 @@ impl Store {
             txn.execute("DELETE FROM history", [])
                 .map_err(|_| PERSIST)?;
         }
+        // The last admission point follows all database waits. The guard
+        // only reads local cancellation and time, never calls platform I/O.
+        if !allowed() {
+            return Err("本次恢复已取消或过期");
+        }
         txn.commit().map_err(|_| PERSIST)?;
         Ok(revision + 1)
     }
 
-    /// Restore the prior portable configuration. No task, permission or credential is restored.
-    pub fn rollback(&mut self, revision: u64) -> Result<u64> {
+    /// Read the bounded portable snapshot from this exact configuration
+    /// version. A rollback keeps these same bytes through the write check.
+    pub fn previous(&self, revision: u64) -> Result<String> {
         let old: Option<String> = self
             .db
-            .query_row("SELECT previous FROM config WHERE id=1", [], |r| r.get(0))
-            .map_err(|_| BROKEN)?;
+            .query_row(
+                "SELECT previous FROM config WHERE id=1 AND revision=?1 AND
+            (previous IS NULL OR length(CAST(previous AS BLOB)) BETWEEN 2 AND 262144)",
+                [revision],
+                |r| r.get(0),
+            )
+            .map_err(|_| "原配置或快照已变化，请重新检查")?;
+        old.ok_or("没有可恢复的上一版")
+    }
+
+    /// Apply a reviewed subset once. Use the prior snapshot as a second
+    /// compare-and-set condition for rollback. The final predicate runs
+    /// inside a write transaction and must not block or perform I/O.
+    pub fn apply_restore(
+        &mut self,
+        revision: u64,
+        plan: &crate::config::RestorePlan,
+        groups: &[String],
+        previous: Option<&str>,
+        allowed: impl Fn() -> bool,
+    ) -> Result<(u64, Preferences)> {
+        let (current, active) = self.settings()?;
+        if current != revision || !allowed() {
+            return Err(BUSY);
+        }
+        let next = plan.selected(&active, groups)?;
+        if let Some(prior) = previous
+            && crate::config::RestorePlan::read(&active, prior)?.selected(&active, groups)? != next
+        {
+            return Err(BUSY);
+        }
+        let saved = self.save_configuration(revision, &next, None, previous, allowed)?;
+        Ok((saved, next))
+    }
+
+    /// Restore the prior portable configuration. No task, permission or credential is restored.
+    pub fn rollback(&mut self, revision: u64) -> Result<u64> {
+        let old = self.previous(revision)?;
         let current = self.settings()?.1;
-        self.save(
-            revision,
-            &current.restore(&old.ok_or("没有可恢复的上一版")?)?,
-        )
+        self.save_configuration(revision, &current.restore(&old)?, None, Some(&old), || true)
     }
 
     fn load_pending(db: &Connection) -> Result<Journal> {
