@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 /// State of the one-time capture. The review stage grants no upload authority.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(test, derive(Hash))]
 pub enum Stage {
     /// Awaiting a verified device and negotiated codec.
     Connecting,
@@ -20,6 +21,7 @@ pub enum Stage {
 }
 
 /// One segment, consumed on normal completion or any interruption.
+#[cfg_attr(test, derive(Clone, PartialEq, Eq, Hash))]
 pub struct Wait {
     phase: Stage,
     last: Instant,

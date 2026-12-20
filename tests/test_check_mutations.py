@@ -10,17 +10,22 @@ from tools.check_mutations import CASES, MODELS, model_totals, mutate, witness
 
 class Mutations(unittest.TestCase):
     def test_graph_totals_reject_missing_duplicate_or_incomplete_results(self):
-        rows = [f"contract {name} states=3 transitions=9 alphabet=3 shortest_path_max=2 witnesses=0x3"
-                for name in sorted(MODELS)]
-        self.assertIn("practice", MODELS)
-        self.assertEqual(model_totals("\n".join(rows)), (3 * len(MODELS), 9 * len(MODELS)))
+        rows = [f"contract {name} states=3 transitions={n*3} alphabet={n} shortest_path_max=2 witnesses={mask:#x}"
+                for name, (n, mask) in MODELS.items()]
+        self.assertTrue({"practice", "standby-short", "standby-hour", "standby-night", "meter"} <= MODELS.keys())
+        self.assertTrue({"standby", "soundcheck"} <= {c.file for c in CASES})
+        total = sum(3*n for n, _ in MODELS.values())
+        self.assertEqual(model_totals("\n".join(rows)), (3 * len(MODELS), total))
         for bad in (rows[1:], rows + rows[:1], ["contract unknown", *rows]):
             with self.assertRaises(ValueError):
                 model_totals("\n".join(bad))
-        for before, after in [("transitions=9", "transitions=8"), ("alphabet=3", "alphabet=0"),
-                              ("0x3", "0x0"), ("path_max=2", "path_max=3")]:
-            with self.assertRaises(ValueError):
-                model_totals("\n".join(rows).replace(before, after, 1))
+        for before, after in [("transitions=270", "transitions=269"), ("alphabet=90", "alphabet=0"),
+                              ("transitions=270 alphabet=90", "transitions=216 alphabet=72"),
+                              ("0x7ffff", "0x7fffe"), ("0x7ffd", "0x3ffe"), ("path_max=2", "path_max=3")]:
+            text = "\n".join(rows)
+            self.assertIn(before, text)
+            with self.subTest(change=after), self.assertRaises(ValueError):
+                model_totals(text.replace(before, after, 1))
 
     def test_requires_the_exact_contract_and_failing_reason(self):
         case = CASES[0]
@@ -31,9 +36,34 @@ class Mutations(unittest.TestCase):
         for code, output in [(0, valid), (101, "error: failed to compile"),
                              (101, valid.replace(case.violation, "other bug")),
                              (101, valid.replace(case.test, "different_test")),
+                             (101, valid.replace(case.violation, case.violation + "-different")),
+                             (101, valid.replace("Error: ", "unrelated Error: ")), (101, valid + "\n" + valid),
                              (101, valid.replace(" ... FAILED", " ... ok"))]:
             with self.assertRaises(ValueError):
                 witness(CompletedProcess([], code, output), case)
+
+    def test_one_bad_meter_callback_cannot_stand_in_for_another(self):
+        samples = [case for case in CASES if case.file == "soundcheck"]
+        self.assertEqual(len(samples), 4)
+        self.assertEqual(len({case.trigger for case in samples if case.trigger}), len(samples))
+        for case in samples:
+            output = (f"test contracts::{case.test} ... FAILED\n"
+                      f'Error: "counterexample [] -> {case.trigger}: {case.violation}"\n'
+                      "test result: FAILED. 0 passed; 1 failed;")
+            result = CompletedProcess([], 101, output)
+            self.assertIn(case.trigger, witness(result, case))
+            for other in samples:
+                if other != case:
+                    with self.assertRaisesRegex(ValueError, "wrong counterexample event"):
+                        witness(result, other)
+
+    def test_ci_runs_counterexamples_after_the_regular_check(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        command = "run: python -B tools/check_mutations.py"
+        self.assertEqual(workflow.count(command), 1)
+        self.assertLess(workflow.index("run: python -B tools/dev.py check"), workflow.index(command))
+        self.assertIn("if: runner.os == 'Linux'\n        " + command, workflow)
+        self.assertNotIn("continue-on-error", workflow)
 
     def test_restores_copy_on_exception_and_rejects_ambiguous_edit_points(self):
         with tempfile.TemporaryDirectory() as temp:

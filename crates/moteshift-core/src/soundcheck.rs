@@ -11,6 +11,7 @@ const TAIL_US: u64 = 80_000;
 
 /// A measured, normally released stream. Silence is a valid observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
 pub struct Reading {
     /// Only complete frames belonging to this stream.
     pub packets: u64,
@@ -50,6 +51,7 @@ impl Reading {
 
 /// Stages for one foreground check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
 pub enum Stage {
     /// No Bluetooth action has been authorized yet.
     Preview,
@@ -85,6 +87,7 @@ pub enum Event {
 }
 
 /// One monotonic clock in milliseconds, relative to preview creation.
+#[cfg_attr(test, derive(Clone, PartialEq, Eq, Hash))]
 pub struct Check {
     stage: Stage,
     last: u64,
