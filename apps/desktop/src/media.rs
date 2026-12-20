@@ -12,6 +12,7 @@ mod ime;
 mod narration;
 mod providers;
 mod realtime;
+mod recovery;
 pub use realtime::StreamEvent;
 mod speaker;
 pub use narration::Generated;
@@ -88,6 +89,7 @@ struct Review {
     expires: Instant,
 }
 struct Segment {
+    recognized: Option<Ticket>,
     unsealed_remote: Option<RemoteTake>,
     // Computed on the immutable suggestion or its manual revision. Avoid
     // re-scanning prior suggestions on every level-meter repaint.
@@ -214,7 +216,7 @@ impl Media {
             json!({"job":s.job,"from":s.origin.tag(),"intended":s.origin.caption(),"moved":s.origin.number()!=self.destination_number(),"order":i+1,"text":output,"original":s.original,"service":s.service.name,"serviceId":s.service.id,"attempt":s.attempt,
                 "span":s.span.as_ref().map(Scope::summary),"group":s.group,"retaking":s.retaking,"undo":s.undo,"kind":s.service.kind,"realtime":s.service.is_realtime(),"time":s.timing.snapshot(),
                 "risk":risk,"changes":s.changes,"error":s.failure,"adopted":s.adopted,"capturing":self.capture.as_ref()==Some(&s.job),
-                "deferred":s.deferred(),"retry":!s.token.stopped()&&s.failure.is_some() && s.sample.is_some() && s.started.elapsed()<KEEP})
+                "rememberable":s.verified_recognition(),"deferred":s.deferred(),"retry":!s.token.stopped()&&s.failure.is_some() && s.sample.is_some() && s.started.elapsed()<KEEP})
         }).collect();
         json!({"type":"voice","live":self.live.status(),"observation":self.observation.get().to_string(),"computer":self.computer.as_ref().map(computer::Panel::info),"speech":self.narration.state(),"destination":self.destination.summary(),"probe":self.probe.as_ref().map(providers::Probe::status),"group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
             "label":self.label,"level":self.level,"rows":rows,"meter":self.meter.state()})
@@ -496,6 +498,7 @@ impl Media {
         };
         let ticket = self.book.begin(dest, mode).ok_or("请先处理已有草稿")?;
         self.slots.push(Segment {
+            recognized: None,
             unsealed_remote: (service.kind == "asr" && session.preferences.microphone == "remote")
                 .then(|| RemoteTake::new(session.inventory.stamp())),
             changes: Vec::new(),
@@ -631,6 +634,13 @@ impl Media {
                     s.failure = Some("结果已作废或过长");
                 } else if !s.original.is_empty() {
                     s.changes = text::changes(&s.original, &result);
+                } else if !result.trim().is_empty()
+                    && s.service.kind == "asr"
+                    && s.unsealed_remote.is_none()
+                    && !s.service.is_realtime()
+                    && worker.as_ref().is_some_and(|w| Arc::ptr_eq(w, &s.token))
+                {
+                    s.recognized = Some(s.ticket);
                 }
                 if self.capture.is_none() {
                     self.label = "文字已返回，请核对".into();

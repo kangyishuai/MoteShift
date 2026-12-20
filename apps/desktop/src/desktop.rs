@@ -57,6 +57,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/segments.js"),
     "\n",
+    include_str!("../ui/recovery.js"),
+    "\n",
     include_str!("../ui/services.js"),
     "\n",
     include_str!("../ui/editor.js"),
@@ -1507,6 +1509,21 @@ pub fn launch() -> Result<()> {
                     }
                     media.entered=service_epoch;
                     media.speech_entered=speech_epoch;
+                    if cmd=="recognizer_point"{
+                        let switching=request["operation"]=="restore";
+                        if before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch()||
+                            actions.deadline().is_some()||pointer.deadline().is_some()||players.deadline().is_some()||
+                            cable.deadline().is_some()||switching&&!inbox.can_retire(){
+                            return Err("请先停止连接、状态接收或当前操作，再核对识别服务");
+                        }
+                        let result=media.recognizer_point(session,&request)?;
+                        if switching{
+                            inbox.end();
+                            session.inventory.end();
+                            tell(&view,media.state());
+                        }
+                        return Ok(result);
+                    }
                     if matches!(cmd,"equipment_prepare"|"equipment_check"){
                         if before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch(){
                             return Err("请先结束双机连接、按键观察或助手任务");

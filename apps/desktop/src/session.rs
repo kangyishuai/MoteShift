@@ -207,6 +207,10 @@ impl Session {
             |(start, end)| json!({"start":start,"end":end,"edit":self.edit.to_string()}),
         )
     }
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn invalidate_import(&mut self) {
+        self.import = None;
+    }
     pub fn cancel_correction(&mut self) {
         self.correction = None;
     }
@@ -292,8 +296,19 @@ impl Session {
         };
         let pending = if masked_view { Vec::new() } else { pending };
         let asr = (!masked_view && !self.no_retention()).then(|| service_status(prefs));
+        let point = if masked_view || self.no_retention() {
+            Value::Null
+        } else {
+            match self.store.recognizer_point(revision) {
+                Ok(Some(v)) => {
+                    json!({"stamp":v.stamp,"id":v.service.as_ref().map(|s|&s.id), "allowed":v.service.as_ref().is_some_and(|v|v.transfer_url(prefs.boundary).is_ok())})
+                }
+                Ok(None) => Value::Null,
+                Err(_) => json!({"unavailable":true}),
+            }
+        };
         Ok(
-            json!({"revision":if masked_view{0}else{self.revision},"preferences":prefs,"asrStatus":asr,
+            json!({"revision":if masked_view{0}else{self.revision},"preferences":prefs,"asrStatus":asr,"recognizerPoint":point,
             "restoredSelection":if masked_view||self.no_retention(){Value::Null}else{self.restored_selection()},
             "blocked":pending,"edit":if masked_view{"0".into()}else{self.edit.to_string()},"undo":self.undo.is_some()&&!masked_view&&!self.no_retention(),"draft":if masked_view {""}else{&self.scratch},
             "inventory":self.inventory.generation().to_string(),"locked":masked_view,"private":self.no_retention(),"enforced":self.listed(),"platform":std::env::consts::OS,

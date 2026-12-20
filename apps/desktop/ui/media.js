@@ -24,7 +24,7 @@ function mediaRows(){
             const locate=s.original&&!s.adopted&&s.span?btn('findSource',s.span.selected?'定位原选区':'回到全文','note','quiet chip',data):'';
             const adopt=s.text&&!s.adopted&&!s.group?btn('adopt',s.moved?'核对去向':s.original?'核对改写':'添加到草稿','plus','chip',data):s.adopted?badge('已采用','good'):'';
             return (s.group?groupActions(s):'')+'<article class="panel inset stack"><div class="spread"><strong>第 '+h(s.order)+' 段</strong><small>'+h(s.service)+'</small></div>'+
-                (s.moved&&!s.adopted?'<p class="alert">原去向 · '+h(s.intended)+'，当前去向已变。</p>':'')+before+body+risk+timeInfo(s.time)+'<div class="actions">'+adopt+locate+takeControls(s,data)+(s.retry?btn('retryAudio',s.deferred?'确认识别':'重新识别','refresh','chip',data):'')+
+                (s.moved&&!s.adopted?'<p class="alert">原去向 · '+h(s.intended)+'，当前去向已变。</p>':'')+before+body+risk+timeInfo(s.time)+'<div class="actions">'+adopt+savePointButton(s)+locate+takeControls(s,data)+(s.retry?btn('retryAudio',s.deferred?'确认识别':'重新识别','refresh','chip',data):'')+
                 btn(s.retaking?'cancelRetake':'discardAudio',s.retaking?'取消重说':s.text||s.error?'移除':'取消此段','close','quiet chip',data)+'</div></article>';
         }).join('')+'</section>';
 }

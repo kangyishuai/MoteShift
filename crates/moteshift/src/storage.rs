@@ -1,7 +1,9 @@
 //! Transactional, per-user storage. Settings restore never rewrites the operation journal.
 
+mod recovery;
 use crate::config::{Preferences, Service};
 use moteshift_core::agent::{Conversation, Evidence, Intent, Journal, Operation};
+pub use recovery::RecognizerPoint;
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::path::Path;
 use std::time::Duration;
@@ -175,6 +177,15 @@ impl Store {
 
     /// Keep exactly one portable backup. A stale editor must reload instead of overwriting.
     pub fn save(&mut self, revision: u64, next: &Preferences) -> Result<u64> {
+        self.save_configuration(revision, next, None)
+    }
+
+    fn save_configuration(
+        &mut self,
+        revision: u64,
+        next: &Preferences,
+        point: Option<&str>,
+    ) -> Result<u64> {
         next.validate()?;
         let (rev, active) = self.settings()?;
         if rev != revision {
@@ -203,6 +214,7 @@ impl Store {
         if changed != 1 {
             return Err(BUSY);
         }
+        recovery::reconcile(&txn, &active, next, point)?;
         if !realtime.is_empty() {
             let profiles = serde_json::to_string(&realtime).map_err(|_| PERSIST)?;
             txn.execute_batch("CREATE TABLE IF NOT EXISTS live_profiles(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL);").map_err(|_|PERSIST)?;
