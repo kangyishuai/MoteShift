@@ -3,6 +3,7 @@ mod battery;
 mod computer;
 mod destination;
 mod diagnostics;
+mod dictionary;
 mod editor;
 pub use editor::EditorEvent;
 mod equipment;
@@ -149,6 +150,7 @@ pub struct Media {
     mics: Option<computer::Menu>,
     versions: updates::Versions,
     inspection: equipment::Inspection,
+    dictionary: Option<dictionary::Pending>,
     destination: destination::Destination,
     book: Book,
     preview: Option<Review>,
@@ -245,6 +247,7 @@ impl Media {
             .chain(self.reports.deadline())
             .chain(self.versions.deadline())
             .chain(self.inspection.deadline())
+            .chain(self.dictionary_deadline())
             .chain(self.narration.deadline())
             .chain(self.live.deadline())
             .chain(self.editor.deadline())
@@ -280,6 +283,7 @@ impl Media {
         self.reports.expire(session, &self.gate);
         self.versions.expire(session);
         self.inspection.expire(session);
+        self.expire_dictionary(session);
         self.narration.expire(session, self.destination_number());
         self.live.expire(session, self.destination_number());
         self.editor.expire(session, self.destination_number());
@@ -375,6 +379,7 @@ impl Media {
         self.gate.revoke();
         self.stop_probe(None);
         self.versions.stop();
+        self.dictionary = None;
         self.reports = diagnostics::Reports::default();
         s.invalidate_import();
     }
@@ -469,6 +474,7 @@ impl Media {
         }
         self.reports = diagnostics::Reports::default();
         self.versions.stop();
+        self.dictionary = None;
         self.inspection.stop();
         let _ = self.narration.stop(session, true);
         self.leave_destination(session);

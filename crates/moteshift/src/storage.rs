@@ -138,7 +138,7 @@ impl Store {
             })
             .map_err(|_| BROKEN)?;
         // Stored documents must be complete. Defaults are for explicit imports only.
-        let raw: serde_json::Value = serde_json::from_str(&s).map_err(|_| BROKEN)?;
+        let raw = crate::response::parse(s.as_bytes()).ok_or(BROKEN)?;
         let required = serde_json::to_value(Preferences::default()).map_err(|_| BROKEN)?;
         if !required
             .as_object()
@@ -148,7 +148,7 @@ impl Store {
         {
             return Err(BROKEN);
         }
-        let mut state: Preferences = serde_json::from_str(&s).map_err(|_| BROKEN)?;
+        let mut state: Preferences = serde_json::from_value(raw).map_err(|_| BROKEN)?;
         if state.services.iter().any(Service::is_realtime) {
             return Err(BROKEN);
         }
