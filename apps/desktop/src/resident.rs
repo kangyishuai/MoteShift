@@ -294,7 +294,7 @@ impl Policy {
 /// ends both processes. A crash requires a local unlock, never auto-relaunch.
 pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
     let mut trial = if mode == Some("--split-cycle-test") {
-        Some(Trial::new(std::env::args().nth(2))?)
+        Some(Trial::new(std::env::args().skip(2))?)
     } else {
         None
     };

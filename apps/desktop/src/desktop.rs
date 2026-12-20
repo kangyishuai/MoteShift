@@ -821,6 +821,12 @@ fn status_hook() {
     }
 }
 
+// A worker exiting for a different view generation (or before its hidden
+// self-test reports success) is not evidence of a completed measurement.
+fn worker_completed(generation: u64, ready: Option<u64>, inspect: bool, verified: u8) -> bool {
+    generation != 0 && ready == Some(generation) && (!inspect || verified == 2)
+}
+
 pub fn launch() -> Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--status-hook")) {
         status_hook();
@@ -844,7 +850,7 @@ pub fn launch() -> Result<()> {
         return Ok(());
     }
     let mut trial = if mode.as_deref() == Some("--cycle-test") {
-        Some(crate::idle::Trial::new(std::env::args().nth(2))?)
+        Some(crate::idle::Trial::new(std::env::args().skip(2))?)
     } else {
         None
     };
@@ -893,6 +899,7 @@ pub fn launch() -> Result<()> {
     // A synthetic worker exercises the production close path with pending IPC.
     let inspect_close = worker_test && std::env::args().nth(2).as_deref() == Some("--verify-close");
     let mut verified_closes = 0u8;
+    let mut worker_ready = None;
     let event_loop = EventLoopBuilder::<Message>::with_user_event().build();
     #[cfg(target_os = "macos")]
     let mut event_loop = event_loop;
@@ -1043,7 +1050,9 @@ pub fn launch() -> Result<()> {
             guard.take();
             primary.take();
             if testing {let _=std::fs::remove_dir_all(&dir);}
-            if retire&&(!inspect_close||verified_closes==2){std::process::exit(resident::IDLE);}
+            if retire&&(!worker_test||worker_completed(generation,worker_ready,inspect_close,verified_closes)){
+                std::process::exit(resident::IDLE);
+            }
             if testing {std::process::exit(outcome);}
             return;
         }
@@ -1170,6 +1179,9 @@ pub fn launch() -> Result<()> {
             }
             Event::WindowEvent{window_id,event:WindowEvent::CloseRequested,..}
                 if view.as_ref().is_some_and(|v|v.window.id()==window_id)=>{
+                if worker_test && worker_ready!=Some(generation) {
+                    *flow=ControlFlow::ExitWithCode(1);return;
+                }
                 if hold_temporary_input(&view,session){closing=None;return;}
                 inbox.end();
                 closing=Some(generation);
@@ -1493,6 +1505,8 @@ pub fn launch() -> Result<()> {
                             return;
                         }
                         if worker_test{
+                            if worker_ready==Some(epoch){*flow=ControlFlow::ExitWithCode(1);return;}
+                            worker_ready=Some(epoch);
                             closing=Some(epoch);
                             if proxy.send_event(Message::FinishClose(epoch)).is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
                             if inspect_close&&verified_closes<2{
@@ -2230,6 +2244,19 @@ pub fn launch() -> Result<()> {
 #[cfg(test)]
 mod local_settings_tests {
     use super::*;
+    #[test]
+    fn a_clean_close_without_this_workers_ready_signal_never_counts() {
+        // Acquiring the process grant and closing an empty view is not
+        // sufficient. Every inspect-close recreation needs a fresh mount.
+        assert!(!worker_completed(1, None, false, 0));
+        assert!(!worker_completed(2, Some(1), false, 0));
+        assert!(!worker_completed(0, Some(0), false, 0));
+        assert!(worker_completed(1, Some(1), false, 0));
+        assert!(!worker_completed(1, Some(1), true, 0));
+        assert!(!worker_completed(2, Some(2), true, 1));
+        assert!(!worker_completed(3, Some(2), true, 2));
+        assert!(worker_completed(3, Some(3), true, 2));
+    }
     #[test]
     fn retired_jobs_do_not_interrupt_a_check_or_start_audio() {
         for old in [

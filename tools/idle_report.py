@@ -36,10 +36,27 @@ def counter(n: object) -> bool:
     return type(n) is int and 0 <= n < 2**64
 
 
+def sample(row, stage, index, metric, previous_cpu, previous_ms):
+    if not isinstance(row, dict) or row.keys() != FIELDS or row["host_only"] is not True:
+        raise ValueError("expected only host counters")
+    if row["metric"] not in METRICS or metric is not None and row["metric"] != metric:
+        raise ValueError("host memory measure changed")
+    metric = row["metric"]
+    if (row["stage"] != stage or row["views_closed"] != index
+            or any(not counter(row[k]) for k in ("views_closed", "private_bytes", "resident_bytes",
+                                                 "cpu_us", "elapsed_ms"))
+            or not row["private_bytes"] or not row["resident_bytes"]):
+        raise ValueError("invalid sample, phase or cycle number")
+    cpu, ms, idle = row["cpu_us"], row["elapsed_ms"], row["idle_ms"]
+    if cpu < previous_cpu or ms < previous_ms:
+        raise ValueError("host clock or CPU counter moved backwards")
+    return metric, cpu, ms, idle
+
+
 def trial(rows: list[dict], *, light: bool, seconds: int) -> dict:
-    if type(seconds) is not int or seconds not in CHECKPOINTS:
-        raise ValueError("use a documented checkpoint")
-    required = [s for s in CHECKPOINTS if s <= seconds]
+    if type(seconds) is not int or not CHECKPOINTS[0] <= seconds <= CHECKPOINTS[-1]:
+        raise ValueError("expected an idle period of 5 to 86400 seconds")
+    required = [s for s in CHECKPOINTS if s < seconds] + [seconds]
     phases = [("baseline", 0)]
     for i in range(CYCLES):
         if not light:
@@ -53,19 +70,7 @@ def trial(rows: list[dict], *, light: bool, seconds: int) -> dict:
     last = None
     samples = {}
     for row, (stage, index) in zip(rows, phases):
-        if not isinstance(row, dict) or row.keys() != FIELDS or row["host_only"] is not True:
-            raise ValueError("expected only host counters")
-        if row["metric"] not in METRICS or metric is not None and row["metric"] != metric:
-            raise ValueError("host memory measure changed")
-        metric = row["metric"]
-        if (row["stage"] != stage or row["views_closed"] != index
-                or any(not counter(row[k]) for k in ("views_closed", "private_bytes", "resident_bytes",
-                                                     "cpu_us", "elapsed_ms"))
-                or not row["private_bytes"] or not row["resident_bytes"]):
-            raise ValueError("invalid sample, phase or cycle number")
-        cpu, ms, idle = row["cpu_us"], row["elapsed_ms"], row["idle_ms"]
-        if cpu < previous_cpu or ms < previous_ms:
-            raise ValueError("host clock or CPU counter moved backwards")
+        metric, cpu, ms, idle = sample(row, stage, index, metric, previous_cpu, previous_ms)
         previous_cpu, previous_ms = cpu, ms
         if stage in ("baseline", "open"):
             if idle is not None:
@@ -112,14 +117,79 @@ def compare(regular: list[dict], light: list[dict], seconds: int) -> dict:
     return {"regular": normal, "light": alternate}
 
 
+def reopen_trial(rows: list[dict], *, light: bool, seconds: int) -> dict:
+    """Require the original trial plus exactly one complete post-idle cycle."""
+    extra = 2 if light else 3
+    before, after = rows[:-extra], rows[-extra:]
+    result = trial(before, light=light, seconds=seconds)
+    previous_ms, previous_cpu = before[-1]["elapsed_ms"], before[-1]["cpu_us"]
+    extra_phases = [] if light else [("open", CYCLES)]
+    for row, (stage, index) in zip(after, [*extra_phases, ("closed", CYCLES + 1)]):
+        _, previous_cpu, previous_ms, idle = sample(row, stage, index, result["metric"], previous_cpu, previous_ms)
+        if stage == "open" and idle is not None:
+            raise ValueError("extra open cannot be idle")
+        if stage == "closed" and (not counter(idle) or idle > previous_ms):
+            raise ValueError("invalid final close")
+    marker = after[-1]
+    if (not isinstance(marker, dict) or marker.keys() != {"stage", "views_closed", "host_only", "intervals_us"}
+            or marker["stage"] != "reopened" or marker["host_only"] is not True
+            or not counter(marker["views_closed"]) or marker["views_closed"] != CYCLES + 1):
+        raise ValueError("missing post-idle confirmation")
+    intervals = marker["intervals_us"]
+    if not isinstance(intervals, list) or len(intervals) != CYCLES:
+        raise ValueError("expected every complete cycle after initial launch")
+
+    closes = [row for row in rows[:-1] if row["stage"] == "closed"]
+    opens = [row for row in rows[:-1] if row["stage"] == "open"]
+    previous_end = (closes[0]["elapsed_ms"] - closes[0]["idle_ms"]) * 1000
+    durations = []
+    for i, pair in enumerate(intervals, 1):
+        if not isinstance(pair, list) or len(pair) != 2 or not all(counter(n) for n in pair):
+            raise ValueError("expected start and finish in microseconds")
+        start, end = pair
+        # Millisecond counters truncate independently. The first end is
+        # reconstructed from two such counters. Every later pair is exact.
+        if (start - previous_end < (348000 if i == 1 else 350000) or end <= start
+                or start // 1000 < closes[i - 1]["elapsed_ms"]):
+            raise ValueError("invalid opening interval")
+        if abs(end // 1000 - (closes[i]["elapsed_ms"] - closes[i]["idle_ms"])) > 2:
+            raise ValueError("different close origin")
+        if not light and not start // 1000 <= opens[i]["elapsed_ms"] <= end // 1000:
+            raise ValueError("open sample outside measured cycle")
+        if i == CYCLES:
+            waited = start - previous_end
+            if waited // 1000000 != seconds or start // 1000 < before[-1]["elapsed_ms"]:
+                raise ValueError("reopening does not follow the final idle checkpoint")
+        durations.append(end - start)
+        previous_end = end
+    controls = sorted(durations[:-1])
+    result["reopen"] = {
+        "total_closes": CYCLES + 1, "controls": len(controls),
+        "control_min_ms": controls[0] / 1000, "control_median_ms": controls[len(controls) // 2] / 1000,
+        "control_max_ms": controls[-1] / 1000, "actual_idle_ms": waited / 1000,
+        "post_idle_cycle_ms": durations[-1] / 1000,
+    }
+    return result
+
+
+def compare_reopens(regular: list[dict], light: list[dict], seconds: int) -> dict:
+    normal = reopen_trial(regular, light=False, seconds=seconds)
+    alternate = reopen_trial(light, light=True, seconds=seconds)
+    if normal["metric"] != alternate["metric"]:
+        raise ValueError("incompatible memory measures")
+    return {"regular": normal, "light": alternate}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("regular", type=Path, help="stdout from --cycle-test")
     parser.add_argument("light", type=Path, help="stdout from --split-cycle-test")
-    parser.add_argument("--seconds", type=int, choices=CHECKPOINTS, default=60)
+    parser.add_argument("--seconds", type=int, default=60, help="requested idle time from 5 to 86400 seconds")
+    parser.add_argument("--reopen", action="store_true", help="require and measure one extra post-idle cycle")
     args = parser.parse_args()
     try:
-        print(json.dumps(compare(load(args.regular), load(args.light), args.seconds), indent=2))
+        inspect = compare_reopens if args.reopen else compare
+        print(json.dumps(inspect(load(args.regular), load(args.light), args.seconds), indent=2))
     except (OSError, ValueError, TypeError, RecursionError):
         print("Cannot verify both host trials. Check modes, fields, counters and idle checkpoints.",
               file=sys.stderr)

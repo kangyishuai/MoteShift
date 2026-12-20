@@ -1,0 +1,130 @@
+"""Synthetic clocks only. The 31st close must be observed, never inferred."""
+
+import copy
+from pathlib import Path
+import unittest
+
+from tools import idle_report as report
+
+
+def fixture(light):
+    def measurement(stage, n, ms, idle=None):
+        return dict(stage=stage, host_only=True, views_closed=n, elapsed_ms=ms, idle_ms=idle,
+                    metric="physical-footprint", cpu_us=ms, private_bytes=5000, resident_bytes=6000)
+    rows = [measurement("baseline", 0, 10)]
+    windows = []
+    for n in range(1, 31):
+        end = n * 700
+        if n > 1:
+            windows.append([(end - 350) * 1000, end * 1000])
+        if not light:
+            rows.append(measurement("open", n - 1, end - 10))
+        rows.append(measurement("closed", n, end, 0))
+    rows.append(measurement("idle", 30, 26000, 5000))
+    if not light:
+        rows.append(measurement("open", 30, 26630))
+    rows.append(measurement("closed", 31, 26640, 0))
+    windows.append([26040000, 26640000])
+    rows.append(dict(stage="reopened", host_only=True, views_closed=31, intervals_us=windows))
+    return rows
+
+
+class ReopenReport(unittest.TestCase):
+    def test_published_short_trials_have_exactly_one_reopen_each(self):
+        root = Path(__file__).resolve().parents[1] / "docs/verification"
+        data = report.compare_reopens(report.load(root / "reopen-regular.jsonl"),
+                                      report.load(root / "reopen-light.jsonl"), 10)
+        for name, control, idle, after in [
+            ("regular", 421.339, 10099.452, 468.598), ("light", 646.098, 10001.395, 629.407),
+        ]:
+            x = data[name]["reopen"]
+            self.assertEqual((x["total_closes"], x["controls"]), (31, 29))
+            self.assertEqual((x["control_median_ms"], x["actual_idle_ms"], x["post_idle_cycle_ms"]),
+                             (control, idle, after))
+
+    def test_one_full_reopen_not_a_repeated_initial_launch(self):
+        regular, light = fixture(False), fixture(True)
+        results = report.compare_reopens(regular, light, 5)
+        for result in results.values():
+            self.assertEqual(result["closed"], 30)
+            self.assertEqual(result["reopen"], dict(
+                controls=29, total_closes=31, control_min_ms=350, control_median_ms=350, control_max_ms=350,
+                actual_idle_ms=5040, post_idle_cycle_ms=600))
+        with self.assertRaises(ValueError):
+            report.compare(regular, light, 5)
+        with self.assertRaises(ValueError):
+            report.compare_reopens(light, regular, 5)
+
+    def test_refuse_extra_or_missing_cycle_and_untimed_markers(self):
+        for light, n in [(True, 2), (False, 3)]:
+            rows = fixture(light)
+            prefix = rows[:-n]
+            self.assertEqual(report.trial(prefix, light=light, seconds=5)["closed"], 30)
+            for invalid in [prefix, rows[:-1], rows[1:], rows[:-2] + rows[-1:],
+                            rows[:-1] + rows[-2:], rows + rows[-1:], rows[:-1] + [None]]:
+                with self.assertRaises(ValueError):
+                    report.reopen_trial(invalid, light=light, seconds=5)
+            for field, value in [("stage", "closed"), ("views_closed", 30), ("views_closed", 31.0),
+                                 ("host_only", 1), ("detail", "unexpected"),
+                                 ("intervals_us", None), ("intervals_us", rows[-1]["intervals_us"][1:])]:
+                with self.subTest(field=field, light=light), self.assertRaises(ValueError):
+                    report.reopen_trial(rows[:-1] + [{**rows[-1], field: value}], light=light, seconds=5)
+
+    def test_clock_contradictions_or_changed_metric_in_last_cycle(self):
+        regular = fixture(False)
+        for index, change in [
+            (-3, {"idle_ms": 0}), (-3, {"elapsed_ms": 26001}), (-3, {"views_closed": 31}),
+            (-2, {"idle_ms": True}), (-2, {"elapsed_ms": 26650}), (-2, {"idle_ms": 50}),
+            (-2, {"stage": "idle"}), (-2, {"views_closed": 30}), (-2, {"cpu_us": 10}),
+            (-2, {"metric": "private-commit"}), (-2, {"note": "unexpected"}), (-2, {"host_only": False}),
+        ]:
+            rows = copy.deepcopy(regular)
+            rows[index].update(change)
+            with self.subTest(index=index, change=change), self.assertRaises(ValueError):
+                report.reopen_trial(rows, light=False, seconds=5)
+        light = [dict(row, metric="private-commit") for row in fixture(True)[:-1]] + fixture(True)[-1:]
+        with self.assertRaises(ValueError):
+            report.compare_reopens(regular, light, 5)
+
+    def test_intervals_must_agree_with_the_observed_closes_and_idle_period(self):
+        for i, replacement in [(0, [710000, 1400000]), (0, [1050000, 1405000]),
+                               (2, [None, 2800000]), (2, [True, 2800000]), (3, [0]), (4, "none"),
+                               (5, [4899999, 4900000]), (-1, [25999999, 26640000]),
+                               (-1, [26640000, 26640000]), (-1, [26640001, 26640000]),
+                               (-1, [26040000, 26640000, 0]), (-1, [26040000, 2 ** 64])]:
+            rows = fixture(False)
+            rows[-1]["intervals_us"][i] = replacement
+            with self.subTest(i=i, value=replacement), self.assertRaises(ValueError):
+                report.reopen_trial(rows, light=False, seconds=5)
+
+    def test_cannot_open_while_previous_close_measurement_is_still_running(self):
+        for light in (False, True):
+            rows = fixture(light)
+            closed = next(r for r in rows if r["stage"] == "closed")
+            closed.update(elapsed_ms=1200, idle_ms=500)
+            with self.assertRaises(ValueError):
+                report.reopen_trial(rows, light=light, seconds=5)
+
+    def test_use_the_actual_requested_final_checkpoint(self):
+        for light in (False, True):
+            rows = fixture(light)
+            index = next(i for i, row in enumerate(rows) if row["stage"] == "idle")
+            extra = dict(rows[index], elapsed_ms=31000, idle_ms=10000, cpu_us=31000)
+            for row in rows[index + 1:-1]:
+                row["elapsed_ms"] += 5000
+                row["cpu_us"] += 5000
+            rows[-1]["intervals_us"][-1] = [31040000, 31640000]
+            rows.insert(index + 1, extra)
+            result = report.reopen_trial(rows, light=light, seconds=10)
+            self.assertEqual(result["reopen"]["actual_idle_ms"], 10040)
+            self.assertEqual(list(result["idle"]), ["5", "10"])
+            for tip in [4, 9, 11, 86401, True, 10.0]:
+                with self.assertRaises(ValueError):
+                    report.reopen_trial(rows, light=light, seconds=tip)
+
+    def test_reopening_a_second_late_cannot_stand_in_for_a_timely_open(self):
+        rows = fixture(True)
+        rows[-2]["elapsed_ms"] += 1000
+        rows[-1]["intervals_us"][-1] = [27000000, 27640000]
+        with self.assertRaises(ValueError):
+            report.reopen_trial(rows, light=True, seconds=5)
