@@ -41,6 +41,8 @@
 
 ### 2. Claude Code，先区分录完与发出
 
+轻遥的[单次状态查询](../decisions/0017-claude-status.md)只采用完整编号唯一匹配的状态。官方[会话列表说明](https://code.claude.com/docs/en/agent-view#list-sessions-as-json)区分交互进程、后台任务和不同等待原因。状态不能替代原始消息的处理回执。
+
 - [CLI 参考](https://code.claude.com/docs/en/cli-reference)说明续聊、后台连接和桌面入口。[Hooks](https://code.claude.com/docs/en/hooks)适合收取受控任务的通知。会话列表不能代替向某个运行进程发命令的通道。
 - [SDK 用户输入](https://code.claude.com/docs/en/agent-sdk/user-input)及[TypeScript 参考](https://code.claude.com/docs/en/agent-sdk/typescript)区分普通问答与尚需授权的工具。使用本方持有的流式交互，按请求标识原样回填选项。其他策略已处理的工具不一定进入回调。中断返回后还需确认是否留有队列消息。
 - [原生听写说明](https://code.claude.com/docs/en/voice-dictation)写得很具体。按住空格依赖终端重复事件，可能有预热，模拟一次按下和松开未必有效。默认按住松开插入文字，开启 autoSubmit 会改变行为。点击模式再次点击后足够长的转写会自动提交。声音送往 Anthropic，本地麦克风和登录条件适用。SSH、云会话限制要单验。[桌面语音通话](https://code.claude.com/docs/en/desktop)属于另外一种交互。

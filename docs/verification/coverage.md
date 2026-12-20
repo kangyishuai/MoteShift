@@ -78,9 +78,9 @@
 | E02 | 有限 | [打开应用或核对已开窗口](../../apps/desktop/ui/task-window.js) | 核对未安装、重名、多个实例与真实置顶结果 | T19 |
 | E03 | 有限 | [OpenCode 临时勾选、核对 Codex 最近一轮](../decisions/0007-assistants.md) | 问题可能变化。答复、审批和中断仍回原助手处理 | T21 T22 T23 T24 |
 | E04 | 有限 | [核对本机会话与工作目录后受限入队](../../crates/moteshift/src/codex.rs) | 实际代理、会话和费用待单独验证 | T20 T21 T24 |
-| E05 | 有限 | [手动登记、提示和窗口定位](../engineering/activity.md) | 未验证实际 Claude 会话或终端标签 | T20 |
+| E05 | 有限 | [窗口定位与本机活跃列表状态核对](../decisions/0017-claude-status.md) | 完整编号、可信程序和兼容版本，实际宿主未验。不控制会话 | T20 |
 | E06 | 有限 | [手动登记、已开窗口和兼容钩子提示](../engineering/activity.md) | 未直接控制 DeepSeek Harness 或执行 ACP 操作 | T20 T24 |
-| E07 | 有限 | [五类助手限时提示与单条 Codex 状态查询](../../apps/desktop/src/inbox.rs) | 部分宿主需适配器，未验证真实事件覆盖率 | T19 T25 |
+| E07 | 有限 | [五类助手限时提示、Codex 与 Claude Code 状态查询](../../apps/desktop/src/inbox.rs) | 部分宿主需适配器，未验证真实事件覆盖率 | T19 T25 |
 | E08 | 有限 | [OpenCode V2 按会话核对并切换模型或档位](../engineering/opencode.md) | 实际步骤模型仍未知，其他宿主需手动配置 | T14 T19 T24 |
 
 ## F　双机互联

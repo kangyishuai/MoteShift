@@ -1,5 +1,8 @@
 //! Only the platform crate crosses the C ABI. No borrowed pointer is retained.
-//! Calls must originate on the platform UI thread. Callbacks only enqueue owned data.
+//! UI operations originate on the UI thread. Callbacks enqueue owned data.
+//! The child-pipe reader is a separate worker-only API.
+mod pipe;
+pub use pipe::read_pipe;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod abi {

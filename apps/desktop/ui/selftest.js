@@ -294,6 +294,10 @@ async function checkLocalView(){
     board=list;page='agents';render();
     check(!$('.task-list b b')&&$('.task-list b')?.textContent===item.title,'escape');
     const key=taskKey(list.items[0]);
+    const sampleClaude={id:'one',provider:'claude',claude:{info:{host:'interactive',state:'approval'},until:performance.now()+5000}};
+    check(claudeLine(sampleClaude).includes('等待权限决定')&&!claudeLine({...sampleClaude,provider:'codex'}),'claude-label');
+    sampleClaude.claude.until=0;check(!claudeLine(sampleClaude),'claude-expiry');
+    check(!claudeWarning({claudeProgram:'<img src=x>'}).includes('<img'),'claude-text-only');
     await denied('task_probe',{...key,confirmed:true});
     for(const type of ['task_window_begin','task_window_list','task_window_review','task_window_focus'])await denied(type,{...key,config:state.revision,confirmed:true});
     check(!taskChoice({kind:'terminal',app:'X',title:'<img src=x>'}).includes('<img'),'window-title-text-only');
@@ -305,7 +309,7 @@ async function checkLocalView(){
     check(acceptedTwice===1&&!dom.dialog.open,'dialog-only-once');
     for(const keyName of ['task_view_forms','task_answer','task_approve'])await denied(keyName,{...key,identity:'old',confirmed:true});
     await denied('task_interrupt',{...key,confirmed:true,token:'old'});
-    for(const action of ['status','probe','queue','check','turn','forms'])await denied('task_prepare',{...key,action});
+    for(const action of ['status','probe','queue','check','turn','forms','claude_status'])await denied('task_prepare',{...key,action});
     const seen={provider:'codex',runtime:{info:{state:'both'},until:performance.now()+1000}};
     check(runtimeText(seen).includes('答复和审批'),'runtime-summary');
     seen.runtime.until=0;

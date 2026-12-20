@@ -1609,6 +1609,7 @@ dependencies = [
  "libc",
  "mdns-sd",
  "moteshift-core",
+ "moteshift-platform",
  "rcgen",
  "ring",
  "rusqlite",
@@ -1652,6 +1653,7 @@ name = "moteshift-platform"
 version = "0.0.0"
 dependencies = [
  "cc",
+ "libc",
 ]
 
 [[package]]

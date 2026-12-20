@@ -5,6 +5,7 @@ pub mod storage;
 pub mod text;
 pub mod updates;
 
+pub mod claude;
 pub mod codex;
 pub mod opencode;
 mod response;

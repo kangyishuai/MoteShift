@@ -214,6 +214,7 @@ impl Inbox {
         };
         let expires = gate.deadline();
         self.permit = Some(Permit {
+            claude: None,
             task,
             gate,
             view: s.view,

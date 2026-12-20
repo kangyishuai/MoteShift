@@ -52,3 +52,6 @@ version = "1.8"
 
 [target.'cfg(unix)'.dependencies.libc]
 version = "0.2.191"
+
+[dev-dependencies]
+moteshift-platform = { path = "../moteshift-platform" }
