@@ -135,6 +135,11 @@ function guideLocation(k){
 async function openSystemSetting(key){
     if(!document.hasFocus()||state.locked)throw Error('请回到轻遥前台');
     const mac=state.platform==='macos';
+    if(mac&&key==='show_app'){
+        if(state.private)throw Error('请先退出隐私模式');
+        await api('help',{key});
+        return;
+    }
     const destinations=mac?{pairing:'系统设置 → 蓝牙',bluetooth:'隐私与安全性 → 蓝牙',accessibility:'隐私与安全性 → 辅助功能',
         microphone:'隐私与安全性 → 麦克风',read:'隐私与安全性 → 输入监控'}:
         {pairing:'设置 → 蓝牙和设备',bluetooth:'设置 → 蓝牙和设备',microphone:'设置 → 隐私和安全性 → 麦克风'};

@@ -532,6 +532,9 @@ dialog:has(#layoutTrial,#practice,#keyReportPreview) .dialog-body>.stack{padding
 
 dialog:has(#practice,#keyReportPreview){max-width:min(94vw,42rem)}
 #keyOverview p{margin:.35rem 0 0}
+#practiceAccess{gap:.42rem}
+dialog:has(#practice) .dialog-body>.stack{gap:.73rem}
+#practiceAccess:not([hidden])~#keyCounts :is(th,td){padding-block:.25rem}
 #keyReportPreview pre{padding:1rem;background:var(--input);border:1px solid var(--line);border-radius:12px;max-height:17rem;user-select:text}
 .keyCounts th,.keyCounts td{overflow-wrap:anywhere}
 .keyCounts td:last-child{text-align:left;width:36%;padding-left:.7rem}

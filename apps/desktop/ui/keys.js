@@ -1,5 +1,5 @@
 // Separate counters: foreground key events are never proof of HID source.
-let checkRun=null,checkSerial=0,shortcut='off',releaseBlocked=false;
+let checkRun=null,checkSerial=0,shortcut='off',releaseBlocked=false,practiceRelease=null;
 const keyOrder=['up','down','left','right','ok','back','home','menu','voice','volumeUp','volumeDown','tv'];
 const osKeys=()=>state.platform==='macos'?'Control + Shift + ':'Ctrl + Shift + ';
 function keySettings(){
@@ -52,6 +52,23 @@ function practiceOverview(){
         '<p class="small">'+h(advice)+'</p>'+(flags.length?'<p class="small">'+h(flags.join(' · '))+'</p>':'')+
         (mismatched.length&&!hid.active?'<p class="small">两列次数不同 · '+h(mismatched.map(k=>positionNames[k]).join('、'))+'。不能据此推断漏键或按键隔离。</p>':'');
 }
+function needsKeyAccess(){
+    return state.platform==='macos'&&device.matched&&device.read===false&&!state.private&&!state.locked;
+}
+function practiceAvailability(run){
+    const hint=$('#practiceAccess'),action=$('#practiceAction');
+    const limited=needsKeyAccess()&&!run.hid?.active&&!releaseBlocked;
+    const busy=!!run.waiting||!!practiceRelease;
+    hint.hidden=!limited;
+    $('#keyOverview').hidden=limited&&!run.hid;
+    for(const b of hint.querySelectorAll('button'))b.disabled=busy;
+    action.textContent=releaseBlocked?'请先退出轻遥':practiceRelease?'正在确认停止':run.hid?.active?'停止并查看':
+        limited?'重新检查权限':run.hid?'重新验键':'只读核对遥控器';
+    action.disabled=releaseBlocked||busy||!!run.hid?.uncertain||(!run.hid?.active&&(!device.matched||state.private||state.locked));
+    const preview=$('#practiceReport');
+    preview.hidden=limited||releaseBlocked||!run.hid?.reviewable||run.hid.active||!!run.hid.uncertain||run.generation!==inventoryVersion;
+    preview.disabled=busy;
+}
 function refreshPractice(){
     if(!checkRun||!$('#practice'))return;
     const hid=checkRun.hid,key=checkRun.last;
@@ -61,12 +78,7 @@ function refreshPractice(){
     $('#practiceKey').textContent=key?positionNames[key]:hid&&!hid.active?'本轮已停止':'请轻按方向键';
     $('#practiceHint').textContent=checkRun.hint;
     $('#deviceHint').textContent=(hid?.label||'仅观察窗口')+(raw?.duration!=null?' · 最近一次按住 '+raw.duration+' 毫秒':'');
-    const b=$('#practiceAction');
-    b.textContent=releaseBlocked?'请先退出轻遥':hid?.active?'停止并查看':hid?'重新验键':'只读核对遥控器';
-    b.disabled=releaseBlocked||!!checkRun.waiting||!!hid?.uncertain||(!hid?.active&&(!device.matched||state.private||state.locked));
-    const preview=$('#practiceReport');
-    preview.hidden=releaseBlocked||!hid?.reviewable||hid.active||!!hid.uncertain||checkRun.generation!==inventoryVersion;
-    preview.disabled=!!checkRun.waiting;
+    practiceAvailability(checkRun);
 }
 function windowPractice(row,down,repeat){
     if(down){
@@ -78,9 +90,21 @@ function windowPractice(row,down,repeat){
 function observePractice(e,down){
     if(!checkRun||!$('#practice'))return false;
     if(e.key==='Escape'){e.preventDefault();if(down)dismiss();return true;}
-    if(checkRun.hid&&!checkRun.hid.active)return false;
     const key=e.key==='Enter'?'ok':keyMap[e.code];
     if(!key)return false;
+    const held=checkRun.ignore??=new Set();
+    if(held.has(key)||['start','stop','ending','discard'].includes(checkRun.waiting?.kind)){
+        e.preventDefault();e.stopPropagation();
+        if(down)held.add(key);else held.delete(key);
+        return true;
+    }
+    if(checkRun.hid&&!checkRun.hid.active||checkRun.navigation?.has(key)){
+        // The stopped table remains navigable, but the held press belongs
+        // to navigation until its release. Do not attach it to a new trial.
+        const held=checkRun.navigation??=new Set();
+        if(down)held.add(key);else held.delete(key);
+        return false;
+    }
     e.preventDefault();e.stopPropagation();
     const row=checkRun.window[key]??={held:false,pairs:0,press:0,repeats:0,orphan:0};
     windowPractice(row,down,e.repeat);
@@ -91,10 +115,27 @@ function observePractice(e,down){
 function practiceEvent(data){
     if(data?.uncertain){releaseBlocked=true;notify('未确认释放遥控器，请退出轻遥',true);refreshPractice();}
     const run=checkRun;
-    if(!run||!dom.dialog.open||run.waiting?.kind==='discard'||!$('#practice')||data?.type!=='practice'||data.run!==run.id||
-        run.generation!==inventoryVersion||!data.epoch||!Number.isSafeInteger(data.sequence)||data.sequence<0)return;
+    if(!run||!dom.dialog.open||run.waiting?.kind==='discard'||!$('#practice')||data?.type!=='practice'||
+        typeof data.epoch!=='string'||!data.epoch||!Number.isSafeInteger(data.sequence)||data.sequence<0||
+        typeof data.active!=='boolean'||!Array.isArray(data.rows)||!data.summary)return;
+    const start=run.waiting?.kind==='start'?run.waiting:null;
+    if(start){
+        if(data.run!==start.run||start.generation!==inventoryVersion)return;
+        if(!data.active&&!data.reviewable||data.uncertain){
+            void endFailedPractice(run,start);
+            return;
+        }
+        // An input update can precede the start reply. Change both columns
+        // once, on the first accepted observation, never on a button click.
+        clearTimeout(run.expiry);
+        run.id=start.run;run.generation=start.generation;run.window={};run.last=null;run.hid=null;
+        run.hint='设备已确认，窗口与遥控器分别计数。';
+        if($('#modalError'))$('#modalError').textContent='';
+    }
+    if(data.run!==run.id||run.generation!==inventoryVersion)return;
     const old=run.hid;
     if(old&&(old.epoch!==data.epoch||!old.active||data.sequence<=old.sequence))return;
+    const stopping=['stop','ending'].includes(run.waiting?.kind)?run.waiting.since:null;
     run.hid=data;
     if(!data.active||run.waiting?.kind==='start'){
         run.waiting=null;
@@ -104,26 +145,37 @@ function practiceEvent(data){
     if(data.key)run.last=data.key;else if(data.active)run.hint="仅计数，不触发自定义动作。";
     if(!data.active){
         if(data.uncertain){run.hint='未确认停止，请从托盘或菜单栏退出轻遥。';refreshPractice();return;}
-        for(const row of Object.values(run.window))row.held=false;
+        for(const [key,row] of Object.entries(run.window)){
+            if(row.held)(run.ignore??=new Set()).add(key);
+            row.held=false;
+        }
         run.hint='已停止计数。两列只比较完整按放。';
         clearTimeout(run.expiry);
         run.expiry=setTimeout(()=>{
             if(checkRun!==run||run.hid!==data)return;
             run.hid=null;run.window={};run.last=null;run.generation=null;run.hint='验键结果已过期。';
             refreshPractice();
-        },90000);
+        },Math.max(0,90000-(stopping==null?0:Math.max(0,performance.now()-stopping))));
     }
     refreshPractice();
 }
 function closePractice(){
     if(!checkRun)return;
     const run=checkRun;checkRun=null;clearTimeout(run.expiry);clearTimeout(run.timeout);
-    if(run.hid?.active||run.waiting){
-        api('practice_stop',{run:run.id,epoch:run.hid?.epoch,discard:true}).then(data=>{
-            if(data?.uncertain)notify('未确认释放遥控器，请退出轻遥',true);
-            else if(!checkRun)notify('只读核对已停止');
-        }).catch(()=>notify('未收到停止回执，请退出轻遥',true));
-    }else if(run.hid)api('practice_forget',{run:run.id,epoch:run.hid.epoch}).catch(()=>{});
+    const pending=['start','discard'].includes(run.waiting?.kind)?run.waiting:null;
+    if(run.hid?.active||pending){
+        const target=pending?.run??run.id;
+        const reply=api('practice_stop',{run:target,epoch:pending?pending.epoch:run.hid?.epoch,discard:true});
+        practiceRelease=reply;
+        reply.catch(()=>null).then(data=>{
+            if(practiceRelease===reply)practiceRelease=null;
+            if(data?.uncertain!==false){
+                releaseBlocked=true;notify('未确认释放遥控器，请退出轻遥',true);
+            }else if(!checkRun)notify('只读核对已停止');
+            refreshPractice();
+        });
+    }
+    if(run.hid&&!run.hid.active)api('practice_forget',{run:run.id,epoch:run.hid.epoch}).catch(()=>{});
 }
 async function reviewKeys(){
     const run=checkRun,hid=run?.hid,view=activeView,ctx=contextVersion,revision=state.revision;
@@ -174,6 +226,10 @@ function practice(){
         '<div class="spread key-trial"><div><b>设备核对</b><p id="deviceHint" class="small"></p></div><div class="actions">'+
         btn('observeKeys','只读核对遥控器','','chip','id="practiceAction"')+
         btn('keyReport','预览设备计数','note','chip','id="practiceReport" hidden')+'</div></div>'+
+        '<div id="practiceAccess" class="tip stack" hidden><b>仅窗口计数，普通键盘也会计入</b>'+
+        '<p class="small">这份轻遥缺少输入监控权限。把访达中选中的应用拖入「输入监控」，由你确认授权。离开窗口会清空本页计数。</p>'+
+        '<div class="actions">'+btn('help','在访达中显示轻遥','folder','chip','data-key="show_app"')+
+        btn('help','打开输入监控','right','chip','data-key="read"')+'</div></div>'+
         '<div id="keyOverview" class="tip"></div><div id="keyCounts"></div>'+
         '<p class="small">窗口与遥控器分别统计完整按放。设备观察最多 60 秒。点击停止后可单独预览设备计数。</p>',null,null);
     refreshPractice();$('#practice').focus();
@@ -181,7 +237,9 @@ function practice(){
 async function endFailedPractice(run,request){
     if(checkRun!==run||run.waiting!==request)return;
     clearTimeout(run.timeout);
-    const abort={kind:'discard'};
+    const previous=request.kind==='start'?run.hid:null;
+    const stopping=request.kind==='stop';
+    const abort={kind:stopping?'ending':'discard',run:request.run,epoch:request.epoch,since:request.since};
     run.waiting=abort;
     run.hint='核对中断，正在确认已停止…';refreshPractice();
     const now=()=>checkRun===run&&run.waiting===abort;
@@ -194,42 +252,89 @@ async function endFailedPractice(run,request){
     };
     run.timeout=setTimeout(uncertain,3500);
     try{
-        const end=await api('practice_stop',{run:run.id,epoch:run.hid?.epoch,discard:true});
+        // A lost Stop reply is different from closing a pending start.
+        // Request only the same run. The host returns the finished summary
+        // if already stopped, or ends that observation if it is still active.
+        const end=await api('practice_stop',{run:request.run,epoch:request.epoch,discard:!stopping});
         if(!now())return;
+        if(stopping&&end?.type==='practice'&&end.active===false){
+            practiceEvent(end);
+            if(!now())return;
+        }
         if(end?.uncertain!==false){uncertain();return;}
-        run.waiting=null;run.hid=null;run.generation=null;
-        run.hint='本次未完成，已确认停止。仅统计窗口事件。';
-        refreshPractice();
+        clearTimeout(run.timeout);
+        if(request.kind==='start'){
+            // If a start succeeded but its reply was lost, the host has
+            // already retired the prior report. Never extend its deadline.
+            if(previous&&run.hid===previous){
+                abort.kind='verify';
+                const retained=await api('practice_summary',{run:run.id,epoch:previous.epoch}).catch(()=>null);
+                if(!now())return;
+                if(run.hid===previous){
+                    previous.reviewable=previous.reviewable===true&&retained?.reviewable===true&&
+                        retained.type==='practice'&&retained.active===false&&!retained.uncertain&&
+                        retained.run===run.id&&retained.epoch===previous.epoch&&retained.sequence===previous.sequence&&
+                        run.generation===inventoryVersion;
+                }
+            }
+            run.hint=run.hid?'本次未开始，显示上一轮已停止的计数。':'未开始新一轮，保留原窗口计数。';
+        }else{
+            run.hid=null;run.generation=null;
+            run.hint='本次未完成，已确认停止。仅统计窗口事件。';
+        }
+        run.waiting=null;refreshPractice();
     }catch{uncertain();}
     finally{if(checkRun===run&&run.waiting==null)clearTimeout(run.timeout);}
+}
+async function recheckKeyAccess(run,afterFailure=false){
+    const request={kind:'check'};
+    run.waiting=request;refreshPractice();
+    try{
+        const current=await api('device');
+        if(checkRun!==run||run.waiting!==request||!document.hasFocus()||document.hidden||state.locked||state.private)return;
+        if(!acceptInventory(current))return;
+        paintInventory();
+        if(checkRun!==run)return;
+        if(needsKeyAccess())run.hint='还没有读键权限。窗口计数已保留。';
+        else if(!afterFailure)run.hint=device.matched?'可以开始新一轮。点击只读核对后再按键。':'请先核对连接。';
+    }catch{
+        if(checkRun===run)run.hint='未能核对权限，保留原有计数。';
+    }finally{
+        if(checkRun===run&&run.waiting===request){run.waiting=null;refreshPractice();}
+    }
 }
 function keyActions(){return {
     practice,keyReport:reviewKeys,
     observeKeys:async()=>{
-        const run=checkRun;if(!run||releaseBlocked||run.waiting||run.hid?.uncertain)return;
-        const stop=run.hid?.active;
-        if(!stop){
-            clearTimeout(run.expiry);
-            run.id=++checkSerial;run.generation=inventoryVersion;run.window={};run.last=null;run.hid=null;
-            run.hint='等待设备确认。窗口和遥控器分开计数。';
-        }
-        const request={kind:stop?'stop':'start'};
+        const run=checkRun;
+        if(!run||releaseBlocked||practiceRelease||run.waiting||run.hid?.uncertain)return;
+        const stop=!!run.hid?.active;
+        if($('#modalError'))$('#modalError').textContent='';
+        if(!stop&&needsKeyAccess())return recheckKeyAccess(run);
+        if(!stop&&(run.ignore?.size||run.navigation?.size||Object.values(run.window).some(v=>v.held)))
+            throw Error('请先松开当前按键，再开始新一轮。');
+        const request={kind:stop?'stop':'start',run:stop?run.id:++checkSerial,generation:inventoryVersion,
+            since:performance.now(),epoch:stop?run.hid.epoch:undefined};
+        if(!stop)run.hint='等待设备确认。确认开始后，两列会重新计数。';
         run.waiting=request;refreshPractice();
-        const valid=()=>checkRun===run&&run.waiting===request&&run.generation===inventoryVersion&&!!$('#practice');
-        run.timeout=setTimeout(()=>{if(valid())endFailedPractice(run,request);},5000);
+        const valid=()=>checkRun===run&&run.waiting===request&&request.generation===inventoryVersion&&!!$('#practice');
+        run.timeout=setTimeout(()=>{if(valid())void endFailedPractice(run,request);},5000);
         try{
-            const result=await api(stop?'practice_stop':'practice_start',{confirmed:true,run:run.id,epoch:run.hid?.epoch});
+            const result=await api(stop?'practice_stop':'practice_start',{confirmed:true,run:request.run,epoch:request.epoch});
             if(!valid())return;
             if(result?.type==='practice')practiceEvent(result);
             if(valid()&&stop&&!result?.uncertain){
-                const final=await api('practice_summary',{run:run.id,epoch:run.hid?.epoch});
+                const final=await api('practice_summary',{run:request.run,epoch:request.epoch});
                 if(valid()&&final)practiceEvent(final);
             }
             if(valid())await endFailedPractice(run,request);
         }catch(error){
             if(!valid())return;
             await endFailedPractice(run,request);
-            if(checkRun===run&&!run.hid?.uncertain)throw error;
+            if(checkRun===run&&!run.hid?.uncertain){
+                if(!stop&&state.platform==='macos'&&!run.waiting)await recheckKeyAccess(run,true);
+                if(checkRun===run&&!run.waiting&&!needsKeyAccess())throw error;
+            }
         }
     },
     shortcuts:()=>{
