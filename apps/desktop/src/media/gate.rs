@@ -181,6 +181,12 @@ impl Gate {
     pub fn incoming(&self, r: &serde_json::Value) {
         if matches!(
             r["type"].as_str(),
+            Some("ime_begin" | "ime_adopt" | "editor_begin")
+        ) {
+            self.invalidate(false, |p| p.service == "@history");
+        }
+        if matches!(
+            r["type"].as_str(),
             Some(
                 "voice_leave"
                     | "draft"
@@ -195,7 +201,7 @@ impl Gate {
             self.invalidate(false, |p| {
                 matches!(
                     p.service.as_str(),
-                    "@realtime" | "@stream-preview" | "@editor"
+                    "@realtime" | "@stream-preview" | "@editor" | "@history"
                 )
             });
         }
@@ -208,6 +214,12 @@ impl Gate {
             }),
             Some("hotwords_drop") => {
                 self.invalidate(false, |p| p.service == "@hotwords" && r["token"] == p.job)
+            }
+            Some("history_drop") => {
+                self.invalidate(false, |p| p.service == "@history" && r["token"] == p.job)
+            }
+            Some("history_open" | "history_save_review") => {
+                self.invalidate(false, |p| p.service == "@history")
             }
             Some("switch_list") => self.invalidate(false, |p| p.service == "@window-list"),
             Some("switch_drop") => self.invalidate(false, |p| {

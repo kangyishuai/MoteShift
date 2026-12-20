@@ -10,6 +10,7 @@ pub use editor::EditorEvent;
 mod equipment;
 pub use equipment::AudioReport;
 mod gate;
+mod history;
 mod hotwords;
 mod ime;
 mod launch;
@@ -153,6 +154,8 @@ pub struct Media {
     mics: Option<computer::Menu>,
     versions: updates::Versions,
     inspection: equipment::Inspection,
+    history: Option<history::Browser>,
+    next_purge: Option<Instant>,
     local_windows: Option<switcher::List>,
     backups: backup::Backups,
     dictionary: Option<dictionary::Pending>,
@@ -254,6 +257,7 @@ impl Media {
             .chain(self.reports.deadline())
             .chain(self.versions.deadline())
             .chain(self.inspection.deadline())
+            .chain(self.history_deadline())
             .chain(self.switch_deadline())
             .chain(self.backups.deadline())
             .chain(self.dictionary_deadline())
@@ -294,6 +298,7 @@ impl Media {
         self.reports.expire(session, &self.gate);
         self.versions.expire(session);
         self.inspection.expire(session);
+        self.expire_history(session);
         self.expire_switch(session);
         self.backups.expire(session);
         self.expire_dictionary(session);
@@ -397,6 +402,7 @@ impl Media {
         self.versions.stop();
         self.dictionary = None;
         self.word_review = None;
+        self.forget_history();
         self.clear_switch();
         self.backups = backup::Backups::default();
         self.reports = diagnostics::Reports::default();
@@ -498,6 +504,7 @@ impl Media {
         self.versions.stop();
         self.dictionary = None;
         self.word_review = None;
+        self.forget_history();
         self.clear_switch();
         self.backups = backup::Backups::default();
         self.launch = None;
@@ -1951,10 +1958,22 @@ mod rewrite_tests {
         session.snapshot()?;
         session.replace_draft("hiddenA chosen hiddenB".into(), false)?;
         let span = json!({"start":8,"end":14,"selected":true,"revision":session.revision,"edit":session.edit.to_string(),"text":"chosen"});
-        session.handle(&json!({"type":"remember","span":span}))?;
-        let list = session.handle(&json!({"type":"history"}))?;
-        let item = session.handle(&json!({"type":"restore_history","id":list[0][0]}))?;
-        assert_eq!(item["text"], "chosen");
+        let mut m = Media::default();
+        let mut r = json!({"type":"history_save_review","revision":session.revision,"edit":session.edit.to_string(),"span":span});
+        let plan = m.history_request(&mut session, &r)?;
+        assert_eq!(plan["proof"]["data"]["text"], "chosen");
+        r = json!({"type":"history_apply","token":plan["token"],"proof":plan["proof"],"revision":session.revision,"edit":session.edit.to_string(),"confirmed":true});
+        m.history_request(&mut session, &r)?;
+        assert!(m.history_request(&mut session, &r).is_err());
+        r = json!({"type":"history_open","revision":session.revision,"edit":session.edit.to_string()});
+        let list = m.history_request(&mut session, &r)?;
+        assert_eq!(list["list"]["total"], 1);
+        r["type"] = json!("history_detail");
+        r["id"] = list["list"]["items"][0]["id"].clone();
+        r["token"] = list["token"].clone();
+        let item = m.history_request(&mut session, &r)?;
+        assert_eq!(item["record"]["text"], "chosen");
+        assert!(!item.to_string().contains("hidden"));
         drop(session);
         std::fs::remove_dir_all(path).map_err(|_| "cleanup")
     }

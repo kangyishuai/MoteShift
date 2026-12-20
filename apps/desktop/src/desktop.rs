@@ -110,6 +110,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/switcher.js"),
     "\n",
+    include_str!("../ui/history.js"),
+    "\n",
     include_str!("../ui/backup.js"),
     "\n",
     include_str!("../ui/updates.js"),
@@ -138,6 +140,7 @@ enum LocalSettings {
     Equipment,
     Hotwords,
     VoiceOffer,
+    History,
     BackupRead,
     BackupWrite,
 }
@@ -150,6 +153,12 @@ impl LocalSettings {
             "workflow_default" => Some(Self::Workflow),
             "hotwords_preview" => Some(Self::Hotwords),
             "voice_offer" => Some(Self::VoiceOffer),
+            "history_open"
+            | "history_search"
+            | "history_save_review"
+            | "history_detail"
+            | "history_review"
+            | "history_apply" => Some(Self::History),
             "restore_choose" | "restore_preview" | "restore_page" | "restore_review"
             | "backup_export" => Some(Self::BackupRead),
             "restore_apply" => Some(Self::BackupWrite),
@@ -442,6 +451,7 @@ fn open_view(
                                 | "voice_offer_drop"
                                 | "dictionary_drop"
                                 | "restore_drop"
+                                | "history_drop"
                                 | "switch_drop"
                                 | "equipment_drop"
                                 | "battery_drop"
@@ -777,6 +787,9 @@ pub fn launch() -> Result<()> {
     let mut actions = crate::actions::Actions::default();
     let barrier = actions.control.clone();
     let mut media = Media::default();
+    if let Some(s) = owned_session.as_ref() {
+        media.sweep_history(s);
+    }
     let service_gate = media.gate.clone();
     let realtime_input = media.stream_ingress();
     let mut peer = crate::peer::Peer::default();
@@ -918,6 +931,7 @@ pub fn launch() -> Result<()> {
             peer.cancel.revoke();
             service_gate.revoke();
             session.inventory.end();
+            media.forget_history();
             media.clear_switch();
             inbox.abort.stop();
             if media.speech_active(){
@@ -966,6 +980,7 @@ pub fn launch() -> Result<()> {
         };
         if let Some(event)=media.stream_pulse(session)&&!session.private_context(){tell(&view,event);}
         if media.keep_playing(session)&&!session.private_context(){tell(&view,media.state());}
+        if let Some(event)=media.check_history(session){tell(&view,event);}
         if let Some(until) = media.deadline() {
             if Instant::now() >= until {
                 media.expire(session);
@@ -1495,6 +1510,17 @@ pub fn launch() -> Result<()> {
                     media.drop_words(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));return;
                 }
+                if cmd=="history_validate"{
+                    let answer=if cancelled||closing==Some(epoch)||service_epoch!=service_gate.epoch(){
+                        Err("历史查看已取消")
+                    }else{media.validate_history(session,&request)};
+                    tell(&view,match answer{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
+                    return;
+                }
+                if cmd=="history_drop"{
+                    media.drop_history(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));return;
+                }
                 if cmd=="switch_drop"{
                     media.drop_switch(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));return;
@@ -1565,6 +1591,11 @@ pub fn launch() -> Result<()> {
                         media.entered=service_epoch;
                         if action==LocalSettings::Hotwords{return media.review_words(session,&request);}
                         if action==LocalSettings::VoiceOffer{return media.offer_voice(session,&request);}
+                        if action==LocalSettings::History{
+                            let response=media.history_request(session,&request)?;
+                            if response["operation"]=="append"&&!session.private_context(){tell(&view,media.state());}
+                            return Ok(response);
+                        }
                         if action==LocalSettings::Equipment{
                             let notify=proxy.clone();
                             return media.inspect_audio(session,&request,move|reply|{let _=notify.send_event(Message::Equipment(reply));});
@@ -1919,6 +1950,12 @@ mod local_settings_tests {
             ("workflow_default", "", LocalSettings::Workflow),
             ("hotwords_preview", "", LocalSettings::Hotwords),
             ("voice_offer", "", LocalSettings::VoiceOffer),
+            ("history_open", "", LocalSettings::History),
+            ("history_search", "", LocalSettings::History),
+            ("history_save_review", "", LocalSettings::History),
+            ("history_detail", "", LocalSettings::History),
+            ("history_review", "", LocalSettings::History),
+            ("history_apply", "", LocalSettings::History),
             ("restore_choose", "", LocalSettings::BackupRead),
             ("restore_preview", "", LocalSettings::BackupRead),
             ("restore_page", "", LocalSettings::BackupRead),
@@ -1949,6 +1986,7 @@ mod local_settings_tests {
                                 LocalSettings::Equipment
                                     | LocalSettings::Remember
                                     | LocalSettings::Hotwords
+                                    | LocalSettings::History
                                     | LocalSettings::VoiceOffer
                                     | LocalSettings::BackupRead
                             ));

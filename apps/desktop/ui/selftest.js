@@ -21,6 +21,7 @@ async function checkLocalView(){
     }
     await checkDictionaryBridge(check,denied);
     await checkRestoreBridge(check,denied);
+    await checkHistoryBridge(check,denied);
     await checkFlows(check,denied);
     await denied('recognizer_point',{operation:'remember',confirmed:true,revision:state.revision});
     check(deviceKind(device)==='absent'&&deviceKind({})==='uncertain'&&deviceKind({matched:true,count:2})==='multiple','guide-device');
@@ -308,7 +309,7 @@ async function checkLocalView(){
     try{
         const a=native('voice_unlist',{list:'synthetic'}),b=native('voice_unlist',{list:'synthetic'});
         check(a===b,'voice-cancel-dedup');await a;
-        for(const cmd of ['voice_offer_drop','hotwords_drop','restore_drop','switch_drop']){
+        for(const cmd of ['voice_offer_drop','hotwords_drop','restore_drop','switch_drop','history_drop']){
             const release=native(cmd,{token:'synthetic'});
             check(release===native(cmd,{token:'synthetic'}),'voice-offer-dedup');
             await release;
@@ -731,4 +732,53 @@ function checkSwitchChoices(check){
     }
     check(distinctWindows(items).length===1,'pointer-same-title');
     check(windowCaption({...items[4],minimized:true}).includes('最小化'),'switch-minimized');
+}
+
+async function checkHistoryBridge(check,denied){
+    const start=state.preferences,prior=page;
+    const base=()=>({revision:state.revision,edit:state.edit});
+    await denied('history_open',base());
+    for(const type of ['history','restore_history','clear_history','remember'])await denied(type,{...base(),id:1});
+    state=await api('save',{revision:state.revision,preferences:{...start,history_minutes:5}});
+    const chosen='选区 🪶 <i>例</i>';
+    const input='前 '+chosen+' 后';
+    await api('draft',{...base(),before:state.draft,text:input});
+    state=await api('snapshot');page='voice';render();
+    $('#editor').setSelectionRange(2,2+chosen.length);
+    const span=editorSpan();
+    const save=await api('history_save_review',{...base(),span});
+    check(historyCheck({span,token:save.token},'save',save.proof)&&save.proof.data.text===chosen,'history-reviewed-selection');
+    const accept=review=>({...base(),confirmed:true,proof:review.proof,token:review.token});
+    const request=accept(save);
+    check((await api('history_apply',request)).operation==='save','history-saved');
+    await denied('history_apply',request);
+    let menu=await api('history_open',base());
+    const from=menu=>({...base(),token:menu.token});
+    check(historyListValid(menu.list,'',0)&&menu.list.total===1,'history-bounded');
+    const button=menu.list.items[0];
+    const item=await api('history_detail',{...from(menu),id:button.id});
+    const record=item.record;
+    check(historyRecordMatches(button,record)&&record.text===chosen&&!historyRecord(record).includes('<i>例</i>'),'history-body');
+    const focus={...from(menu),id:button.id,record};
+    const proof=await api('history_review',{...focus,operation:'copy'});
+    await denied('history_apply',accept(proof));
+    menu=await api('history_open',base());
+    const id=menu.list.items[0].id;
+    const selected=(await api('history_detail',{...from(menu),id})).record;
+    const reviewed=await api('history_review',{...from(menu),operation:'append',id,record:selected});
+    const append=accept(reviewed);
+    const changed=await api('history_apply',append);
+    check(changed.draft===input+'\n'+chosen&&changed.undo,'history-append');
+    await denied('history_apply',append);
+    state=await api('undo_draft',{edit:changed.edit,before:changed.draft});
+    check(state.draft===input,'history-undo');
+    const fresh=await api('history_open',base());
+    const erase=await api('history_review',{...from(fresh),operation:'clear',count:1});
+    check((await api('history_apply',accept(erase))).operation==='clear','history-clear');
+    const empty=await api('history_open',base());
+    check(empty.list.total===0,'history-confirmed-empty');
+    await api('history_drop',{token:empty.token});
+    await api('draft',{...base(),before:state.draft,text:''});
+    state=await api('save',{revision:state.revision,preferences:start});
+    page=prior;rememberedRange=null;badSelection=null;render();
 }

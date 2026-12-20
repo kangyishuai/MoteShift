@@ -17,7 +17,7 @@ let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
 const calls=new Map();
 const urgentAudio=new Map();
 function native(type,data={}){
-    const key=type==='voice_unlist'?data.list:type==='voice_cancel'?data.job:['live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop'].includes(type)?data.token:['task_command_drop','task_window_drop'].includes(type)?data.owner:null;
+    const key=type==='voice_unlist'?data.list:type==='voice_cancel'?data.job:['live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','history_drop'].includes(type)?data.token:['task_command_drop','task_window_drop'].includes(type)?data.owner:null;
     if(!key)return postNative(type,data,false);
     const id=type+'-'+key;
     if(urgentAudio.has(id))return urgentAudio.get(id);
@@ -29,9 +29,9 @@ function native(type,data={}){
 }
 const postNative=(type,data,retire)=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
-    const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
+    const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','history_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop'].includes(type);
     if(!retire&&!['practice_stop','routine_stop','player_stop','speech_stop','emergency','lock','task_abort'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
-    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
+    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:type.startsWith('history_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
     calls.set(id,{resolve,reject,timeout});
     window.ipc.postMessage(JSON.stringify({...data,inventory:inventoryVersion.toString(),type,seq:id}));
 });
@@ -62,6 +62,7 @@ window.moteReceive=payload=>{
         }
         return;
     }
+    if(payload.type==='historyEnded'||payload.type==='historyChecked'){historyNotice(payload);return;}
     if(payload.type==='inventoryChange'){inventoryChanged(payload);return;}
     if(payload.type==='editorReview'||payload.type==='editorDone'){editorNotice(payload);return;}
     if(payload.type==='audioReport'){equipmentReply(payload);return;}
@@ -91,7 +92,12 @@ window.moteReceive=payload=>{
         if(page!=='agents')api('snapshot').then(d=>{if(!state.locked&&!state.private){state.blocked=d.blocked;renderRail();}}).catch(report);
     }
 };
-async function api(type,data){return (await native(type,data)).data;}
+async function api(type,data){
+    const value=(await native(type,data)).data;
+    if(type==='snapshot'&&historySheet&&!protectHistory(value)&&
+        (!value||value.edit!==historySheet.edit||value.revision!==historySheet.revision))expireHistory(historySheet);
+    return value;
+}
 function btn(action,label,ico='',style='',attrs=''){
     return '<button type="button" data-action="'+action+'" class="'+style+'" '+attrs+'>'+(ico?icon(ico,18):'')+h(label)+'</button>';
 }
@@ -112,6 +118,7 @@ const empty=(name,title,description,actions='')=>'<div class="empty">'+tile(name
 const title=(name,sub,controls='')=>'<header><div><h1>'+h(name)+'</h1><p class="lead">'+h(sub)+'</p></div><div class="actions">'+controls+'</div></header>';
 function confirmDialog(name,body,accept,run,destructive=false,owner=null){
     if(windowMenu?.review)dropWindowPrompt();
+    if(historySheet&&owner!=='history')closeHistory();
     if(restoreView&&owner!=='restore')dropRestore();
     cancelPendingVoice();clearWordConsent();
     if(rehearsal&&owner!=='rehearsal')endRehearsal();
@@ -132,11 +139,11 @@ function confirmDialog(name,body,accept,run,destructive=false,owner=null){
     if(!dom.dialog.open)dom.dialog.showModal();
     newDialogFocus();
 }
-function dismiss(){dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
-dom.dialog.addEventListener('cancel',()=>{dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
+function dismiss(){closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();if(dom.dialog.open)dom.dialog.close();dialogCommit=null;}
+dom.dialog.addEventListener('cancel',()=>{closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();dropEquipment();if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();if(commandPanel)closeCommand();if(correctionPermit)dropCorrection();if(livePrompt)closeLivePrompt();if(computerPanel||micSheet)closeComputer();if(outputJob||speechPreview)dropSpeech();if(inputSession)endInput();});
 dom.dialog.addEventListener('close',()=>{
     if(dom.dialog.open)return;
-    dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();forgetFlowSheet();dropEquipment();
+    closeHistory();dropWindowPrompt();dropRestore();cancelPendingVoice();clearWordConsent();discardWords();forgetFlowSheet();dropEquipment();
     if(rehearsal)endRehearsal();if(taskWindow)forgetTaskWindow();if(batterySheet)closeBattery();if(editorShare)clearEditorShare();
     if(commandPanel)closeCommand();
     if(livePrompt)closeLivePrompt();
@@ -152,7 +159,7 @@ dom.dialog.addEventListener('close',()=>{
     if(peerReview){const grant=peerReview;peerReview='';peerApi('cancel_review',{grant}).catch(()=>{});}
     if(peerConfirm){const token=peerConfirm;peerConfirm='';peerApi('decline',{token}).catch(()=>{});}
     closePractice();dom.dialog.replaceChildren();dialogCommit=null;
-    delete actions.restoreText;
+    if(pendingRecall)queueMicrotask(syncRecalled);
     if(lastFocus?.isConnected)lastFocus.focus();else dom.page.focus({preventScroll:true});});
 function renderRail(){
     const link=key=>'<button class="nav" data-action="go" data-page="'+key+'" '+(page===key||page==='cable'&&key==='voice'||page==='players'&&key==='routines'||page==='pointer'&&key==='windows'?'aria-current="page"':'')+'>'+icon(key,19)+'<span>'+h(pages[key])+'</span>'+(key==='agents'&&state.blocked.length?'<span class="count">'+state.blocked.length+'</span>':'')+'</button>';
@@ -171,12 +178,13 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>state&&
 function cover(){
     endInventory();
     lastBindings=null;rememberedRange=null;badSelection=null;reconciliation=null;leaveLive();contextVersion++;dismiss();cancelGestures();
-    restorePending=null;restoreAttempt++;wordBrowser=null;pendingWords=null;activeView++;endWindowList();voiceStatus={phase:'idle'};hideBattery();delete actions.restoreText;
+    pendingRecall=null;restorePending=null;restoreAttempt++;wordBrowser=null;pendingWords=null;activeView++;endWindowList();voiceStatus={phase:'idle'};hideBattery();delete actions.restoreText;
     leaveCable();leavePointer();leavePlayers();clearRoutines();leaveLayer();keySource=null;peerClear();clearTasks();state.locked=true;state.draft='';
     render();
 }
 function render(){
-    if(state?.private||state?.locked){restorePending=null;restoreReload=false;}
+    if(state?.private||state?.locked){pendingRecall=null;restorePending=null;restoreReload=false;}
+    if(historySheet&&!historyCurrent(historySheet))dismiss();
     if(restoreView&&!restoreLive(restoreView))dismiss();
     if(equipment&&!equipmentCurrent(equipment))closeEquipment();
     if(wordSheet&&!validSheet(wordSheet))dismiss();
@@ -218,7 +226,7 @@ function go(key){
     dismiss();page=key;activeView++;
     render();dom.page.scrollTop=0;dom.page.focus({preventScroll:true});
     if(state.locked)return;
-    if(page==='voice'&&!state.private)api('voice_state').then(voiceEvent).catch(report);
+    if(page==='voice'&&!state.private){syncRecalled();api('voice_state').then(voiceEvent).catch(report);}
     if(page==='remote'&&!state.private)api('voice_state').then(voiceEvent).catch(report);
     if(page==='windows')listWindows().catch(report);
     if(page==='peer'&&peerReady())peerDo('state').catch(report);
@@ -324,7 +332,7 @@ function agents(){
 function voice(){
     const p=state.preferences;
     const live=liveControls(),excerpt=liveView();
-    return title('语音草稿','确认内容后再复制或改投。听写不会执行命令。',jump('cable','声音转接')+btn('history','历史','history')+btn('services','服务','settings'))+
+    return title('语音草稿','确认内容后再复制或改投。听写不会执行命令。',jump('cable','声音转接')+btn('history','历史','history','',state.private?'disabled':'')+btn('services','服务','settings'))+
         '<div class="stack"><section class="panel stack"><div class="voicebar">'+tile('wave')+'<div class="body"><h2 id="captureState">'+
         h(voiceStatus.label||'等待开始')+'</h2><div class="small" id="captureRoute">'+h(audioRoute())+'</div><div class="level"><i id="level" style="width:0"></i></div></div>'+
         '<div class="actions" id="captureButtons">'+mediaButtons()+'</div></div>'+
@@ -336,7 +344,7 @@ function voice(){
         (state.private?'<div class="alert">隐私模式已打开。暂停收音、外发、复制和历史记录。</div>':'')+'</section>'+
         '<div id="segments" '+(hasSegments()?'':'hidden')+'>'+mediaRows()+'</div>'+
         '<section class="panel stack"><div class="spread"><h2>编辑草稿</h2><div class="actions"><span id="charCount" class="small">'+[...state.draft].length+' 字</span>'+btn('startInput','用已有输入法','edit','chip',state.private?'disabled':'')+'</div></div>'+
-        area('editor',state.draft,'可以在这里手动输入，或接收听写结果…','class="editor" aria-label="编辑草稿" maxlength="16000"')+
+        area('editor',state.draft,'可以在这里手动输入，或接收听写结果…','class="editor" aria-label="编辑草稿"')+
         '<p class="small" id="selectionSize"></p>'+
         '<div class="actions">'+workflowControl()+
         btn('remember','保存历史','history','quiet',state.private?'disabled':'')+
@@ -473,19 +481,8 @@ const actions={
     },
     copy:async()=>{const span=editorSpan();await api('copy',{span});notify(span.selected?'已复制选区，未发送':'已复制全文，未发送');},
     clear:()=>confirmDialog('清空当前草稿','<p>已保存的历史记录不受影响。</p>','清空',()=>setDraft('',true),true),
-    remember:async()=>{const span=editorSpan();await api('remember',{span});notify(span.selected?'已将选区保存到本机历史':'已将全文保存到本机历史');},
-    history:async()=>{
-        const before=focusCycle,view=activeView;
-        const rows=await api('history');
-        if(!document.hasFocus()||state.private||state.locked||locking||before!==focusCycle||view!==activeView||dom.dialog.open)return;
-        const content=rows.length?'<div class="listbox">'+rows.map(([id,stamp,text],i)=>row('restoreText','note',new Date(stamp*1000).toLocaleString(),text.slice(0,80),'data-key="'+i+'"')).join('')+'</div>':
-            '<p>暂无记录。可在设置的隐私页面选择保留期限。</p>';
-        confirmDialog('本机历史',content+(rows.length?btn('forget','清空全部历史','trash','danger'):'')+btn('privacySettings','设置历史期限'),null,null);
-        const historyView=focusCycle;
-        actions.restoreText=async b=>{const row=rows[Number(b.dataset.key)];const restored=await api('restore_history',{id:row[0]});if(!dom.dialog.open||historyView!==focusCycle||view!==activeView||!document.hasFocus()||state.private||state.locked||!b.isConnected)return;dismiss();await setDraft(restored.text);};
-    },
+    ...historyActions(),
     privacySettings:()=>{tab='privacy';go('settings');},
-    forget:()=>confirmDialog('清空本机历史','<p>删除后无法从历史列表找回。</p>','清空历史',async()=>{await api('clear_history');notify('历史已清空');},true),
     correct:correctRange,reviewUp:()=>reviewPage(-1),reviewDown:()=>reviewPage(1),
     startInput,tapMic,offerEditor,viewBattery,checkInventory,followInventory,
     ...versionActions(),
@@ -512,6 +509,13 @@ document.addEventListener('input',e=>{
     if(e.target.tagName!=='SELECT')routineChange(e.target);
     if(e.target.id==='query')renderWindows();
     if(e.target.id==='editor'){
+        if(!fitsDraft(e.target.value)){
+            const pos=e.target.selectionStart;
+            e.target.value=state.draft.replace(/\r\n?/g,'\n');
+            e.target.setSelectionRange(pos,pos);
+            notify('草稿最多 64 KiB，不能含空字符。本次修改未保存，请缩短后重试。',true);
+            return;
+        }
         if(liveOwner)leaveLive();
         const before=state.draft,edit=state.edit;
         userEdit++;state.draft=e.target.value;selectionHint();
