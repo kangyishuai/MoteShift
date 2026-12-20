@@ -15,6 +15,10 @@ const guideTips={
     absent:'先到系统蓝牙设置配对 RC003。也可以跳过配对，先试试草稿和窗口切换。',
     uncertain:'设备列表或身份不完整。请检查蓝牙连接并重新检查，暂时可以用键盘和鼠标。'
 };
+function deviceAccessLabel(d,key){
+    const detail={microphone:d.microphoneAccess,read:d.eventAccess,bluetooth:d.radioAccess}[key];
+    return detail?accessLabel(detail):d[key]===true?'可用':d[key]===false?'未获许可或暂不可用':'尚未核对';
+}
 function checklist(data,d){
     const p=data.preferences,mac=data.platform==='macos',single=deviceKind(d)==='single',pc=p.microphone==='computer';
     const list=[];
@@ -31,23 +35,24 @@ function checklist(data,d){
         single?'查看键位':kind==='changed'?'重新检查':'蓝牙配对',single?'remote':kind==='changed'?'refresh':'pairing',single);
     if(single){
         const readMissing=mac&&d.read!==true;
-        add('前台按键',readMissing?'权限待核对':'待练习',
+        add('前台按键',readMissing?accessLabel(d.eventAccess):'待练习',
             readMissing?'读设备事件需要输入监控权限。普通窗口导航仍可以先试用。':'练习时分开统计窗口和遥控器。能收到按键不代表可以拦截原动作。',
             readMissing?'输入监控':'去练习',readMissing?'read':'practice');
     }
     if(pc&&!mac)add('电脑麦克风','权限未检测',
         '在语音草稿中准备听写时再列出可选设备。没有合适的输入时，可在系统的麦克风隐私设置中核对。','去语音草稿','voice');
-    else if(pc)add('电脑麦克风',d.microphone===true?'权限可用':'待核对',
+    else if(pc)add('电脑麦克风',d.microphone===true?'权限可用':accessLabel(d.microphoneAccess),
         '听写前选择具体的输入设备。未选定时不打开麦克风，不自动切换音源。',
         d.microphone===true?'查看音源':'麦克风设置',d.microphone===true?'general':'microphone',d.microphone===true);
     else{
         const permission=single&&mac&&d.bluetooth!==true;
-        add('遥控器麦克风',!single?'等待连接':permission?'蓝牙许可待核对':'待试用',
+        add('遥控器麦克风',!single?'等待连接':permission?'蓝牙 · '+accessLabel(d.radioAccess):'待试用',
             !single?'连接后再试，或在设置中手动改为电脑麦克风。':permission?
             '配对和允许轻遥使用蓝牙是两件事。第一次主动准备听写时，系统可能请求授权。':
             '先核对识别服务。之后在语音草稿页准备听写，看到提示再按住语音键。',
             permission?'蓝牙权限':'查看音源',permission?'bluetooth':'general');
     }
+    if(data.monitored)add('电脑音频设备','可选检查','单独确认后查看系统列出的输入和输出及默认格式。不打开录音或播放流。','核对设备','equipment');
     const service=p.services.find(v=>v.kind==='asr'&&v.id===p.selected.asr);
     if(!service||data.asrStatus==='missing')add('语音识别','未选择','选择一个识别服务。没有服务时仍可在本机手动编辑。','选择服务','services');
     else if(data.asrStatus==='blocked')add('语音识别','设置不匹配','核对服务地址、字段映射和处理范围。不会自动改用另一项服务。','检查设置','services');
@@ -98,12 +103,28 @@ async function guideNext(b){
     if(k==='refresh'){
         dom.dialog.querySelector('[data-action="accept"]')?.click();return;
     }
+    if(k==='equipment'){await offerAudioCheck();return;}
     if(k==='practice'){practice();return;}
-    if(['privacy','general','services'].includes(k)){
-        tab=k==='services'?'service':k;go('settings');return;
+    if(['privacy','general','services','remote','voice'].includes(k)){
+        guideLocation(k==='services'?'service':k);return;
     }
-    if(k==='remote'||k==='voice'){go(k);return;}
     await openSystemSetting(k);
+}
+function guideLocation(k){
+    const general=page==='settings'&&tab==='general'&&$('#mic');
+    if(general&&k==='general'){
+        lastFocus=general;dismiss();return;
+    }
+    const navigate=()=>{
+        if(['remote','voice','cable'].includes(k)){go(k);return;}
+        tab=k;go('settings');
+    };
+    const p=state.preferences;
+    if(general&&(general.value!==p.microphone||$('#theme').value!==p.theme||Number($('#scale').value)!==p.scale||$('#motion').checked!==p.reduce_motion)){
+        dropEquipment();
+        confirmDialog('离开通用设置','<p>当前音源或外观有未保存的修改。取消后可先保存，再打开其他页面。</p>',
+            '放弃更改并前往',navigate,true);
+    }else navigate();
 }
 async function openSystemSetting(key){
     if(!document.hasFocus()||state.locked)throw Error('请回到轻遥前台');

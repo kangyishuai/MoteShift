@@ -44,6 +44,31 @@ static NSDictionary *deviceFlags(NSUInteger n,BOOL matched,BOOL read,BOOL ax,BOO
              @"accessibility":msFlag(ax),@"bluetooth":msFlag(bluetooth),
              @"microphone":msFlag(mic),@"isolation":@NO,@"os":@"macOS"};
 }
+static NSString *microphoneAccess(AVAuthorizationStatus status) {
+    switch(status) {
+        case AVAuthorizationStatusAuthorized:return @"allowed";
+        case AVAuthorizationStatusNotDetermined:return @"undecided";
+        case AVAuthorizationStatusDenied:return @"denied";
+        case AVAuthorizationStatusRestricted:return @"restricted";
+        default:return @"unknown";
+    }
+}
+static NSString *radioAccess(CBManagerAuthorization status) {
+    switch(status) {
+        case CBManagerAuthorizationAllowedAlways:return @"allowed";
+        case CBManagerAuthorizationNotDetermined:return @"undecided";
+        case CBManagerAuthorizationDenied:return @"denied";
+        case CBManagerAuthorizationRestricted:return @"restricted";
+        default:return @"unknown";
+    }
+}
+static NSString *eventAccess(IOHIDAccessType status) {
+    switch(status) {
+        case kIOHIDAccessTypeGranted:return @"allowed";
+        case kIOHIDAccessTypeDenied:return @"denied";
+        default:return @"unknown";
+    }
+}
 static NSDictionary *deviceSummary(void) {
     NSSet *devices=remotes();
     BOOL matched=NO;
@@ -52,9 +77,14 @@ static NSDictionary *deviceSummary(void) {
         NSString *product=(__bridge NSString *)IOHIDDeviceGetProperty(hid,CFSTR("Product"));
         matched=[product isKindOfClass:NSString.class] && [product containsString:@"小米"] && [product containsString:@"遥控器"];
     }
-    NSMutableDictionary *status=[deviceFlags(devices.count,matched,canRead(),AXIsProcessTrusted(),
-        CBManager.authorization==CBManagerAuthorizationAllowedAlways,
-        [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]==AVAuthorizationStatusAuthorized) mutableCopy];
+    const AVAuthorizationStatus mic=[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    const CBManagerAuthorization ble=CBManager.authorization;
+    const IOHIDAccessType events=IOHIDCheckAccess(kIOHIDRequestTypeListenEvent);
+    NSMutableDictionary *status=[deviceFlags(devices.count,matched,events==kIOHIDAccessTypeGranted,AXIsProcessTrusted(),
+        ble==CBManagerAuthorizationAllowedAlways,mic==AVAuthorizationStatusAuthorized) mutableCopy];
+    status[@"microphoneAccess"]=microphoneAccess(mic);
+    status[@"radioAccess"]=radioAccess(ble);
+    status[@"eventAccess"]=eventAccess(events);
     status[@"inventory_complete"]=msFlag(devices!=nil);
     return status;
 }
@@ -246,6 +276,13 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     if([cmd isEqual:@"practiceStop"]){return practiceEnd(nil)?ok():fail(@"未确认释放，请退出轻遥");}
     if([cmd isEqual:@"ping"]){
         if(!signalTest())return fail(@"解码自测未通过");
+        if(![microphoneAccess(AVAuthorizationStatusNotDetermined) isEqual:@"undecided"]
+           ||![microphoneAccess(AVAuthorizationStatusDenied) isEqual:@"denied"]
+           ||![microphoneAccess(AVAuthorizationStatusAuthorized) isEqual:@"allowed"]
+           ||![radioAccess(CBManagerAuthorizationRestricted) isEqual:@"restricted"]
+           ||![radioAccess(CBManagerAuthorizationAllowedAlways) isEqual:@"allowed"]
+           ||![eventAccess(kIOHIDAccessTypeUnknown) isEqual:@"unknown"]
+           ||![eventAccess(kIOHIDAccessTypeDenied) isEqual:@"denied"])return fail(@"权限状态映射异常");
         return @{@"ok":@YES,@"example":deviceFlags(1,1!=0,0!=0,1==1,2==3,3>2),
             @"yes":msFlag(2>1),@"no":msFlag(!1)};
     }
@@ -262,6 +299,8 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
         if([cmd isEqual:@"keyStamp"])return @{@"instance":instance};
         return @{@"name":front.localizedName?:front.bundleIdentifier,@"identity":front.bundleIdentifier,@"instance":instance};
     }
+    if([cmd isEqual:@"audioAccess"])return @{@"microphone":microphoneAccess(
+        [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio])};
     if([cmd isEqual:@"device"])return deviceSummary();
     if([cmd isEqual:@"windows"]||[cmd isEqual:@"peerWindows"])return @{@"items":listWindows(r[@"private"])};
     if([cmd isEqual:@"peerPin"]||[cmd isEqual:@"peerFocus"])return sharedWindow(r,check);

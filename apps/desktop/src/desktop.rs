@@ -91,6 +91,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/diagnostics.js"),
     "\n",
+    include_str!("../ui/equipment.js"),
+    "\n",
     include_str!("../ui/guide.js"),
     "\n",
     include_str!("../ui/forms.js"),
@@ -134,6 +136,7 @@ enum Message {
     Realtime(crate::media::StreamEvent),
     Editor(crate::media::EditorEvent),
     Checked(crate::media::Checked),
+    Equipment(crate::media::AudioReport),
     Inbox(crate::inbox::Completion),
     Peer(Box<crate::peer::Envelope>),
 }
@@ -366,6 +369,7 @@ fn open_view(
                                 | "tts_drop"
                                 | "live_drop"
                                 | "editor_drop"
+                                | "equipment_drop"
                                 | "battery_drop"
                                 | "voice_unlist"
                                 | "ime_drop"
@@ -1358,6 +1362,11 @@ pub fn launch() -> Result<()> {
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
                     return;
                 }
+                if cmd=="equipment_drop"{
+                    media.drop_equipment(&request);
+                    tell(&view,json!({"seq":seq,"data":Value::Null}));
+                    return;
+                }
                 if cmd=="update_drop" {
                     media.drop_update(&request);
                     tell(&view,json!({"seq":seq,"data":Value::Null}));
@@ -1498,6 +1507,13 @@ pub fn launch() -> Result<()> {
                     }
                     media.entered=service_epoch;
                     media.speech_entered=speech_epoch;
+                    if matches!(cmd,"equipment_prepare"|"equipment_check"){
+                        if before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch(){
+                            return Err("请先结束双机连接、按键观察或助手任务");
+                        }
+                        let notify=proxy.clone();
+                        return media.inspect_audio(session,&request,move|reply|{let _=notify.send_event(Message::Equipment(reply));});
+                    }
                     if matches!(cmd,"battery_prepare"|"battery_read"){
                         if before||keys.deadline().is_some()||inbox.busy()||cancelled||service_epoch!=service_gate.epoch(){
                             return Err("请先结束双机、验键或助手任务");
@@ -1643,6 +1659,9 @@ pub fn launch() -> Result<()> {
             }
             Event::UserEvent(Message::Generated(reply))=>{
                 if media.generated(session,reply)&&!session.private_context(){tell(&view,media.state());}
+            }
+            Event::UserEvent(Message::Equipment(reply))=>{
+                if let Some(data)=media.audio_report(session,reply){tell(&view,data);}
             }
             Event::UserEvent(Message::Checked(reply))=>{
                 if let Some(data)=media.checked(session,reply){

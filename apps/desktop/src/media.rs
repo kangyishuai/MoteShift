@@ -5,6 +5,8 @@ mod destination;
 mod diagnostics;
 mod editor;
 pub use editor::EditorEvent;
+mod equipment;
+pub use equipment::AudioReport;
 mod gate;
 mod ime;
 mod narration;
@@ -143,6 +145,7 @@ pub struct Media {
     computer: Option<computer::Panel>,
     mics: Option<computer::Menu>,
     versions: updates::Versions,
+    inspection: equipment::Inspection,
     destination: destination::Destination,
     book: Book,
     preview: Option<Review>,
@@ -238,6 +241,7 @@ impl Media {
             .chain(self.destination.deadline())
             .chain(self.reports.deadline())
             .chain(self.versions.deadline())
+            .chain(self.inspection.deadline())
             .chain(self.narration.deadline())
             .chain(self.live.deadline())
             .chain(self.editor.deadline())
@@ -272,6 +276,7 @@ impl Media {
         }
         self.reports.expire(session, &self.gate);
         self.versions.expire(session);
+        self.inspection.expire(session);
         self.narration.expire(session, self.destination_number());
         self.live.expire(session, self.destination_number());
         self.editor.expire(session, self.destination_number());
@@ -361,6 +366,9 @@ impl Media {
     }
 
     pub fn needs_foreground(&self) -> bool {
+        self.inspection.deadline().is_some() || self.working_foreground()
+    }
+    fn working_foreground(&self) -> bool {
         self.battery_busy()
             || self.editor_busy()
             || self.capture.is_some()
@@ -411,6 +419,7 @@ impl Media {
         }
         self.reports = diagnostics::Reports::default();
         self.versions.stop();
+        self.inspection.stop();
         let _ = self.narration.stop(session, true);
         self.leave_destination(session);
         self.stop_probe(None);

@@ -25,6 +25,23 @@ async function checkLocalView(){
     showGuide();
     check(!!$('#guide [data-key=pairing]')&&!$('#guide [data-key=practice]'),'guide-action');
     dismiss();
+    await denied('equipment_prepare',{revision:state.revision});
+    await denied('equipment_check',{token:'closed',confirmed:true,revision:state.revision});
+    check(accessLabel('denied')==='已拒绝'&&accessLabel('undecided')==='尚未决定'&&deviceAccessLabel({radioAccess:'restricted'},'bluetooth')==='受系统限制','audio-permission');
+    const sampleDevice={name:'<img src=x>',kind:'virtual',format:{hz:48000,channels:2,sample:'I16'},repeated:true};
+    const sampleAudio=audioRows({status:'visible',items:[sampleDevice]},false);
+    check(sampleAudio.includes('重名')&&sampleAudio.includes('48 kHz · 2 声道 · I16')&&!sampleAudio.includes('<img'),'audio-equipment');
+    check(audioRows({status:'skipped',items:[sampleDevice]},true).includes('跳过输入')&&
+        !audioRows({status:'changed',items:[sampleDevice]},true).includes('48 kHz')&&
+        inspectFormat({...sampleDevice,format:{hz:1,channels:0}})==='默认格式未知','audio-change');
+    page='settings';tab='general';render();
+    const pickedMic=$('#mic'),oldValue=pickedMic.value;
+    pickedMic.value=oldValue==='remote'?'computer':'remote';
+    showGuide();guideLocation('general');
+    check(pickedMic===$('#mic')&&pickedMic.value!==oldValue&&!dom.dialog.open,'audio-preserve-settings');
+    showGuide();guideLocation('service');
+    check(dom.dialog.open&&$('#dialogTitle').textContent==='离开通用设置'&&$('#mic')===pickedMic,'audio-unsaved');
+    dismiss();
     await denied('help',{key:'pairing'});await denied('help',{key:'arbitrary'});
     page='settings';tab='data';render();
     check($('[data-action="updateOnline"]').disabled&&!$('[data-action="updateLocal"]').disabled,'manual-check');
