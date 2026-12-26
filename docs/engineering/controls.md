@@ -42,7 +42,7 @@
 
 Windows [同一进程同一类原始输入只能登记一个接收窗口](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerrawinputdevices)。轻遥不用窗口框架的原始鼠标、键盘事件，启动时立即[关闭这一路事件](https://docs.rs/tao/latest/tao/event_loop/enum.DeviceEventFilter.html)。普通窗口键盘事件、系统快捷键和设备列表变化通知各自保留。
 
-只读核对开始前直接查询[当前程序的登记](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getregisteredrawinputdevices)，不通过空缓冲区推断可用。核对设备后，临近登记时再确认没有其他接收方且仍在原前台窗口。状态不明则不接管。开始后必须复核登记确实属于这次前台观察。关闭时也只撤回本轮登记。程序内仍有占用时只练习窗口按键，设备组未确认时先检查连接。未确认释放时从托盘退出。
+只读核对开始前直接查询[当前程序的登记](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getregisteredrawinputdevices)，不通过空缓冲区推断可用。核对设备后，临近登记时再确认没有其他接收方且仍在原前台窗口。状态不明则不接管。开始后必须复核登记确实属于这次前台观察。关闭时也只撤回本轮登记。程序内仍有占用时只练习窗口按键，设备组未确认时先检查连接。Windows 可能在回读时省略设备通知标志。轻遥要求独立的设备变更监测已就绪，登记请求成功且接收窗口、类型和前台模式都匹配。若未确认释放，先松开按键，点「退出轻遥…」再点「停止并退出」，也可以从托盘退出。「关闭练习」只离开当前页面。
 
 ## Mac 读键权限
 

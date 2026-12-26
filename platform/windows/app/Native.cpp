@@ -319,13 +319,13 @@ JsonObject devices() {
 }
 
 #include "Voice.hpp"
-#include "Practice.hpp"
 #include "Launcher.hpp"
 #include "Players.hpp"
 #include "WindowShare.hpp"
 #include "Pointer.hpp"
 #include "WindowLife.hpp"
 #include "Compact.hpp"
+#include "Practice.hpp"
 #include "Switcher.hpp"
 
 namespace {

@@ -163,6 +163,9 @@ static JsonObject run(JsonObject const& request,Emitter callback){
 // invalidate a prior match, including an unrelated accessory.
 static HCMNOTIFICATION inventoryWatch{};
 static std::atomic<Emitter> inventoryEmit{nullptr};
+static bool inventoryReady(Emitter callback){
+    return callback&&inventoryWatch&&inventoryEmit.load()==callback;
+}
 static DWORD CALLBACK inventoryEvent(HCMNOTIFICATION,PVOID,CM_NOTIFY_ACTION action,PCM_NOTIFY_EVENT_DATA,DWORD) noexcept {
     if(action==CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL||action==CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL){
         constexpr char event[]=R"({"type":"inventoryChange"})";
