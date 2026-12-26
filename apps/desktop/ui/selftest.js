@@ -746,6 +746,67 @@ async function checkLocalView(){
     check(!pageControls({...pageGrant,textOnly:true})&&!pageControls({...pageGrant,textOnly:undefined})&&pageControls(pageGrant).includes('sendPage'),'peer-text-only');
     await denied('peer_page',{direction:'next',control:'round',revision:state.revision,confirmed:true});
     await denied('peer_prepare',{revision:state.revision});
+    await denied('peer_pair',{confirmed:true,mode:'join',revision:state.revision});
+    {
+        const saved={page,peers,cards,boundary:state.preferences.boundary,view:activeView,pending:peerStartPending,away:peerAway,read:lastPeerRead};
+        try{
+            page='peer';cards=['10.1.2.3','10.1.2.6'];peers={checked:true};state.preferences.boundary='lan';
+            peerAway=false;lastPeerRead=0n;
+            render();
+            check($('#pairSetup')&&['peerWait','peerJoin','peerInvite'].every(k=>$('#pairSetup [data-action="'+k+'"]')&&
+                typeof actions[k]==='function'),'pair-options');
+            $('#peerAlias').value='本机';$('#peerAddress').value='10.1.2.4';
+            const join=pairingFields('pair','join'),wait=pairingFields('pair','wait');
+            check(join.local===cards[0]&&join.name==='本机'&&join.mode==='join'&&!Object.hasOwn(join,'discover')&&
+                wait.mode==='wait'&&wait.remote===join.remote&&!pairingFields('invite'),'pair-explicit-role');
+            $('#peerAddress').value='10.1.2.5';
+            check(!sameOpening(wait,pairingFields('pair','wait')),'pair-address-changed');
+            $('#pairSetup details').open=true;
+            check(pairingFields('invite').discover===false&&!Object.hasOwn(pairingFields('invite'),'remote'),'open-separate');
+            $('#discovery').checked=true;$('#peerLocal').value=cards[1];
+            peerState({type:'peer',checked:true,interfaces:[...cards],observation:'1'});
+            check($('#peerLocal').value===cards[1]&&$('#peerAddress').value==='10.1.2.5'&&$('#peerAlias').value==='本机'&&
+                !$('#discovery').checked&&!$('#pairSetup details').open,'pair-refresh-local-fields');
+            activeView++;render();
+            check($('#peerAddress').value===''&&$('#peerLocal').value===cards[0],'pair-refresh-other-view');
+            peers={checked:true,offering:true,pairMode:'wait',local:join.local,remote:join.remote,mine:{name:'同名',print:'A'.repeat(64)}};
+            render();
+            check(!$('#peerAddress')&&!$('[data-action="peerExchange"]')&&!pairingFields('exchange'),'pair-wait-no-second-request');
+            peers={...peers,candidate:true,other:{name:'同名',print:'B'.repeat(64)}};
+            render();
+            check(!pairingFields('trust'),'pair-no-agreement');
+            $('#printsAgree').checked=true;
+            const proof=pairingFields('trust');
+            check(proof.mine===peers.mine.print&&proof.fingerprint===peers.other.print,'pair-two-full-prints');
+            for(const el of $$('#pairCards .fingerprint span:first-child')){
+                const savedText=el.textContent;
+                el.textContent='0000';check(!pairingFields('trust'),'pair-changed-print');el.textContent=savedText;
+            }
+            const attempts=[];
+            let rejectStart;
+            const delayed=startPeerAction('pair','already-active',activeView,kind=>{
+                attempts.push(kind);return new Promise((_,bad)=>{rejectStart=bad;});
+            });
+            const update={...peers,pairStart:'already-active',type:'peer',observation:'2'};
+            check(!acceptPairingEvent(update,false)&&peerStartPending==='already-active','pair-hidden-no-approval');
+            check(acceptPairingEvent({...update,pairStart:'other'},true)&&peerStartPending==='already-active','pair-wrong-start');
+            peerState(update);
+            check(lastPeerRead===2n&&!!peerStartPending===document.hidden,'pair-real-visibility');
+            check(acceptPairingEvent(update,true)&&!peerStartPending&&!!$('#pairCards'),'pair-host-event-before-ack');
+            peerStartPending='first';
+            rejectStart(Error('lost'));
+            await delayed;
+            check(attempts.join(',')==='pair'&&peerStartPending==='first','pair-old-error-after-new-attempt');
+            check(!currentPeerStart('other',activeView),'pair-unrelated-approval');
+            page='voice';
+            check(!currentPeerStart('first',activeView),'pair-left-before-reply');
+            page='peer';
+            check(!currentPeerStart('first',activeView+1),'pair-other-view');
+        }finally{
+            page=saved.page;peers=saved.peers;cards=saved.cards;peerStartPending=saved.pending;peerAway=saved.away;
+            activeView=saved.view;lastPeerRead=saved.read;state.preferences.boundary=saved.boundary;render();
+        }
+    }
     await denied('peer_preview',{review:true,revision:state.revision});
     await denied('peer_confirm',{confirmed:true,token:'never',revision:state.revision});
     await api('peer_decline',{token:'never'});

@@ -333,6 +333,9 @@ kbd{white-space:nowrap}
 .fingerprint{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));text-align:center;gap:.18rem;font-variant-numeric:tabular-nums;line-height:1.8;letter-spacing:.06em;font-size:.98rem;word-break:normal;overflow-wrap:anywhere}
 .peer-check{display:flex;flex-direction:row;align-items:center;gap:.65rem;cursor:pointer}
 .peer-check input{flex:none}
+.pair-options{border-top:1px solid var(--line);padding-top:.85rem}
+.pair-options>summary{color:var(--accent2);font-weight:560;cursor:pointer}
+.pair-options[open]>summary{margin-bottom:.65rem}
 .route-banner{margin-bottom:1rem;padding:.6rem 1rem;border-radius:12px;background:var(--soft);color:var(--accent2)}
 .route-banner svg{vertical-align:middle}
 .machine>div{min-width:0;overflow-wrap:anywhere}

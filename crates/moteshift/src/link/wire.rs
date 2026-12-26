@@ -344,7 +344,12 @@ pub fn exchange(
     card: &Card,
     switch: &Switch,
 ) -> Result<Candidate> {
-    let mut pipe = Pipe::new(connect(local, remote, INVITE, switch)?, switch, 4);
+    exchange_on(connect(local, remote, INVITE, switch)?, card, switch)
+}
+
+fn exchange_on(connection: TcpStream, card: &Card, switch: &Switch) -> Result<Candidate> {
+    switch.check()?;
+    let mut pipe = Pipe::new(connection, switch, 4);
     write_msg(&mut pipe, card, MAX_CARD)?;
     let response: Card = read_msg(&mut pipe, MAX_CARD)?;
     response.check()?;
@@ -583,6 +588,48 @@ mod port_tests {
         let left = Identity::create("left")?;
         let right = Identity::create("right")?.public();
         left.trust(right.clone(), &right.fingerprint()?)
+    }
+
+    #[test]
+    fn direct_introduction_needs_both_approvals_on_the_original_contacts() -> Result<()> {
+        let a = Identity::create("same")?;
+        let b = Identity::create("same")?;
+        let other = Identity::create("same")?;
+        let left = Switch::window(Duration::from_secs(5));
+        let right = Switch::window(Duration::from_secs(5));
+        let exchange = || -> Result<(Candidate, Candidate)> {
+            let (inbound, outbound) = crate::link::tests::sockets()?;
+            std::thread::scope(|scope| {
+                let reply =
+                    scope.spawn(|| answer(synthetic(inbound, true, &left), &a.public(), &left));
+                let request = exchange_on(outbound, &b.public(), &right);
+                Ok((reply.join().map_err(|_| IO)??.1, request?))
+            })
+        };
+        let a_print = a.public().fingerprint()?;
+        let b_print = b.public().fingerprint()?;
+        let (on_a, on_b) = exchange()?;
+        assert_eq!(on_a.card().fingerprint()?, b_print);
+        assert_eq!(on_b.card().fingerprint()?, a_print);
+        assert_eq!(
+            on_a.approve(&a, &left, &b_print)?.peer().fingerprint()?,
+            b_print
+        );
+        assert_eq!(
+            on_b.approve(&b, &right, &a_print)?.peer().fingerprint()?,
+            a_print
+        );
+        let (on_a, on_b) = exchange()?;
+        assert!(on_a.approve(&other, &left, &b_print).is_err());
+        assert!(on_b.approve(&b, &right, &b_print).is_err());
+        let (on_a, on_b) = exchange()?;
+        left.stop();
+        assert!(on_a.approve(&a, &left, &b_print).is_err());
+        assert!(
+            on_b.approve(&b, &Switch::window(Duration::from_secs(5)), &a_print)
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]

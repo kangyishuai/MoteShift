@@ -2,6 +2,7 @@
 //! No network listener, discovery, key generation or vault access at boot.
 mod letter;
 mod outgoing;
+mod pairing;
 use outgoing::Pending;
 mod roster;
 use crate::session::Session;
@@ -29,6 +30,7 @@ const WINDOW: Duration = Duration::from_secs(900);
 
 pub enum Event {
     Roster(roster::Notice),
+    Listening,
     Candidates(Vec<Ipv4Addr>),
     Offer(Ipv4Addr, Candidate),
     Error(&'static str),
@@ -42,6 +44,7 @@ pub struct Envelope(Switch, Event);
 type Notify = Arc<dyn Fn(Envelope) + Send + Sync + 'static>;
 
 struct Review {
+    epoch: u64,
     token: String,
     action: String,
     parameters: Value,
@@ -199,10 +202,13 @@ pub struct Peer {
     local: Option<Ipv4Addr>,
     remote: Option<Ipv4Addr>,
     checked: bool,
+    pair_unconfirmed: bool,
     pair: Option<Pair>,
     gate: Option<Switch>,
     config: u64,
     invitation: Option<Identity>,
+    pair_start: Option<String>,
+    pair_mode: Option<&'static str>,
     candidate: Option<Candidate>,
     nearby: Vec<Ipv4Addr>,
     receiver: Option<Grants>,
@@ -272,11 +278,11 @@ fn invitation(
     listener: Listener,
     ip: Ipv4Addr,
     card: link::Card,
-    discover: bool,
+    source: pairing::Invitation,
     gate: Switch,
     post: Notify,
 ) {
-    let announce = if discover && gate.check().is_ok() {
+    let announce = if source.discover() && gate.check().is_ok() {
         match Announcement::start(ip, &gate) {
             Ok(v) => Some(v),
             Err(e) => {
@@ -294,13 +300,22 @@ fn invitation(
                 transmit(Event::Candidates(found), &gate, &post);
             }
         }
-        match listener.poll(&gate, None) {
-            Ok(Some(raw)) => {
-                if let Ok((from, other)) = link::answer(raw, &card, &gate) {
+        let next = match source {
+            pairing::Invitation::From(peer) => listener.poll_from(&gate, peer),
+            pairing::Invitation::Open { .. } => listener.poll(&gate, None),
+        };
+        match next {
+            Ok(Some(raw)) => match link::answer(raw, &card, &gate) {
+                Ok((from, other)) => {
                     transmit(Event::Offer(from, other), &gate, &post);
                     break;
                 }
-            }
+                Err(e) if matches!(source, pairing::Invitation::From(_)) => {
+                    transmit(Event::Closed(e), &gate, &post);
+                    break;
+                }
+                Err(_) => {}
+            },
             Err(e) => {
                 transmit(Event::Closed(e), &gate, &post);
                 break;
@@ -383,6 +398,8 @@ impl Peer {
         self.listing = None;
         self.shared = None;
         self.invitation = None;
+        self.pair_start = None;
+        self.pair_mode = None;
         self.candidate = None;
         self.nearby.clear();
         self.clear_outbound();
@@ -490,6 +507,7 @@ impl Peer {
         let seconds = |until: Instant| until.saturating_duration_since(Instant::now()).as_secs();
         json!({"type":"peer","observation":self.observation.get().to_string(),"checked":self.checked,"paired":self.pair.is_some(),
             "local":self.local,"remote":self.remote,"offering":self.invitation.is_some(),
+            "pairUnconfirmed":self.pair_unconfirmed,"pairStart":self.pair_start,"pairMode":self.pair_mode,
             "mine":this.map(describe),"other":other.map(describe),"nearby":self.nearby,
             "candidate":offer.is_some(),"incoming":self.received.as_ref().filter(|_|self.gate().is_ok()).map(|p|json!({"token":p.token,"text":p.text})),
             "listing":self.listing.is_some(),"choices":self.selected.as_ref().filter(|_|self.scope==Scope::Reviewed).map(Selection::choices),"sharing":self.shared.as_ref().map(|v|&v.public),
@@ -561,9 +579,9 @@ impl Peer {
     }
 
     fn current(&self, s: &Session) -> bool {
-        active(s)
-            && self.config == s.revision
+        self.config == s.revision
             && s.store.settings().is_ok_and(|(v, _)| v == self.config)
+            && active(s)
     }
 
     // A full inbox may decline a second draft without discarding the first.
@@ -584,8 +602,19 @@ impl Peer {
         }
         match event {
             Event::Roster(notice) => self.roster_notice(s, &gate, notice),
+            Event::Listening => {
+                if self.invitation.is_none() || self.candidate.is_some() || !self.sending {
+                    return None;
+                }
+                self.sending = false;
+                self.status = if self.remote.is_some() {
+                    "只等待指定的电脑。请在另一端选择「主动配对」。"
+                } else {
+                    "等待对方连接。请在两分钟内完成配对。"
+                };
+            }
             Event::Candidates(list) => {
-                if self.invitation.is_none() || self.candidate.is_some() {
+                if self.invitation.is_none() || self.candidate.is_some() || self.remote.is_some() {
                     return None;
                 }
                 let n = self.nearby.len();
@@ -599,7 +628,7 @@ impl Peer {
                 }
             }
             Event::Offer(ip, card) => {
-                if self.invitation.is_none() || self.candidate.is_some() {
+                if !self.expects_offer(ip) {
                     return None;
                 }
                 self.sending = false;
@@ -724,43 +753,43 @@ impl Peer {
         if self.gate.is_some() {
             return Err("请先停止当前连接");
         }
-        let mut item = s.call(json!({"type":"vaultGet","slot":Pair::slot()}))?;
-        if item["missing"] == true {
-            self.pair = None;
-            self.status = "本机尚未配对";
-        } else {
-            let raw = item["value"].as_str().ok_or("系统配对记录不可用")?;
-            self.pair = Some(Pair::from_vault(raw)?);
-            item["value"] = Value::Null;
-            self.status = "已恢复配对，接收权限仍然关闭";
-        }
-        self.checked = true;
-        Ok(())
+        self.pair = None;
+        self.checked = false;
+        self.status = "尚未确认本机已有的配对，请重新检查";
+        self.restore_pair(s.call(json!({"type":"vaultGet","slot":Pair::slot()}))?)
     }
 
     fn set_pair(&mut self, s: &Session, r: &Value) -> Result<()> {
         confirm(r)?;
         let fingerprint = r["fingerprint"].as_str().ok_or(CHANGED)?;
+        self.trust_proof(r)?;
         if !self.current(s) || self.pair.is_some() || !self.checked {
             return Err(CHANGED);
         }
         let gate = self.gate()?.clone();
         let card = self.candidate.take().ok_or(CHANGED)?;
-        let agreed = card.approve(self.invitation.as_ref().ok_or(CHANGED)?, &gate, fingerprint)?;
-        let saved = agreed.seal_for_vault()?;
-        // Stop advertising before any credential manager prompt.
+        let approved = card.approve(self.invitation.as_ref().ok_or(CHANGED)?, &gate, fingerprint);
+        let saved = approved.and_then(|pair| pair.seal_for_vault().map(|data| (pair, data)));
+        // Stop advertising before any credential manager prompt. A failed
+        // confirmation cannot leave an invitation open for a second try.
+        let allowed = self.current(s) && self.cancel.commit_pairing(self.entered, &gate);
         self.stop(false);
-        s.call(json!({"type":"vaultSet","slot":Pair::slot(),"value":saved.as_str()}))?;
+        if !allowed {
+            return Err(CHANGED);
+        }
+        let (agreed, saved) = saved?;
+        self.pair_write(|| {
+            s.call(json!({"type":"vaultSet","slot":Pair::slot(),"value":saved.as_str()}))
+        })?;
         self.pair = Some(agreed);
-        self.checked = true;
         self.status = "本机已保存配对，对方也需确认。接收权限默认关闭。";
         Ok(())
     }
 
     fn refresh_allowed(&self, s: &Session, r: &Value) -> Result<()> {
-        if !active(s)
+        if r["revision"].as_u64() != Some(s.revision)
             || s.store.settings()?.0 != s.revision
-            || r["revision"].as_u64() != Some(s.revision)
+            || !active(s)
         {
             return Err(DISABLED);
         }
@@ -808,7 +837,13 @@ impl Peer {
             .review
             .take_if(|v| r["grant"] == v.token)
             .ok_or(CHANGED)?;
-        if v.deadline <= Instant::now()
+        // Forget revokes access itself at ingress. All other operations
+        // require exactly the same uninterrupted foreground authorization.
+        let required = v.epoch.checked_add(u64::from(action == "peer_forget"));
+        if required != Some(self.entered)
+            || self.entered == u64::MAX
+            || self.entered != self.cancel.epoch()
+            || v.deadline <= Instant::now()
             || v.revision != revision
             || v.action != action
             || r["confirmed"] != true
@@ -818,6 +853,10 @@ impl Peer {
         // Ignore all parameters supplied at redemption. Restore the frozen
         // operation exactly as it was presented for confirmation.
         let mut restored = v.parameters;
+        if matches!(action, "peer_invite" | "peer_pair" | "peer_exchange") {
+            // This consumed token only correlates the UI with a local event.
+            restored["pairStart"] = json!(v.token);
+        }
         restored["confirmed"] = json!(true);
         restored["revision"] = json!(revision);
         Ok(restored)
@@ -979,6 +1018,7 @@ impl Peer {
             if !matches!(
                 action,
                 "peer_invite"
+                    | "peer_pair"
                     | "peer_exchange"
                     | "peer_receive"
                     | "peer_focus"
@@ -994,7 +1034,9 @@ impl Peer {
             }
             if action != "peer_forget" {
                 self.refresh_allowed(s, r)?;
-            } else if s.call(json!({"type":"foreground"}))?["active"] != true {
+            } else if self.pair_unconfirmed
+                || s.call(json!({"type":"foreground"}))?["active"] != true
+            {
                 return Err(CHANGED);
             }
             let mut deadline = Instant::now() + Duration::from_secs(45);
@@ -1007,8 +1049,23 @@ impl Peer {
             if action == "peer_select" {
                 Scope::choose(&r["params"])?;
             }
+            match action {
+                "peer_pair" | "peer_invite" => {
+                    self.offer_plan(action, &r["params"])?;
+                }
+                "peer_exchange" | "peer_trust" => {
+                    if action == "peer_exchange" {
+                        self.exchange_target(&r["params"])?;
+                    } else {
+                        self.trust_proof(&r["params"])?;
+                    }
+                    deadline = deadline.min(self.gate()?.expires());
+                }
+                _ => {}
+            }
             let grant = token()?;
             self.review = Some(Review {
+                epoch: self.entered,
                 token: grant.clone(),
                 action: action.to_string(),
                 parameters: r["params"].clone(),
@@ -1042,6 +1099,7 @@ impl Peer {
         let r = if matches!(
             kind,
             "peer_invite"
+                | "peer_pair"
                 | "peer_exchange"
                 | "peer_receive"
                 | "peer_focus"
@@ -1056,13 +1114,12 @@ impl Peer {
             r
         };
         if kind == "peer_forget" {
-            if s.call(json!({"type":"foreground"}))?["active"] != true {
+            if self.pair_unconfirmed || s.call(json!({"type":"foreground"}))?["active"] != true {
                 return Err(CHANGED);
             }
             confirm(r)?;
             self.stop(true);
-            s.call(json!({"type":"vaultForget","slot":Pair::slot()}))?;
-            self.checked = true;
+            self.pair_write(|| s.call(json!({"type":"vaultForget","slot":Pair::slot()})))?;
             self.status = "本机身份和信任关系已删除。下次须重新配对。";
             return Ok(Some(self.state()));
         }
@@ -1119,46 +1176,8 @@ impl Peer {
                 state["interfaces"] = json!(link::interfaces()?);
                 return Ok(Some(state));
             }
-            "peer_invite" => {
-                confirm(r)?;
-                if !self.checked || self.pair.is_some() || self.gate.is_some() {
-                    return Err(CHANGED);
-                }
-                let ip = local(r)?;
-                let identity = Identity::create(r["name"].as_str().ok_or("请填本机别名")?)?;
-                let card = identity.public();
-                let discover = r["discover"] == true;
-                let gate = self.begin(s, ip, None, Duration::from_secs(120), false);
-                let listener = Listener::pairing(ip, &gate)?;
-                std::thread::Builder::new()
-                    .name("mote-pair".into())
-                    .spawn(move || invitation(listener, ip, card, discover, gate, post))
-                    .map_err(|_| "无法开启配对")?;
-                self.invitation = Some(identity);
-                self.status = "等待对方连接。请在两分钟内完成配对。";
-            }
-            "peer_exchange" => {
-                confirm(r)?;
-                if self.candidate.is_some() {
-                    return Err(CHANGED);
-                }
-                let card = self.invitation.as_ref().ok_or(CHANGED)?.public();
-                let from = self.local.ok_or(CHANGED)?;
-                let remote = addr(r, "remote")?;
-                let gate = self.gate()?.clone();
-                std::thread::Builder::new()
-                    .name("mote-invite".into())
-                    .spawn(move || {
-                        let event = match link::exchange(from, remote, &card, &gate) {
-                            Ok(c) => Event::Offer(remote, c),
-                            Err(e) => Event::Closed(e),
-                        };
-                        transmit(event, &gate, &post);
-                    })
-                    .map_err(|_| "无法发起配对")?;
-                self.sending = true;
-                self.status = "正在交换公开身份，请稍候";
-            }
+            "peer_invite" | "peer_pair" => self.start_pairing(kind, s, r, post)?,
+            "peer_exchange" => self.exchange_open(s, r, post)?,
             "peer_trust" => self.set_pair(s, r)?,
             "peer_receive" | "peer_select" => {
                 confirm(r)?;
@@ -1248,6 +1267,7 @@ mod tests {
     use super::*;
     fn proof() -> Review {
         Review {
+            epoch: 0,
             action: "peer_receive".into(),
             parameters: json!({"text":true,"pages":false}),
             revision: 4,
@@ -1463,6 +1483,17 @@ mod tests {
     }
 
     #[test]
+    fn an_unhandled_focus_loss_already_invalidates_a_review() {
+        let mut p = Peer::default();
+        p.review = Some(proof());
+        p.cancel.revoke();
+        // A fresh browser request after regaining focus cannot validate an old sheet.
+        p.entered = p.cancel.epoch();
+        let answer = json!({"grant":"once","confirmed":true});
+        assert!(p.authorize("peer_receive", &answer, 4).is_err());
+    }
+
+    #[test]
     fn required_grant_can_only_redeem_the_reviewed_operation() -> Result<()> {
         let mut p = Peer::default();
         p.review = Some(proof());
@@ -1503,6 +1534,9 @@ mod tests {
             "peer_windows",
             "peer_focus",
             "peer_review",
+            "peer_pair",
+            "peer_invite",
+            "peer_exchange",
             "peer_forget",
             "peer_receive",
             "peer_trust",

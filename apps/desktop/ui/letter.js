@@ -2,26 +2,27 @@
 // Acknowledging delivery to this inbox is independent from using its text.
 let letterView=null,letterPending=false,letterChecking=false,lastPeerRead=0n,peerAway=false;
 function rememberRoute(){
-    const form=$('#peerSetup'),active=document.activeElement;
+    const form=$('#peerSetup')||$('#pairSetup'),active=document.activeElement;
     if(!form||page!=='peer'||state.private||state.locked)return null;
     const address=$('#peerAddress'),local=$('#peerLocal');
     if(!address||!local)return null;
-    return {source:form.dataset.source,mine:form.dataset.mine,view:form.dataset.view,revision:form.dataset.revision,
+    return {pair:form.id==='pairSetup',alias:$('#peerAlias')?.value,source:form.dataset.source,mine:form.dataset.mine,view:form.dataset.view,revision:form.dataset.revision,
         ip:address.value,start:address.selectionStart,end:address.selectionEnd,local:local.value,
         text:$('#grantText')?.checked,pages:$('#grantPages')?.checked,
         focus:form.contains(active)?active.id:null,top:dom.page.scrollTop};
 }
 function restoreRoute(saved){
-    const form=$('#peerSetup');
-    if(!saved||!form||state.private||!saved.mine||!saved.source||
+    const form=saved?.pair?$('#pairSetup'):$('#peerSetup');
+    if(!saved||!form||state.private||state.locked||!saved.pair&&(!saved.mine||!saved.source)||
         ['view','revision','source','mine'].some(k=>form.dataset[k]!==saved[k]))return;
     const local=$('#peerLocal'),address=$('#peerAddress');
     if(![...local.options].some(o=>o.value===saved.local)){
         notify('网卡已变化，请重新选择地址和权限。',true);return;
     }
     local.value=saved.local;address.value=saved.ip;
-    $('#grantText').checked=saved.text;$('#grantPages').checked=saved.pages;
-    if(!dom.dialog.open&&document.hasFocus()&&['peerAddress','peerLocal','grantText','grantPages'].includes(saved.focus)){
+    if(saved.pair)$('#peerAlias').value=saved.alias;
+    else{$('#grantText').checked=saved.text;$('#grantPages').checked=saved.pages;}
+    if(!dom.dialog.open&&document.hasFocus()&&['peerAddress','peerLocal','peerAlias','grantText','grantPages'].includes(saved.focus)){
         $('#'+saved.focus)?.focus({preventScroll:true});
         if(saved.focus==='peerAddress')address.setSelectionRange(saved.start,saved.end);
     }
@@ -109,6 +110,7 @@ function letterUpdate(p){
 }
 function letterMask(){
     peerAway=true;
+    if(peerStartPending||peers.offering)leavePeerHandshake();
     if(letterView)changedLetter(letterView);
     if(reconciliation?.query.operation==='peer_adopt')reconciliation.expected=null;
     if(!peers.incoming&&!peers.receiving?.text)return;

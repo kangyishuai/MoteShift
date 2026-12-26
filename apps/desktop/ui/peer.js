@@ -1,21 +1,35 @@
 // No network side effects on entry. The Rust host owns the active target,
 // receipts and scoped credentials. No untrusted text becomes an action.
-let sharingList=null,windowGrantPending=null;
+let sharingList=null,peerStartPending=null;
 let receiveEpoch=0,pageReception=null,requestingReview=0;
+function leavePeerHandshake(){
+    if(!peerStartPending&&!peers.offering&&!peers.sharing?.length&&!peers.choices?.length)return;
+    peerStartPending=null;
+    peerDo('stop').catch(report);
+}
+function currentPeerStart(mark,view){
+    return peerStartPending===mark&&activeView===view&&page==='peer'&&!peerAway&&!document.hidden;
+}
 function revokePageReception(){pageReception=null;receiveEpoch++;peerVersion++;}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)revokePageReception();});
 let peers={},cards=[],peerTimer,peerDeadline=0,peerReview='',peerVersion=0;
-const peerActive=()=>!!taskLink||peers.roster||peers.offering||peers.receiving||peers.selected||peers.sending;
+const peerActive=()=>!!peerStartPending||!!taskLink||peers.roster||peers.offering||peers.receiving||peers.selected||peers.sending;
 const peerName=()=>peers.other?.name||'另一台电脑';
 const peerSummary=()=>peers.roster?'本机控制 · 临时待办 · '+peerName():peers.selected?((peers.textOnly?'仅传草稿 · ':'本机操作 · 已连接 ')+peerName()):peers.receiving?'正接收 '+peerName():peers.sending?'正在连接':peers.offering?'配对中':'仅控制本机';
 function peerClear(){
     closeLetter();letterPending=false;
     closeTaskLink();
     revokePageReception();
-    sharingList=null;windowGrantPending=null;peers={};cards=[];peerReview="";peerVersion++;clearTimeout(peerTimer);resetTransferCheck();
+    sharingList=null;peerStartPending=null;peers={};cards=[];peerReview="";peerVersion++;clearTimeout(peerTimer);resetTransferCheck();
 }
 function peerReady(){
     return state&&!state.locked&&!state.private&&state.preferences.boundary!=='local';
+}
+function acceptPairingEvent(info,visible){
+    if(!info.offering)return true;
+    if(!visible||page!=='peer'||peerAway)return false;
+    if(peerStartPending&&info.pairStart===peerStartPending)peerStartPending=null;
+    return true;
 }
 function peerState(info){
     if(!info||info.type!=='peer'||!state||state.locked||state.private)return;
@@ -24,7 +38,7 @@ function peerState(info){
         if(n==null||n<=lastPeerRead)return;
         lastPeerRead=n;
     }
-    if(!acceptTaskLink(info))return;
+    if(!acceptTaskLink(info)||!acceptPairingEvent(info,!document.hidden))return;
     if(info.incoming&&(!peerReady()||peerAway||document.hidden||!document.hasFocus())){
         letterPending=true;return;
     }
@@ -107,30 +121,39 @@ function peer(){
         body='<section class="panel stack"><h2>准备两台电脑</h2><p>查看这台电脑可用的内网地址和系统保管的配对记录。不会打开端口或自动连接。</p>'+
             (p.checked?'<p class="alert">没有找到可用的内网 IPv4 地址。请检查连接后再试。</p>':'')+
             '<div class="actions">'+btn('peerPrepare',p.checked?'重新检查':'检查本机','refresh','primary')+
-            (!p.checked?btn('peerForget','清除失效配对','trash','quiet'):'')+'</div></section>';
+            (!p.checked&&!p.pairUnconfirmed?btn('peerForget','清除失效配对','trash','quiet'):'')+'</div></section>';
     }else if(taskLink&&!p.roster){
         body=empty('agents',taskLink.mode==='prepare'?'正在核对本机登记与许可':'正在开启临时待办',
             '可以点「停止连接」或按 Esc 结束。已传出的内容无法收回。');
     }else if(p.roster){
         body=rosterPanel(p.roster);
     }else if(p.candidate){
-        body='<section class="panel stack"><h2>两台电脑上的指纹要一一对应</h2>'+
-            '<p>本机指纹应与另一台屏幕中的对方指纹相同。请核对两组完整数字和字母，名称相同也要核对。</p>'+
+        body='<section class="panel stack" id="pairCards"><h2>两台电脑上的指纹要一一对应</h2>'+
+            '<p>'+h(p.pairMode==='join'?'本机主动配对。':p.pairMode==='wait'?'本机等待对方。':'本机已开放邀请。')+
+            '请对照两台屏幕的本机指纹和对方指纹，两组都要核对。名称相同也要核对。</p>'+
             '<div class="cols">'+fingerprint('本机',p.mine)+fingerprint('对方',p.other)+'</div>'+
             peerGrant('printsAgree','已当面对照两组完整指纹，确认是这台电脑')+
             '<div class="actions">'+btn('peerStop','不匹配，停止')+btn('peerTrust','确认配对','check','primary','disabled')+'</div></section>';
+    }else if(p.offering&&p.sending){
+        const connecting=p.pairMode==='join'||p.pairMode==='open'&&p.remote;
+        body=empty('refresh',connecting?'正在主动连接':'正在准备配对','交换公开身份后还需核对完整指纹。');
     }else if(p.sending){
         body=empty('refresh','正在等待对方','可以请求停止。已经交付的内容不能撤回。');
+    }else if(p.offering&&p.remote){
+        body=empty('peer','等待对方主动配对','在另一台电脑上填入 '+p.local+'，选择「主动配对」。保持本窗口在前台。');
     }else if(p.offering){
-        body='<section class="panel stack"><h2>只需在一端发起连接</h2><p>在两边开启配对。选择下方的候选地址，或填写另一台屏幕上的本机网络地址。</p>'+
+        body='<section class="panel stack"><h2>已开启配对邀请</h2><p>让对方填写本机地址并主动配对。双方都开启邀请时，请只在一端选择候选地址或填写对方地址。</p>'+
             '<div class="actions">'+p.nearby.map(ip=>btn('peerFill',ip,'peer','','data-ip="'+h(ip)+'"')).join('')+'</div>'+
             peerAddress()+'<div class="actions">'+btn('peerExchange','请求配对','arrow','primary')+'</div></section>';
     }else if(!p.paired){
-        body='<section class="panel stack"><h2>第一次配对</h2><div class="cols">'+peerInterface()+
-            field('本机别名',input('peerAlias',hostName(),'给自己看的名字','maxlength="24" autocomplete="off"'))+'</div>'+
-            peerGrant('discovery','在所选网络发现附近的轻遥，关闭后可以手动填地址')+
-            '<p class="small">对方会看到别名和公开证书。配对窗口最多开放 2 分钟，离开窗口自动关闭。</p>'+
-            '<div class="actions">'+btn('peerInvite','开启配对','peer','primary')+btn('peerPrepare','刷新网卡','refresh','quiet')+'</div></section>';
+        body='<section class="panel stack" id="pairSetup" data-view="'+activeView+'" data-revision="'+state.revision+'"><div class="spread"><h2>第一次配对</h2>'+btn('peerPrepare','刷新网卡','refresh','quiet')+'</div>'+
+            '<div class="cols">'+peerInterface()+field('本机别名',input('peerAlias',hostName(),'对方会看到这个名字','maxlength="24" autocomplete="off"'))+'</div>'+
+            peerAddress()+'<p class="small">在两端填好地址。一台先选「等待对方」，另一台再选「主动配对」。主动的一端无需开放接收端口。</p>'+
+            '<div class="actions">'+btn('peerWait','等待对方','peer')+btn('peerJoin','主动配对','arrow','primary')+'</div>'+
+            '<details class="pair-options"><summary>其他方式 · 开放配对邀请</summary><div class="stack">'+
+            '<p class="small">允许网络中的其他电脑请求配对，不限制对方地址。仍需分别核对指纹。</p>'+
+            peerGrant('discovery','在所选网络发现附近的轻遥')+
+            '<div class="actions">'+btn('peerInvite','开放两分钟','peer')+'</div></div></details></section>';
     }else if(p.receiving&&p.sharing?.length){
         body='<section class="panel stack"><div class="spread"><h2>允许对方切一次窗口</h2>'+badge('仅此次','good')+'</div>'+
             '<p>对方可以从以下短名里选一个窗口，切换后连接会结束。</p>'+
@@ -166,7 +189,33 @@ function peer(){
 }
 
 const routes=()=>({local:$('#peerLocal')?.value,remote:$('#peerAddress')?.value.trim(),fingerprint:peers.other?.print});
+function pairProof(p,shown,agreed){
+    if(!agreed||!p.candidate||!p.offering||!p.local||!p.remote||shown.length!==2||
+        ![p.mine,p.other].every((c,i)=>typeof c?.print==='string'&&/^[0-9A-F]{64}$/.test(c.print)&&c.print===shown[i]))return null;
+    return {local:p.local,remote:p.remote,mine:p.mine.print,fingerprint:p.other.print};
+}
+function pairingFields(action,mode){
+    if(action==='trust')return pairProof(peers,$$('#pairCards .fingerprint').map(el=>el.textContent),$('#printsAgree')?.checked);
+    const remote=$('#peerAddress')?.value.trim();
+    if(action==='exchange')return peers.offering&&!peers.candidate&&!peers.remote?{remote}:null;
+    if(!$('#pairSetup')||peers.offering||peers.paired)return null;
+    const entry={local:$('#peerLocal')?.value,name:$('#peerAlias')?.value.trim()};
+    if(action==='invite')return $('#pairSetup details')?.open?{...entry,discover:$('#discovery')?.checked}:null;
+    return action==='pair'&&['wait','join'].includes(mode)?{...entry,remote,mode}:null;
+}
+function directPair(mode){
+    const args=pairingFields('pair',mode);
+    if(!args?.local||!args.remote||args.local===args.remote||!args.name)throw Error('请核对两台电脑的不同内网地址和本机别名');
+    const wait=mode==='wait',title=wait?'等待对方配对':'主动配对';
+    return peerApproval('pair',args,title,
+        '<p>本机 '+h(args.name)+' · '+h(args.local)+'</p><p>对方 '+h(args.remote)+'</p>'+
+        (wait?'<p>本机仅等待这个地址。请等本机显示「等待对方主动配对」后，在另一台电脑点「主动配对」。</p>':
+            '<p>请先确认对方已在等待。本机只主动连接一次，不开放接收端口。</p>')+
+        '<p class="small">仅交换别名与公开证书。两分钟内还要核对指纹，离开双机页或失焦即停。</p>',
+        wait?'等待两分钟':'交换公开身份');
+}
 async function peerApproval(action,params,heading,body,accept,danger=false){
+    if(peerStartPending)throw Error('仍在确认上一步，请稍候或停止连接');
     if(requestingReview||peerReview)return;
     requestingReview++;
     try{await preparePeerReview(action,params,heading,body,accept,danger);}
@@ -174,9 +223,11 @@ async function peerApproval(action,params,heading,body,accept,danger=false){
 }
 async function preparePeerReview(action,params,heading,body,accept,danger){
     const view=activeView,rev=state.revision,focus=focusCycle,prior=dialogCommit,ctx=contextVersion;
+    const pairing=['invite','pair','exchange','trust'].includes(action);
     const sameWindow=()=>action!=='focus'||(!peers.textOnly&&peers.selected&&!peers.sending&&peers.control===params.control&&
         peers.choices?.some(w=>w.ticket===params.ticket&&w.label===params.label));
     const valid=()=>page==='peer'&&view===activeView&&rev===state.revision&&ctx===contextVersion&&!state.private&&!state.locked&&sameWindow()&&
+        (!pairing||peerReady()&&sameOpening(params,pairingFields(action,params.mode)))&&
         document.hasFocus()&&!document.hidden&&(action!=='page'||pageAllowed(peers,params.control)&&params.fingerprint===peers.other?.print);
     const p=await peerApi('review',{action:'peer_'+action,params});
     if(!p.grant||!valid()||focus!==focusCycle||prior!==dialogCommit){
@@ -184,20 +235,12 @@ async function preparePeerReview(action,params,heading,body,accept,danger){
     }
     if(action==='receive'&&params.windows)sharingList=null;
     peerReview=p.grant;
-    const windowReview=action==='focus'||(action==='receive'&&params.windows);
+    const windowReview=pairing||action==='focus'||(action==='receive'&&params.windows);
     confirmDialog(heading,windowReview?'<div class="stack" id="peerWindowReview">'+body+'</div>':body,accept,async()=>{
         if(peerReview!==p.grant||!dom.dialog.open||!valid()||(windowReview&&$('#peerWindowReview')?.innerHTML!==shown))throw Error('许可已过期，请重新操作');
         peerReview='';dismiss();
-        if((action==='receive'&&params.windows)||action==='focus'){
-            const mark=p.grant;
-            windowGrantPending=mark;
-            try{
-                const result=await peerApi(action,{grant:mark,confirmed:true});
-                if(windowGrantPending===mark&&activeView===view&&page==='peer')peerState(result);
-            }catch(e){
-                if(windowGrantPending===mark&&page==='peer')peerState(await peerApi('state').catch(()=>null));
-                throw e;
-            }finally{if(windowGrantPending===mark)windowGrantPending=null;}
+        if(windowReview){
+            await startPeerAction(action,p.grant,view);
         }else if(action==='receive'&&params.pages){
             revokePageReception();
             const epoch=receiveEpoch;
@@ -213,6 +256,19 @@ async function preparePeerReview(action,params,heading,body,accept,danger){
     const shown=$('#peerWindowReview')?.innerHTML;
     dom.dialog.querySelector('[data-action="dismiss"]')?.focus();
 }
+async function startPeerAction(action,mark,view,send=peerApi){
+    peerStartPending=mark;
+    try{
+        const result=await send(action,{grant:mark,confirmed:true});
+        if(currentPeerStart(mark,view)){peerStartPending=null;peerState(result);}
+    }catch(e){
+        if(!currentPeerStart(mark,view))return;
+        const snapshot=await send('state').catch(()=>null);
+        if(!currentPeerStart(mark,view))return;
+        peerStartPending=null;peerState(snapshot);
+        if(snapshot?.pairStart!==mark&&!dom.dialog.open)throw e;
+    }finally{if(peerStartPending===mark)peerStartPending=null;}
+}
 function releaseWindowList(){
     if(!sharingList)return;
     const list=sharingList.stamp;
@@ -222,7 +278,7 @@ function releaseWindowList(){
 async function pickWindows(){
     const route=routes(),view=activeView,ctx=contextVersion,revision=state.revision;
     if(!route.local||!route.remote||!route.fingerprint)throw Error('请先核对两端的地址和配对');
-    if(peerActive()||sharingList||windowGrantPending)throw Error('请先停止当前连接');
+    if(peerActive()||sharingList)throw Error('请先停止当前连接');
     const inventory=await peerApi('windows',{confirmed:true});
     const valid=()=>page==='peer'&&activeView===view&&contextVersion===ctx&&state.revision===revision&&peerReady()&&document.hasFocus();
     if(!valid()||dom.dialog.open){await peerApi('release_windows',{list:inventory.list});return;}
@@ -324,22 +380,26 @@ function peerActions(){
         peerStop:async()=>{
             if(taskLink)return stopTaskLink();
             if(peers.incoming)return stopIncoming();
-            cancelTransfer();await peerDo('stop');
+            peerStartPending=null;cancelTransfer();await peerDo('stop');
         },
         peerForget:()=>peerApproval('forget',{},'移除本机配对','<p>停止双机操作并删除本机保存的配对身份。对方以后必须与本机重新配对，未采用的来稿会清除。</p>','停止并移除',true),
+        peerWait:()=>directPair('wait'),peerJoin:()=>directPair('join'),
         peerInvite:()=>{
-            const data={local:$('#peerLocal').value,name:$('#peerAlias').value.trim(),discover:$('#discovery').checked};
-            return peerApproval('invite',data,'开启配对','<p>'+h(data.name)+' · '+h(data.local)+'</p><p>在所选网络接受配对请求，最多两分钟。'+(data.discover?'会广播临时发现信息。':'没有开启附近发现。')+'</p>','开启两分钟');
+            const data=pairingFields('invite');
+            if(!data)return;
+            return peerApproval('invite',data,'开放配对邀请','<p>'+h(data.name)+' · '+h(data.local)+'</p><p>两分钟内允许所选网络中的其他电脑交换公开身份，不限对方地址。'+(data.discover?'会广播临时发现信息。':'没有开启附近发现。')+'</p>','开放两分钟');
         },
         peerFill:b=>{$('#peerAddress').value=b.dataset.ip;$('#peerAddress').focus();},
         peerExchange:()=>{
-            const remote=$('#peerAddress').value.trim();
-            return peerApproval('exchange',{remote},'请求配对','<p>与 '+h(remote)+' 交换公开证书和设备别名。核对前不会授予控制权限。</p>','交换身份');
+            const data=pairingFields('exchange');
+            if(!data?.remote)throw Error('请先填写对方地址');
+            return peerApproval('exchange',data,'请求配对','<p>与 '+h(data.remote)+' 交换公开证书和设备别名。核对前不会授予控制权限。</p>','交换身份');
         },
-        peerTrust:async()=>{
-            const p=peers;
-            if(!$('#printsAgree')?.checked||!p.candidate)throw Error('请核对指纹');
-            return peerApproval('trust',{fingerprint:p.other.print},'保存配对',fingerprint('你已核对的电脑',p.other)+'<p>仅保存身份。传文字、翻页还要单独授权。</p>','保存到系统凭据库');
+        peerTrust:()=>{
+            const proof=pairingFields('trust');
+            if(!proof)throw Error('请核对两组完整指纹');
+            return peerApproval('trust',proof,'保存配对',fingerprint('本机 · '+proof.local,peers.mine)+fingerprint('对方 · '+proof.remote,peers.other)+
+                '<p>仅保存身份。传文字、翻页还要单独授权。</p>','保存到系统凭据库');
         },
         pickWindows,chooseWindow:chooseSharedWindow,
         peerReceive:()=>paired('receive'),
