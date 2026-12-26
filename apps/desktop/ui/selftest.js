@@ -198,9 +198,57 @@ async function checkLocalView(){
     await denied('shortcut_save',{value:'M',confirmed:true});
     await denied('practice_start',{confirmed:true});
     await denied('practice_report',{run:3,epoch:'other',revision:state.revision});
+    const contextRequest=(node,button=2)=>{
+        const e=new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button});
+        node.dispatchEvent(e);
+        return e.defaultPrevented;
+    };
     practice();
     const simulated=checkRun;
+    const practicePane=$('#practice');
+    const dispatchKey=(type,key,code,options={})=>{
+        const e=new KeyboardEvent(type,{key,code,bubbles:true,cancelable:true,...options});
+        practicePane.dispatchEvent(e);
+        return e.defaultPrevented;
+    };
+    check(contextRequest(practicePane)&&contextRequest(dom.dialog,0)&&
+        contextRequest($('#practiceAction'))&&!simulated.window.menu&&!simulated.hid,'practice-context-only');
+    const nativeMenu=new MouseEvent('contextmenu',{bubbles:true,cancelable:false});
+    practicePane.dispatchEvent(nativeMenu);
+    check(!nativeMenu.defaultPrevented&&$('#practiceHint').textContent.includes('菜单请求')&&
+        !$('#practiceHint').textContent.includes('已拦下')&&!simulated.window.menu,'practice-explain-request');
+    check(dispatchKey('keydown','F10','F10',{shiftKey:true})&&contextRequest(practicePane,0),
+        'practice-block-menu-shortcut');
+    dispatchKey('keyup','F10','F10',{shiftKey:true});
+    check(!simulated.window.menu&&!simulated.hid,'practice-no-fabricated-menu');
+    for(const [key,code] of [['ContextMenu','ContextMenu'],['ContextMenu',''],
+        ['ContextMenu','Unidentified'],['Unidentified','ContextMenu']]){
+        const pairs=simulated.window.menu?.pairs??0;
+        check(dispatchKey('keydown',key,code)&&contextRequest(practicePane,0)&&
+            dispatchKey('keyup',key,code),'practice-menu-handled');
+        check(simulated.window.menu?.pairs===pairs+1&&!simulated.window.menu.held&&
+            !simulated.hid&&dom.dialog.open&&checkRun===simulated,'practice-menu-once');
+    }
+    const menuRows=JSON.stringify(simulated.window);
+    for(const [key,code] of [['ContextMenu','KeyX'],['ContextMenu','ArrowUp'],
+        ['Enter','ContextMenu'],['ArrowDown','ContextMenu'],['ContextMenu','Enter']]){
+        check(dispatchKey('keydown',key,code)&&dispatchKey('keyup',key,code)&&
+            JSON.stringify(simulated.window)===menuRows&&!simulated.hid&&dom.dialog.open&&
+            checkRun===simulated,'practice-menu-conflicting-code');
+    }
+    const incomplete=simulated.window.menu;
+    dispatchKey('keydown','ContextMenu','ContextMenu');
+    dispatchKey('keyup','Enter','ContextMenu');
+    check(!incomplete.held&&incomplete.pairs===4&&incomplete.press===5&&
+        $('#keyCounts').textContent.includes('缺松开'),'practice-conflict-release');
+    dispatchKey('keydown','ContextMenu','ContextMenu');
+    dispatchKey('keyup','ContextMenu','ContextMenu');
+    check(!incomplete.held&&incomplete.pairs===5&&incomplete.press===6&&
+        !incomplete.repeats&&!simulated.window.ok,'practice-fresh-after-conflict');
     const sampleDeviceBefore=device;
+    device={...device,matched:true,read:true};refreshPractice();
+    check($('#keyOverview').textContent.includes('只读核对遥控器')&&
+        $('#keyOverview').textContent.includes('停止并查看'),'practice-start-advice');
     device={...device,matched:true,read:false};
     refreshPractice();
     check($('#practiceAccess').hidden===(state.platform!=='macos'),'practice-read-scope');
@@ -223,6 +271,10 @@ async function checkLocalView(){
     const previousId=simulated.id;
     simulated.waiting={kind:'start',run:++checkSerial,generation:inventoryVersion};
     stroke('ArrowRight',true);stroke('ArrowRight',false);stroke('ArrowDown',true);
+    dispatchKey('keydown','ContextMenu','ContextMenu');
+    check(simulated.ignore.has('menu'),'practice-ignore-start-menu');
+    dispatchKey('keyup','Enter','ContextMenu');
+    check(!simulated.ignore.has('menu')&&simulated.ignore.has('down'),'practice-ignore-conflict-release');
     check(simulated.id===previousId&&simulated.window.up.pairs===1&&!simulated.window.right,'practice-await-keeps-input');
     $('#modalError').textContent='previous error';
     const sampleWindow={press:0,pairs:0,held:false,repeats:0,orphan:0};
@@ -242,6 +294,8 @@ async function checkLocalView(){
     check(display()==='right'&&practiceDisplay(simulated).count===0&&!!$('#practiceFace .pressed')&&
         $('#practiceSource').textContent.includes('遥控器'),'practice-ignore-keyboard');
     check(!simulated.waiting&&$('#keyOverview').textContent.includes('等待松开'),'practice-live');
+    check(!simulated.window.menu&&contextRequest(practicePane)&&simulated.hid===deviceEvent&&
+        display()==='right'&&!simulated.window.menu,'practice-menu-hid-unchanged');
     const rightReleased={...deviceEvent.rows[0],held:false,pairs:1,duration:570,hold:1};
     const gapReading={...deviceEvent,sequence:14,key:'ok',gap:{key:'ok',ms:235,limit:235},
         rows:[rightReleased,{key:'ok',press:2,pairs:2,held:false,orphan:0,repeats:0,hold:0,duration:52}],
@@ -291,7 +345,38 @@ async function checkLocalView(){
     check(simulated.navigation?.has('up')&&!simulated.window.up,'practice-post-stop-held');
     stroke('ArrowUp',false);
     check(!simulated.navigation?.size&&!simulated.window.up,'practice-post-stop-release');
+    const beforeMenu=JSON.stringify(simulated.window),lastHint=$('#practiceHint').textContent;
+    const noMenuClick=button=>{
+        let clicks=0;
+        const reject=e=>{e.stopImmediatePropagation();e.preventDefault();clicks++;};
+        button.addEventListener('click',reject,true);
+        button.focus();
+        for(const type of ['keydown','keyup']){
+            const e=new KeyboardEvent(type,{key:'Enter',code:'ContextMenu',bubbles:true,cancelable:true});
+            button.dispatchEvent(e);
+            check(e.defaultPrevented&&!pressed,'practice-refuse-menu-enter');
+        }
+        button.removeEventListener('click',reject,true);
+        check(!clicks&&dom.dialog.open,'practice-no-menu-click');
+    };
+    noMenuClick($('#practiceAction'));
+    check(dispatchKey('keydown','ContextMenu','ContextMenu')&&contextRequest($('#practiceAction'))&&
+        simulated.hid===terminal,'practice-stopped-menu');
+    dispatchKey('keyup','ContextMenu','ContextMenu');
+    dispatchKey('keydown','ContextMenu','ContextMenu');
+    check(simulated.navigation.has('menu'),'practice-closed-held-menu');
+    dispatchKey('keyup','Enter','ContextMenu');
+    check(JSON.stringify(simulated.window)===beforeMenu&&$('#practiceHint').textContent===lastHint&&
+        !simulated.navigation.size,'practice-stopped-unchanged');
     simulated.hid=null;closePractice();dismiss();
+    confirmDialog('核对验键摘要','<section id="keyReportPreview"><pre>test</pre></section>',null,null);
+    check(contextRequest($('#keyReportPreview pre'))&&dom.dialog.open&&!checkRun,'practice-summary-menu');
+    noMenuClick(dom.dialog.querySelector('[data-action=dismiss]'));
+    dismiss();
+    const editable=document.createElement('textarea');
+    document.body.append(editable);
+    check(!contextRequest(editable),'editor-regular-context-menu');
+    editable.remove();
     const noClientReport=await api('practice_summary',{run:3,epoch:'synthetic'});
     check(noClientReport==null,'window-cannot-export');
     for(const type of ['inventory_follow','inventory_refresh'])await denied(type,{confirmed:true,revision:state.revision});
@@ -343,6 +428,7 @@ async function checkLocalView(){
     const mark=state.revision,beforePrefs=JSON.stringify(state.preferences),beforeLayer=layer;
     rehearse();check(trialValid()&&$$('#layoutTrial [data-action=trialKey]').length===13,'rehearsal-open');
     checkHandset(check,dom.dialog,'trialKey');
+    check(contextRequest($('#trialPosition'))&&contextRequest(dom.dialog,0)&&trialValid(),'rehearsal-context-only');
     for(const kind of Object.keys(layers))for(const key of trialPositions){
         trialPick(c=>{c.key=key;c.layer=kind;});
         check($('#trialPosition').textContent===positionNames[key]&&$$('#trialEffects strong').length===3,'rehearsal-position');

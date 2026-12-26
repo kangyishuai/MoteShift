@@ -640,9 +640,34 @@ function resolveGesture(s){
 for(const op of ['copy','cut','dragstart'])document.addEventListener(op,e=>{
     if(state?.private||state?.locked){e.preventDefault();notify('当前状态不允许复制或拖出内容',true);}
 },true);
-document.addEventListener('contextmenu',e=>{if(state?.private||state?.locked)e.preventDefault();});
+// A menu key can open WebKit's Reload menu even if no DOM key pair
+// arrives. A context-menu request alone never identifies an input source.
+function keyTestDialog(){
+    return dom.dialog.open&&!!dom.dialog.querySelector('#practice,#layoutTrial,#keyReportPreview');
+}
+// A contradictory logical key and physical code must not reach a button
+// as Enter, or become an unrelated direction in the window column.
+function rejectMenuConflict(e){
+    const menu=e.code==='ContextMenu'||e.key==='ContextMenu';
+    const shortcut=e.shiftKey&&(e.code==='F10'||e.key==='F10');
+    if(!(menu||shortcut)||!keyTestDialog())return false;
+    e.preventDefault();
+    const compatible=value=>!value||value==='Unidentified'||value==='ContextMenu';
+    if(!shortcut&&compatible(e.code)&&compatible(e.key))return false;
+    if(e.type==='keyup')discardPracticeRelease(e.code);
+    cancelGestures();
+    return true;
+}
+document.addEventListener('contextmenu',e=>{
+    if(state?.private||state?.locked){e.preventDefault();return;}
+    if(keyTestDialog()){
+        e.preventDefault();
+        explainPracticeMenu();
+    }
+},true);
 document.addEventListener('keydown',e=>{
     if(!state)return;
+    if(rejectMenuConflict(e))return;
     if(e.key==='Escape'&&e.repeat){e.preventDefault();cancelGestures();return;}
     if(rehearsal&&dom.dialog.open&&['F5','Home','ContextMenu','Backquote','AudioVolumeUp','AudioVolumeDown'].includes(e.code)){
         e.preventDefault();cancelGestures();return;
@@ -685,6 +710,7 @@ document.addEventListener('keydown',e=>{
 
 });
 document.addEventListener('keyup',e=>{
+    if(rejectMenuConflict(e))return;
     if(voiceKey(e,false)||lockEdge(e,false)||computerKey(e,false)||composingEdge(e))return;
     if(e.key==='Enter'&&(e.metaKey||e.altKey||e.ctrlKey||e.shiftKey)){cancelGestures();return;}
     if(state&&observePractice(e,false))return;

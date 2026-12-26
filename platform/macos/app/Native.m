@@ -432,6 +432,22 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
         BOOL valid=practiceConfirmed(1,YES,7,7) && !practiceConfirmed(1,YES,7,8) &&
           !practiceConfirmed(2,YES,7,7) && !practiceConfirmed(0,NO,7,0) &&
           !practiceConfirmed(1,NO,7,7) && !practiceConfirmed(1,YES,0,0);
+        if(![practiceName(7,0x65) isEqual:@"menu"]||![practiceName(12,0x40) isEqual:@"menu"]||
+           ![practiceName(7,0xf1) isEqual:@"back"]||![practiceName(7,0x29) isEqual:@"back"]||
+           ![practiceName(12,0x224) isEqual:@"back"]||practiceName(7,1)||practiceName(7,0x66)||
+           practiceName(12,0xf1)||practiceName(0xff00,0xf1)||practiceName(7,0x76)||
+           !practiceField(7,0xf1,kIOHIDElementTypeInput_Button,1,0,1)||
+           practiceField(7,0xf1,kIOHIDElementTypeInput_Misc,1,0,1)||
+           practiceField(7,0xf1,kIOHIDElementTypeInput_Button,8,0,1)||
+           practiceField(7,0xf1,kIOHIDElementTypeInput_Button,1,-1,1)||
+           practiceField(7,0xf1,kIOHIDElementTypeInput_Button,1,0,2))
+            return fail(@"验键候选位置不符");
+        NSMutableDictionary *sources=[NSMutableDictionary dictionary];
+        if(!practiceUsage(sources,7,0xf1)||!practiceUsage(sources,7,0xf1)||
+           practiceUsage(sources,7,0x29)||practiceUsage(sources,12,0x224)||
+           !practiceUsage(sources,7,0x65)||practiceUsage(sources,12,0x40)||
+           practiceUsage(sources,7,1)||!practiceUsage([NSMutableDictionary dictionary],7,0x29))
+            return fail(@"不同来源的按放不能拼接");
         return valid?ok():fail(@"验键身份自测未通过");
     }
     if([cmd isEqual:@"practiceStart"])return practiceStart(r[@"epoch"]);

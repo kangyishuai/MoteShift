@@ -5,6 +5,7 @@ static uint64_t practiceService;
 static BOOL practiceUnreleased;
 static NSTimeInterval practiceBegan;
 static NSString *practiceEpoch;
+static NSMutableDictionary<NSString*,NSNumber*> *practiceSources;
 // A native interruption may be waiting on the host queue when Stop wins.
 // Only a clean timer expiry may still vouch for that retired observation.
 static NSString *practiceExpired;
@@ -16,6 +17,9 @@ static NSString *practiceName(uint32_t page,uint32_t use){
         switch(use){
             case 0x52:return @"up";case 0x51:return @"down";case 0x50:return @"left";
             case 0x4f:return @"right";case 0x28:return @"ok";case 0x29:return @"back";
+            // RC003 candidate observed between two reference presses.
+            // This is a read-only counter, never an Escape or Back command.
+            case 0xf1:return @"back";
             case 0x4a:return @"home";case 0x65:return @"menu";case 0x3e:return @"voice";
             case 0x35:return @"tv";case 0x80:return @"volumeUp";case 0x81:return @"volumeDown";
         }
@@ -27,6 +31,21 @@ static NSString *practiceName(uint32_t page,uint32_t use){
         }
     }
     return nil;
+}
+static BOOL practiceField(uint32_t page,uint32_t use,IOHIDElementType type,uint32_t bits,CFIndex low,CFIndex high){
+    if(page!=7||use!=0xf1)return YES;
+    return type==kIOHIDElementTypeInput_Button&&bits==1&&low==0&&high==1;
+}
+// A logical position may have multiple candidate usages. Pin one for
+// this observation so edges from two aliases never form a complete press.
+static BOOL practiceUsage(NSMutableDictionary<NSString*,NSNumber*> *sources,uint32_t page,uint32_t use){
+    NSString *key=practiceName(page,use);
+    if(!sources||!key)return NO;
+    uint64_t identity=((uint64_t)page<<32)|use;
+    NSNumber *prior=sources[key];
+    if(prior)return prior.unsignedLongLongValue==identity;
+    sources[key]=@(identity);
+    return YES;
 }
 static BOOL practiceFocus(void){
     return NSApp.active && NSApp.keyWindow && NSApp.mainWindow==NSApp.keyWindow;
@@ -51,7 +70,7 @@ static BOOL practiceClose(NSString *reason,BOOL timedOut){
     [practiceTimer invalidate];practiceTimer=nil;
     IOHIDDeviceRef device=practiceDevice;
     NSString *epoch=practiceEpoch;
-    practiceEpoch=nil;practiceDevice=NULL;practiceService=0;
+    practiceEpoch=nil;practiceSources=nil;practiceDevice=NULL;practiceService=0;
     if(!device)return !practiceUnreleased;
     IOHIDDeviceUnscheduleFromRunLoop(device,CFRunLoopGetMain(),kCFRunLoopCommonModes);
     IOHIDDeviceRegisterInputValueCallback(device,NULL,NULL);
@@ -87,13 +106,18 @@ static void practiceValue(void *ctx,IOReturn code,void *sender,IOHIDValueRef val
     if(code!=kIOReturnSuccess){practiceEnd(@"未能读取按键，观察已停止");return;}
     IOHIDElementRef element=IOHIDValueGetElement(value);
     if(IOHIDElementGetDevice(element)!=practiceDevice)return;
-    NSString *key=practiceName(IOHIDElementGetUsagePage(element),IOHIDElementGetUsage(element));
-    if(!key)return;
+    const uint32_t page=IOHIDElementGetUsagePage(element),use=IOHIDElementGetUsage(element);
+    NSString *key=practiceName(page,use);
+    if(!key||!practiceField(page,use,IOHIDElementGetType(element),IOHIDElementGetReportSize(element),
+                            IOHIDElementGetLogicalMin(element),IOHIDElementGetLogicalMax(element)))return;
     const NSTimeInterval elapsed=NSProcessInfo.processInfo.systemUptime-practiceBegan;
     if(elapsed<0){practiceEnd(@"计时异常，观察已停止");return;}
     if(elapsed>=60){
         BOOL same=practiceSame(practiceService);
         practiceClose(same?@"一分钟已到，观察已停止":@"设备发生变化",same);return;
+    }
+    if(!practiceUsage(practiceSources,page,use)){
+        practiceEnd(@"同一位置出现不同按键报告，已停止核对");return;
     }
     emitEvent(@{@"ms":@((uint64_t)(elapsed*1000)),@"type":@"practiceInput",@"epoch":practiceEpoch,@"key":key,@"down":msFlag(IOHIDValueGetIntegerValue(value)!=0)});
 }
@@ -110,6 +134,7 @@ static NSDictionary *practiceStart(NSString *epoch){
     practiceDevice=(IOHIDDeviceRef)CFRetain(device);
     practiceExpired=nil;
     practiceEpoch=[epoch copy];practiceCycle++;
+    practiceSources=[NSMutableDictionary dictionary];
     practiceBegan=NSProcessInfo.processInfo.systemUptime;
     NSMutableArray *allowed=[NSMutableArray array];
     for(uint32_t pg=7;pg<=12;pg+=5)
