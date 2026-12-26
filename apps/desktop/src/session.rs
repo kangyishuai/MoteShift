@@ -127,7 +127,22 @@ pub(crate) fn blocked(value: &str, private: &[String]) -> bool {
     })
 }
 
+// Enabled only by the first ordinary save in a standalone hidden
+// self-test. No request, user settings or device information is retained.
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Default)]
+pub(crate) struct SaveMarks {
+    pub dispatch: Option<std::time::Instant>,
+    pub media: Option<std::time::Instant>,
+    pub stopped: Option<std::time::Instant>,
+    pub writing: Option<std::time::Instant>,
+    pub written: Option<std::time::Instant>,
+    pub snapshot: Option<std::time::Instant>,
+}
+
 pub struct Session {
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) save_marks: Option<SaveMarks>,
     pub inventory: crate::inventory::Inventory,
     release: Unlock,
     unlock_generation: Option<u64>,
@@ -153,6 +168,8 @@ impl Session {
     pub fn new(store: Store, testing: bool) -> Result<Self> {
         let (revision, preferences) = store.settings()?;
         Ok(Self {
+            #[cfg(any(target_os = "macos", windows))]
+            save_marks: None,
             release: Unlock::default(),
             unlock_generation: None,
             store,
@@ -687,9 +704,23 @@ impl Session {
                         }
                     }
                 }
-                self.store.save(revision, &next)?;
+                #[cfg(any(target_os = "macos", windows))]
+                if let Some(marks) = self.save_marks.as_mut() {
+                    marks.writing = Some(std::time::Instant::now());
+                }
+                let saved = self.store.save(revision, &next);
+                #[cfg(any(target_os = "macos", windows))]
+                if let Some(marks) = self.save_marks.as_mut() {
+                    marks.written = Some(std::time::Instant::now());
+                }
+                saved?;
                 self.undo = None;
-                self.snapshot()
+                let result = self.snapshot();
+                #[cfg(any(target_os = "macos", windows))]
+                if let Some(marks) = self.save_marks.as_mut() {
+                    marks.snapshot = Some(std::time::Instant::now());
+                }
+                result
             }
             "diagnostics" => {
                 if self.private_context() {

@@ -75,17 +75,18 @@ async function saveKeys(scope,next,undo=false){
 async function storeBindings(scope,next,undo){
     if(!bindingContext(scope)())throw Error('键位范围已变化，请重新选择');
     const b=state.preferences.bindings,revision=state.revision,activation=keySource?.activation;
+    const view=activeView,ctx=contextVersion,choice=chosen,editor=state.editorView;
     const changes=[...new Set([...Object.keys(b),...Object.keys(next)])].filter(k=>b[k]!==next[k])
         .map(key=>({key,before:b[key],after:next[key]}));
     if(!changes.length)throw Error('本次没有键位变化');
     cancelGestures();
-    await update({bindings:next});
-    lastBindings=null;
-    if(!undo&&state.revision===revision+1&&activation===keySource?.activation&&!state.locked&&!state.private&&
-        changes.every(row=>state.preferences.bindings[row.key]===row.after)){
-        lastBindings={scope,revision:state.revision,activation,changes};
-    }
-    if(page==='remote'&&!state.locked)render();
+    if(await update({bindings:next})!==true||state.revision!==revision+1||activation!==keySource?.activation||
+        state.locked||state.private||page!=='remote'||view!==activeView||ctx!==contextVersion||
+        choice!==chosen||scope!==keyScope||editor!==state.editorView||
+        !equalPreferenceData(next,state.preferences.bindings))return false;
+    lastBindings=undo?null:{scope,revision:state.revision,activation,changes};
+    render();
+    return true;
 }
 function keyTools(scope){
     const b=state.preferences.bindings,linked=currentPreset(b,scope),source=appScope(),undo=matchingUndo(scope);

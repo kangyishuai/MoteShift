@@ -81,7 +81,7 @@ async function saveKeyPart(part,run){
     savingKeyForm=form;
     cancelGestures();freezeKeyInputs();
     try{
-        await run();
+        if(await run()!==true)return;
         if(page!=='remote'||activeView!==form.view||form.ctx!==contextVersion||
             state.locked||state.private||chosen!==form.choice||keyScope!==form.scope||
             form.source!==keySource?.activation||state.revision!==form.revision+1)return;

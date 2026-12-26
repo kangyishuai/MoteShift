@@ -31,6 +31,12 @@ pub(super) enum Phase {
     IpcReceived,
     IpcDispatched,
     FirstSave,
+    DispatchReady,
+    MediaBegin,
+    MediaStopped,
+    StoreBegin,
+    StoreReturned,
+    SnapshotReturned,
     SaveAccepted,
     SaveRefused,
     ReplyQueued,
@@ -84,6 +90,53 @@ impl Trace {
 
     pub(super) fn begin_save(&self) -> bool {
         self.record(Phase::FirstSave)
+    }
+
+    /// Capture all endpoints before printing. Disk and console waits
+    /// cannot be charged to a later step by the measurement itself.
+    pub(super) fn save_report(
+        &self,
+        marks: Option<crate::session::SaveMarks>,
+        processed: Instant,
+        accepted: bool,
+        queued: bool,
+    ) {
+        let submitted = Instant::now();
+        let data = marks.unwrap_or_default();
+        for (phase, at) in [
+            (Phase::DispatchReady, data.dispatch),
+            (Phase::MediaBegin, data.media),
+            (Phase::MediaStopped, data.stopped),
+            (Phase::StoreBegin, data.writing),
+            (Phase::StoreReturned, data.written),
+            (Phase::SnapshotReturned, data.snapshot),
+            (
+                if accepted {
+                    Phase::SaveAccepted
+                } else {
+                    Phase::SaveRefused
+                },
+                Some(processed),
+            ),
+            (
+                if queued {
+                    Phase::ReplyQueued
+                } else {
+                    Phase::QueueFailed
+                },
+                Some(submitted),
+            ),
+        ] {
+            if let Some(at) = at
+                && let Some(start) = self.first(phase)
+                && let Some(elapsed) = at.checked_duration_since(start)
+            {
+                eprintln!(
+                    "Hidden view timing stage={phase:?} elapsed_ms={}",
+                    elapsed.as_millis()
+                );
+            }
+        }
     }
 }
 
@@ -151,6 +204,50 @@ mod tests {
         assert_eq!(trace.first(Phase::SaveAccepted), Some(now));
         assert_eq!(trace.first(Phase::ReplyQueued), Some(now));
         assert_eq!(trace.first(Phase::ReplyQueued), None);
+    }
+
+    #[test]
+    fn failed_save_marks_never_fabricate_a_store_or_snapshot() {
+        let now = Instant::now();
+        let trace = Trace::new(Some("--self-test"), now);
+        assert!(trace.begin_save());
+        let marks = crate::session::SaveMarks {
+            dispatch: Some(now),
+            media: Some(now),
+            stopped: Some(now),
+            ..Default::default()
+        };
+        trace.save_report(Some(marks), now, false, true);
+        for stage in [
+            Phase::DispatchReady,
+            Phase::MediaBegin,
+            Phase::MediaStopped,
+            Phase::SaveRefused,
+            Phase::ReplyQueued,
+        ] {
+            assert_eq!(trace.first(stage), None);
+        }
+        for stage in [
+            Phase::StoreBegin,
+            Phase::StoreReturned,
+            Phase::SnapshotReturned,
+            Phase::SaveAccepted,
+            Phase::QueueFailed,
+        ] {
+            assert_eq!(trace.first(stage), Some(now));
+        }
+    }
+
+    #[test]
+    fn an_accepted_write_can_still_lose_its_reply() {
+        let now = Instant::now();
+        let trace = Trace::new(Some("--self-test"), now);
+        assert!(trace.begin_save());
+        trace.save_report(None, now, true, false);
+        assert_eq!(trace.first(Phase::SaveAccepted), None);
+        assert_eq!(trace.first(Phase::QueueFailed), None);
+        assert_eq!(trace.first(Phase::SaveRefused), Some(now));
+        assert_eq!(trace.first(Phase::ReplyQueued), Some(now));
     }
 
     #[test]
