@@ -768,6 +768,10 @@ fn verify_bridge() -> Result<()> {
             return Err("未开始的验键不应产生可复查结果");
         }
     }
+    #[cfg(windows)]
+    if crate::session::native(json!({"type":"linkEntryTest"}))?["ok"] != true {
+        return Err("现场核对输入自测未通过");
+    }
     if !crate::session::native(json!({"type":"ordinaryCheckHost"}))?["ordinary"].is_boolean() {
         return Err("普通权限检查未返回明确结果");
     }
