@@ -54,6 +54,17 @@ class Benchmarks(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.unique([("same", 10), ("same", 11)])
 
+    def test_faster_rounds_use_the_matching_baseline_and_strict_comparison(self):
+        # Only the first (9 < 10) and fourth (79 < 80) improve. Swapping
+        # the middle samples would turn a tie into a third win if zipped.
+        candidates = [row("deps", i, seconds) for i, seconds in enumerate([9, 12, 16, 79], 1)]
+        shuffled = [candidates[i] for i in (0, 2, 1, 3)]
+        for order in (candidates, list(reversed(candidates)), shuffled):
+            got = self.compare(self.records[:4] + order)
+            self.assertEqual(got["steps"]["clean"]["stock"]["faster_rounds"], 0)
+            self.assertEqual(got["steps"]["clean"]["deps"]["faster_rounds"], 2)
+            self.assertLess(got["steps"]["clean"]["deps"]["reduction_pct"], 0)
+
     def test_rejects_noise_masquerading_as_optimization(self):
         for broken in [self.records[:-1], [*self.records[1:], self.records[1]]]:
             with self.assertRaises(ValueError):
@@ -78,6 +89,10 @@ class Benchmarks(unittest.TestCase):
             r.update(schema=2, steps={"clean": dict(seconds=100, compiled=140, workspace=MEMBERS),
                                       "warm_dependencies": dict(seconds=10, compiled=4, workspace=MEMBERS)})
         self.assertEqual(report.cache_comparison(samples, 4)["reduction_pct"], 90)
+        varied = copy.deepcopy(samples)
+        for record, seconds in zip(varied, (10, 100, 110, 99)):
+            record["steps"]["warm_dependencies"]["seconds"] = seconds
+        self.assertEqual(report.cache_comparison(varied, 4)["faster_rounds"], 2)
         for key, value in [("compiled", 1), ("compiled", 4.0), ("workspace", MEMBERS * 2)]:
             bad = copy.deepcopy(samples)
             bad[-1]["steps"]["warm_dependencies"][key] = value
@@ -376,6 +391,65 @@ class Benchmarks(unittest.TestCase):
             expected = (0, 142) if mode in ("deps", "none", "line") else (16, 130)
             self.assertEqual((work["compiled"], work["checked"]), expected)
 
+    def test_client_build_comparisons_keep_platforms_separate_and_pair_by_round(self):
+        folder = bench.ROOT / "docs/verification"
+        profiles = ("stock", "deps", "line")
+        samples = []
+        for platform, commit, host, count, builds, checked, clean, edit, wins in (
+                ("mac", "f9fcdfd10242a3069b62ed038c286ef8e92ce568", "aarch64-apple-darwin",
+                 526, 164, 130, 9.42, -3.19, 1),
+                ("windows", "60d436c3311c602652cb0baa6111ba82b2fb4156", "x86_64-pc-windows-msvc",
+                 525, 155, 119, 8.92, 11.07, 4)):
+            records = report.load([folder / f"build-20261226-{platform}.jsonl"])
+            result = report.compare(records, profiles, 4)
+            self.assertEqual([(r["round"], r["variant"]) for r in records],
+                             [(i, v) for i in range(1, 5) for v in (profiles if i % 2 else reversed(profiles))])
+            self.assertEqual(result["tests"], {"tests": count, "tests_warm": count, "core_tests_warm": 74})
+            self.assertTrue(all(row["steps"][stage]["ignored"] == 0 for row in records for stage in report.TESTS))
+            self.assertEqual(result["steps"]["clean"]["line"]["reduction_pct"], clean)
+            self.assertEqual(result["steps"]["clean"]["line"]["faster_rounds"], 4)
+            self.assertEqual(result["steps"]["edit_desktop"]["line"]["reduction_pct"], edit)
+            self.assertEqual(result["steps"]["edit_desktop"]["line"]["faster_rounds"], wins)
+            self.assertEqual(result["steps"]["noop"]["line"]["faster_rounds"], 1 if platform == "mac" else 0)
+            for mode, work in result["first_check"].items():
+                expected = (16, checked) if mode == "stock" else (0, checked + 12)
+                self.assertEqual((work["compiled"], work["checked"]), expected)
+            for row in records:
+                self.assertEqual((row["revision"], row["host"], row["jobs"]), (commit, host, 2))
+                self.assertEqual(row["steps"]["clean"]["compiled"], builds)
+                self.assertEqual(row["lock"], "05ce065e4a84bd3ce5485e75784c0a66f2cccbf1ed1621945fa8f4690e7d9ed3")
+            samples.append(records)
+        with self.assertRaises(ValueError):
+            report.compare([*samples[0][:-1], samples[1][-1]], profiles, 4)
+
+    def test_current_desktop_caches_rebuild_all_four_local_packages(self):
+        folder = bench.ROOT / "docs/verification"
+        for platform, percentage in (("mac", 84.45), ("windows", 82.72)):
+            primary = report.load([folder / f"build-20261226-{platform}.jsonl"])[0]
+            records = report.load([folder / f"build-20261226-{platform}-cache.jsonl"])
+            result = report.cache_comparison(records, 4)
+            self.assertEqual(result["reduction_pct"], percentage)
+            self.assertEqual(result["faster_rounds"], 4)
+            for row in records:
+                for k in ("revision", "host", "machine", "os", "jobs", "lock", "rustc", "cargo",
+                          "deployment", "registry"):
+                    self.assertEqual(row[k], primary[k])
+                self.assertEqual(row["steps"]["clean"]["compiled"], primary["steps"]["clean"]["compiled"])
+                self.assertEqual(row["steps"]["warm_dependencies"]["compiled"], 4)
+            changed = copy.deepcopy(records)
+            changed[2]["steps"]["warm_dependencies"]["compiled"] = 0
+            with self.assertRaises(ValueError):
+                report.cache_comparison(changed, 4)
+
+    def test_build_uses_the_common_environment_without_changing_profiles_or_target(self):
+        with patch.object(sys, "argv", ["dev", "build"]), patch.object(sys, "stdout", io.StringIO()), \
+                patch.object(dev, "environment", return_value={"SDKROOT": "example-sdk"}) as env, \
+                patch.object(dev.subprocess, "run") as run:
+            self.assertEqual(dev.main(), 0)
+            env.assert_called_once_with()
+            run.assert_called_once_with(("cargo", "build", "--locked", "--offline", "--workspace"),
+                                        check=True, cwd=dev.ROOT, env={"SDKROOT": "example-sdk"})
+
     def test_lean_matches_measured_dependency_settings(self):
         with patch.object(dev, "run") as runner:
             dev.lean()
@@ -413,7 +487,7 @@ class Benchmarks(unittest.TestCase):
         self.assertEqual(Path(normal.kwargs["extra"]["CARGO_TARGET_DIR"]), bench.ROOT / "target/lean")
 
     def test_symbol_flag_cannot_decrease_normal_gate_coverage(self):
-        for task in ("check", "pre-push", "rust", "fast", "release-check"):
+        for task in ("check", "pre-push", "rust", "build", "fast", "release-check"):
             with patch.object(sys, "argv", ["dev", task, "--line-tables-only"]), \
                     patch.object(sys, "stderr", io.StringIO()), patch.object(dev, "run") as run, \
                     patch.object(dev, "verify") as verify, patch.object(dev.history, "check") as history, \

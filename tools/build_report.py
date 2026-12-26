@@ -154,13 +154,18 @@ def compare(records: list[dict], modes: tuple[str, ...], rounds: int) -> dict:
     groups = {k: [row for row in records if row["variant"] == k] for k in modes}
     data = {}
     for step in STEPS:
-        baseline = statistics.median(row["steps"][step]["seconds"] for row in groups["stock"])
+        # Time pairs by their round number. A faster median alone can hide
+        # individual regressions, especially for millisecond warm rebuilds.
+        reference = {r["round"]: r["steps"][step]["seconds"] for r in groups["stock"]}
+        baseline = statistics.median(reference.values())
         data[step] = {}
         for mode, group in groups.items():
             samples = [row["steps"][step]["seconds"] for row in group]
             median = statistics.median(samples)
+            faster = sum(r["steps"][step]["seconds"] < reference[r["round"]] for r in group)
             data[step][mode] = {"median_s": round(median, 5), "min_s": min(samples), "max_s": max(samples),
-                                "reduction_pct": round(100 * (baseline - median) / baseline, 2)}
+                                "reduction_pct": round(100 * (baseline - median) / baseline, 2),
+                                "faster_rounds": faster}
     result = {"rounds": rounds, "tests": {k: records[0]["steps"][k]["passed"] for k in TESTS},
               "steps": data, "median_binary_bytes": {
                   k: statistics.median(r["binary_bytes"] for r in group) for k, group in groups.items()}}
@@ -197,8 +202,9 @@ def cache_comparison(records: list[dict], rounds: int) -> dict:
                 raise ValueError("cache workload did not rebuild the four local packages")
             values.append(wall)
     before, after = (statistics.median(data[k]) for k in ("clean", "warm_dependencies"))
+    faster = sum(warm < clean for clean, warm in zip(data["clean"], data["warm_dependencies"]))
     return {"rounds": rounds, "clean_median_s": before, "warm_dependencies_median_s": after,
-            "reduction_pct": round(100 * (before - after) / before, 2)}
+            "reduction_pct": round(100 * (before - after) / before, 2), "faster_rounds": faster}
 
 
 def main() -> int:

@@ -1,0 +1,178 @@
+{
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "deployment": "14.0",
+  "host": "aarch64-apple-darwin",
+  "jobs": 2,
+  "lock": "05ce065e4a84bd3ce5485e75784c0a66f2cccbf1ed1621945fa8f4690e7d9ed3",
+  "pairs": [
+    {
+      "mode": "mixed",
+      "python": {
+        "compiled": 31,
+        "seconds": 20.91267,
+        "workspace": [
+          "moteshift",
+          "moteshift-desktop",
+          "moteshift-platform"
+        ]
+      },
+      "round": 1,
+      "shell": {
+        "compiled": 31,
+        "seconds": 22.41496,
+        "workspace": [
+          "moteshift",
+          "moteshift-desktop",
+          "moteshift-platform"
+        ]
+      }
+    },
+    {
+      "mode": "consistent",
+      "python": {
+        "compiled": 0,
+        "seconds": 0.11493,
+        "workspace": []
+      },
+      "round": 1,
+      "shell": {
+        "compiled": 0,
+        "seconds": 0.25817,
+        "workspace": []
+      }
+    },
+    {
+      "mode": "consistent",
+      "python": {
+        "compiled": 0,
+        "seconds": 0.11068,
+        "workspace": []
+      },
+      "round": 2,
+      "shell": {
+        "compiled": 0,
+        "seconds": 0.11136,
+        "workspace": []
+      }
+    },
+    {
+      "mode": "mixed",
+      "python": {
+        "compiled": 31,
+        "seconds": 21.73625,
+        "workspace": [
+          "moteshift",
+          "moteshift-desktop",
+          "moteshift-platform"
+        ]
+      },
+      "round": 2,
+      "shell": {
+        "compiled": 31,
+        "seconds": 21.81908,
+        "workspace": [
+          "moteshift",
+          "moteshift-desktop",
+          "moteshift-platform"
+        ]
+      }
+    },
+    {
+      "mode": "mixed",
+      "python": {
+        "compiled": 31,
+        "seconds": 23.05956,
+        "workspace": [
+          "moteshift",
+          "moteshift-desktop",
+          "moteshift-platform"
+        ]
+      },
+      "round": 3,
+      "shell": {
+        "compiled": 31,
+        "seconds": 23.67219,
+        "workspace": [
+          "moteshift",
+          "moteshift-desktop",
+          "moteshift-platform"
+        ]
+      }
+    },
+    {
+      "mode": "consistent",
+      "python": {
+        "compiled": 0,
+        "seconds": 0.12692,
+        "workspace": []
+      },
+      "round": 3,
+      "shell": {
+        "compiled": 0,
+        "seconds": 0.22164,
+        "workspace": []
+      }
+    },
+    {
+      "mode": "consistent",
+      "python": {
+        "compiled": 0,
+        "seconds": 0.15314,
+        "workspace": []
+      },
+      "round": 4,
+      "shell": {
+        "compiled": 0,
+        "seconds": 0.11982,
+        "workspace": []
+      }
+    },
+    {
+      "mode": "mixed",
+      "python": {
+        "compiled": 31,
+        "seconds": 25.44581,
+        "workspace": [
+          "moteshift",
+          "moteshift-desktop",
+          "moteshift-platform"
+        ]
+      },
+      "round": 4,
+      "shell": {
+        "compiled": 31,
+        "seconds": 22.53372,
+        "workspace": [
+          "moteshift",
+          "moteshift-desktop",
+          "moteshift-platform"
+        ]
+      }
+    }
+  ],
+  "revision": "60d436c3311c602652cb0baa6111ba82b2fb4156",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "schema": 1,
+  "warmup": {
+    "consistent": {
+      "compiled": 164,
+      "seconds": 46.63149,
+      "workspace": [
+        "moteshift",
+        "moteshift-core",
+        "moteshift-desktop",
+        "moteshift-platform"
+      ]
+    },
+    "mixed": {
+      "compiled": 164,
+      "seconds": 50.68529,
+      "workspace": [
+        "moteshift",
+        "moteshift-core",
+        "moteshift-desktop",
+        "moteshift-platform"
+      ]
+    }
+  }
+}
