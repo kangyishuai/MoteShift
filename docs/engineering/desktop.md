@@ -13,6 +13,8 @@ python3 -B tools/build_desktop.py
 
 Windows 使用 `py -3 -X utf8` 代替 `python3`。脚本在 `outputs/builds/` 创建按平台、提交与二进制摘要区分的版本目录。Mac 使用本地临时签名。Windows 输出便携程序目录。按 [WebView2 用户数据说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/user-data-folder)分开程序和运行数据。网页组件使用本机工作区内的 `WebView2` 子目录，保留私密浏览模式。自检使用独立临时目录。压缩包和 SHA-256 清单可供本机复核。压缩前和解压后各运行一次原生通信、隐藏工作区和常驻交接自检。核对文件清单、SHA-256、处理器类型，Mac 另验可执行权限、最低系统版本与临时签名。失败或超时会停止打包。这条命令不会安装到系统、创建版本标签或上传制品。
 
+[一次 Windows 打包自检](https://github.com/kangyishuai/MoteShift/actions/runs/51907295113/job/160484237832)完成网页步骤后，清理临时网络文件时出现 WinError 5。原因没有独立复现。对这个错误码，[清理逻辑](../../tools/dev_env.py)只在本次启动的临时区、隐藏自检的 WebView2 网络缓存内等待 `.tmp` 文件释放。最多再试 7 次，累计等待 4.05 秒。每次重新核对临时根目录。持久失败或目录替换时仍报错，不重跑启动测试，不改文件权限。没有放宽对真实工作区或其他路径的检查。
+
 打包阶段只使用本机已有的依赖。仅做开发包演练可运行 `python3 -B tools/build_desktop.py --debug --verify-only`。此命令会在独立临时目录创建带有空格的解压路径，执行同样的检查，结束后移除临时包。调试版验证不覆盖优化后的发行构建。
 
 如要检查解压副本在连续开关后能否重开，可以单独运行以下命令。每组完成前 30 次开关，再分别等待 5 秒并完成一次重开。总时间包括两组共 62 次隐藏工作区的启动、自检与关闭。

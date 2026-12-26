@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import sys
@@ -23,6 +24,17 @@ def workspace_environment(root: Path) -> dict[str, str]:
         if env["PATH"].split(os.pathsep, 1)[0] != bin_dir:
             env["PATH"] = os.pathsep.join([bin_dir, env["PATH"]])
     return env
+
+
+def network_scratch_file(root: Path, path: Path) -> bool:
+    """Narrow WinError 5 handling to the disposable browser network cache."""
+    try:
+        parts = path.relative_to(root / "temporary").parts
+    except ValueError:
+        return False
+    return (len(parts) == 6 and re.fullmatch(r"moteshift-selftest-[0-9]{1,20}", parts[0]) is not None
+            and parts[1:5] == ("WebView2", "EBWebView", "Default", "Network")
+            and ":" not in parts[5] and path.suffix.lower() == ".tmp")
 
 
 def remove_launch_root(root: Path, original: os.stat_result) -> None:
@@ -46,7 +58,10 @@ def remove_launch_root(root: Path, original: os.stat_result) -> None:
             path = Path(os.fsdecode(error.filename)) if error.filename else None
             rotation = (code in (2, 3, 145) and path is not None and ".." not in path.parts
                         and path.is_relative_to(root / "temporary"))
-            if attempt == len(delays) or (code != 32 and not rotation):
+            # A temporary network file may briefly deny deletion after
+            # WebView2 exits. Never change permissions or suppress the error.
+            pending = code == 5 and path is not None and network_scratch_file(root, path)
+            if attempt == len(delays) or (code != 32 and not rotation and not pending):
                 raise
             time.sleep(delays[attempt])
 
