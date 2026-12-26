@@ -156,6 +156,27 @@ fn permission_mode(d: &Value, mac: bool) -> Result<bool> {
     }
 }
 
+const CHECKPOINTS: [&str; 10] = [
+    "group", "access", "open", "profile", "channels", "control", "format", "audio", "wait",
+    "stream",
+];
+
+// These diagnostics can only describe an interrupted trial. No phase
+// transition, native receipt or device string is taken from the label.
+fn cancelled_checkpoint(value: &Value, job: &str) -> Option<&'static str> {
+    let point = value.get("checkpoint")?.as_str()?;
+    let name = CHECKPOINTS.into_iter().find(|&k| k == point)?;
+    (!job.is_empty()
+        && value == &json!({"type":"soundcheck","phase":"cancelled","job":job,"level":0,"checkpoint":name}))
+        .then_some(name)
+}
+
+fn describe_interruption(message: &mut Value, job: &str, point: &'static str) {
+    if message["phase"] == "stopped" && message["token"] == job && message["stop"] == "retired" {
+        message["checkpoint"] = json!(point);
+    }
+}
+
 fn parse_event(value: &Value) -> Option<Event> {
     let fields = value.as_object()?;
     if value["type"] != "soundcheck"
@@ -203,6 +224,14 @@ fn parse_event(value: &Value) -> Option<Event> {
 impl Media {
     pub fn sound_busy(&self) -> bool {
         self.sound.is_some()
+    }
+
+    // A lightweight worker must not exit as idle before its receipt is
+    // settled. This does not block explicit quit or the same-job idle read.
+    pub(super) fn unresolved_sound_stop(&self) -> bool {
+        self.sound_stop
+            .as_ref()
+            .is_some_and(|receipt| !matches!(receipt.status, "inactive" | "retired"))
     }
 
     fn retire_check(&mut self, s: &Session, p: Trial) -> Value {
@@ -379,7 +408,8 @@ impl Media {
     pub fn sound_event(&mut self, s: &Session, data: &Value, received: Instant) -> Option<Value> {
         if self.sound.is_none()
             && let Some(stop) = self.sound_stop.as_mut().filter(|v| v.status == "requested")
-            && data == &json!({"type":"soundcheck","phase":"cancelled","job":stop.id,"level":0})
+            && (data == &json!({"type":"soundcheck","phase":"cancelled","job":stop.id,"level":0})
+                || cancelled_checkpoint(data, &stop.id).is_some())
         {
             // A late failure may arrive after the user closed the panel and
             // disconnected the remote. Read the receipt, never send Stop twice.
@@ -404,16 +434,22 @@ impl Media {
             return None;
         }
         let now = Instant::now();
-        let event = parse_event(data);
         if p.permission
             || !p.current(s, now)
             || p.activated.is_none_or(|t| received < t || received > now)
-            || event.is_none()
             || !front()
         {
             return self.stop_sound(s);
         }
-        let event = event?;
+        if let Some(point) = cancelled_checkpoint(data, &p.id) {
+            let job = p.id.clone();
+            let mut message = self.stop_sound(s)?;
+            describe_interruption(&mut message, &job, point);
+            return Some(message);
+        }
+        let Some(event) = parse_event(data) else {
+            return self.stop_sound(s);
+        };
         if matches!(event, Event::End(_)) {
             let mut p = self.sound.take()?;
             if s.store
@@ -491,6 +527,60 @@ mod tests {
         Ok(r)
     }
     #[test]
+    fn diagnostic_is_closed_to_other_jobs_and_cannot_certify_release() {
+        for point in CHECKPOINTS {
+            let input = json!({"type":"soundcheck","phase":"cancelled","job":"trial","level":0,"checkpoint":point});
+            assert_eq!(cancelled_checkpoint(&input, "trial"), Some(point));
+            assert!(parse_event(&input).is_none());
+            assert_eq!(cancelled_checkpoint(&input, "old"), None);
+            for (key, value) in [
+                ("phase", json!("end")),
+                ("checkpoint", json!("other")),
+                ("level", json!(1)),
+                ("extra", json!("private")),
+            ] {
+                let mut bad = input.clone();
+                bad[key] = value;
+                assert!(cancelled_checkpoint(&bad, "trial").is_none());
+            }
+            for status in ["unknown", "requested", "inactive", "retired"] {
+                let mut reply =
+                    json!({"type":"soundcheck","phase":"stopped","stop":status,"token":"trial"});
+                describe_interruption(&mut reply, "old", point);
+                assert!(reply.get("checkpoint").is_none());
+                describe_interruption(&mut reply, "trial", point);
+                assert_eq!(
+                    reply["checkpoint"].as_str(),
+                    (status == "retired").then_some(point)
+                );
+                assert_eq!(reply["stop"], status);
+                assert!(reply.get("reading").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn native_interruption_retires_the_trial_and_never_revives_it() -> Result<()> {
+        fixture(|m, s| {
+            let r = measuring(m, s)?;
+            let mut cancel = sample(&r, "cancelled");
+            cancel["checkpoint"] = json!("stream");
+            let result = m
+                .sound_progress(s, &cancel, Instant::now(), || true)
+                .ok_or(OLD)?;
+            // The synthetic session refuses the real stop. The diagnostic
+            // must not displace the more important release warning.
+            assert_eq!(result["stop"], "unknown");
+            assert_eq!(result["phase"], "stopped");
+            assert!(result.get("checkpoint").is_none() && result.get("reading").is_none());
+            assert!(m.sound_event(s, &cancel, Instant::now()).is_none());
+            assert!(send(m, s, &r, "end").is_err());
+            assert_eq!(m.prepare_sound(s, false), Err(UNCONFIRMED));
+            Ok(())
+        })
+    }
+
+    #[test]
     fn cancelled_before_dispatch_and_explicit_rejection_have_no_worker() -> Result<()> {
         fixture(|m, s| {
             let r = arm(m, s, false)?;
@@ -547,6 +637,40 @@ mod tests {
             assert_eq!(m.sound_drop(s, &r)["stop"], "unknown");
             assert!(send(m, s, &r, "end").is_err());
             assert_eq!(m.prepare_sound(s, false), Err(UNCONFIRMED));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn idle_retirement_waits_for_the_original_shutdown_receipt() -> Result<()> {
+        fixture(|m, s| {
+            let preview = arm(m, s, false)?;
+            assert_eq!(m.sound_drop(s, &preview)["stop"], "inactive");
+            assert!(!m.has_local_work());
+            let trial = measuring(m, s)?;
+            m.sound_drop(s, &trial);
+            assert!(m.has_local_work() && !m.sound_busy());
+            let job = trial["token"].clone();
+            let idle = json!({"ok":true,"job":job,"idle":true});
+            assert_eq!(
+                m.sound_stop
+                    .as_mut()
+                    .ok_or(OLD)?
+                    .observe_idle(Ok(idle.clone())),
+                Err(UNCONFIRMED)
+            );
+            assert!(m.has_local_work());
+            let pending = measuring(m, s)?;
+            m.sound_drop(s, &pending);
+            m.sound_stop.as_mut().ok_or(OLD)?.status = "requested";
+            assert!(!m.sound_busy() && m.has_local_work());
+            let mut late = sample(&trial, "cancelled");
+            late["checkpoint"] = json!("audio");
+            assert!(m.sound_event(s, &late, Instant::now()).is_none());
+            assert!(m.has_local_work());
+            let receipt = m.sound_stop.as_mut().ok_or(OLD)?;
+            receipt.observe_idle(Ok(json!({"ok":true,"job":pending["token"],"idle":true})))?;
+            assert!(!m.has_local_work());
             Ok(())
         })
     }

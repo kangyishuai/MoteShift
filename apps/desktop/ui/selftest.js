@@ -87,6 +87,7 @@ async function checkLocalView(){
     check(soundKey(true),'sound-hold');
     soundPanel=null;
     check(soundKey(false)&&!soundKey(false),'sound-release');
+    checkSoundRecovery(check);
     const sampleCheck={released:true,first_us:165100,held_us:3705000,packets:236,samples:56640,peak:32768,clipped:1};
     check(soundReading(sampleCheck)&&soundResult(sampleCheck).includes('3.540 秒')&&
         soundResult(sampleCheck).includes('165.1 毫秒'),'meter-local-facts');
@@ -1348,6 +1349,106 @@ async function checkPracticeRecovery(check){
         closePractice();dismiss();releaseBlocked=blocked;
     }
     device=saved;
+}
+function checkSoundRecovery(check){
+    const saved={device,page,fromPad};
+    page='remote';device={changed:true};
+    check(hardwareBadge().includes('data-action="checkInventory"')&&hardwareBadge().includes('需要复查'),
+        'meter-manual-recheck');
+    const stop={phase:'stopped',stop:'retired'};
+    for(const checkpoint of ['group','access','open','profile','channels','control','format','audio','wait','stream']){
+        check(soundInterruption({...stop,checkpoint}).includes('中断时'),'meter-stage');
+        check(soundInterruption({...stop,checkpoint,stop:'unknown'}).includes('急停')&&
+            soundInterruption({...stop,checkpoint,stop:'requested'}).includes('收尾'),'meter-release-first');
+    }
+    for(const checkpoint of ['toString','<private>',{body:'private'},null]){
+        check(soundInterruption({...stop,checkpoint})===soundInterruption(stop),'meter-fixed-stage');
+    }
+    const before=seq,actualFront=soundForeground,actualDrop=dropSound;
+    const version=inventoryVersion,monitored=state.monitored;
+    // The invisible test cannot receive real focus. Simulate that boundary
+    // and observe each cancellation instead of starting any native job.
+    let front=true;
+    const drops=[];
+    soundForeground=()=>front;
+    dropSound=(c,token=c.token)=>drops.push(token);
+    state.monitored=true;
+    const change=()=>inventoryChanged({generation:String(inventoryVersion+1n),watching:true});
+    const edge=name=>{
+        const e=new KeyboardEvent(name,{code:'F5',key:'F5',bubbles:true,cancelable:true});
+        const panel=$('#soundPanel');
+        panel.dispatchEvent(e);
+        check(e.defaultPrevented&&document.activeElement===panel&&dom.dialog.open,'meter-f5-focus');
+    };
+    const reading={packets:2,samples:480,first_us:150000,held_us:180000,peak:70,clipped:0,released:true};
+    try{
+        for(const route of ['home','remote']){
+            page=route;render();
+            for(const phase of ['preview','connecting','ready','measuring','complete']){
+                const token='meter-'+String(++soundSerial).padStart(32,'0');
+                const c=soundPanel={turn:soundSerial,ctx:contextVersion,page,view:activeView,editorView:state.editorView,
+                    revision:state.revision,generation:inventoryVersion,sequence:0,confirmed:false,closed:false,
+                    permission:false,token};
+                const emit=(phase,extra={})=>soundEvent({type:'soundcheck',token,sequence:c.sequence+1,
+                    phase,permission:false,level:0,...extra});
+                const initial=drops.length;
+                if(phase==='ready'){
+                    c.token=null;
+                    soundDialog('<p>正在检查本机条件</p>');
+                    edge('keydown');
+                    check(c.earlyPress&&!c.confirmed,'meter-early-before-preview');
+                    c.token=token;
+                }
+                showSoundPreview(c);soundDeadline(c,30000);
+                check($('#soundPanel')===document.activeElement&&$('#soundPanel').textContent.includes('尚未收音')&&
+                    dom.dialog.querySelector('[data-action=accept]').textContent==='准备试音','meter-inert-focus');
+                if(phase!=='ready')edge('keydown');
+                check(!$('#earlyVoice').hidden&&!c.confirmed,'meter-not-ready-hint');
+                if(phase!=='ready')edge('keyup');
+                if(phase!=='preview'){
+                    c.confirmed=true;c.phase='connecting';
+                    showSoundProgress(c,'核对中');emit('connecting');
+                    check($('#soundLevel')&&$('#soundPanel')===document.activeElement,'meter-inert-connecting');
+                    if(phase!=='ready')edge('keydown');
+                    if(phase!=='connecting'){
+                        emit('ready');
+                        check($('#soundPhase').textContent.includes('先松开'),'meter-release-before-ready');
+                    }
+                    edge('keyup');
+                    if(phase!=='connecting')check($('#soundPhase').textContent==='现在可以按住语音键','meter-now-ready');
+                    if(phase==='measuring'||phase==='complete'){
+                        emit('measuring',{level:55});
+                        check($('#soundLevel').value===55,'meter-active');
+                    }
+                }
+                if(phase==='complete'){
+                    emit('complete',{reading});render();
+                    check(c.closed&&$('#soundPanel .sound-numbers')&&!soundHere(c),'meter-redraw-reading');
+                    change();
+                    check(!soundPanel&&!dom.dialog.open&&drops.length===initial,'meter-changed-reading-cleared');
+                    continue;
+                }
+                change();
+                const note=$('#soundPanel'),until=c.until;
+                check(c.closed&&note&&note===document.activeElement&&note.textContent.includes('设备列表发生了变化')&&
+                    !dom.dialog.querySelector('[data-action=accept]')&&!$('#soundLevel')&&!dialogCommit,'meter-change-stops');
+                render();change();
+                soundStopped(c,'stale');emit('ready');emit('complete',{reading});
+                check(note===$('#soundPanel')&&c.until===until&&!soundHere(c)&&!note.textContent.includes('stale')&&
+                    !$('#soundPanel .sound-numbers')&&drops.length===initial+1&&drops.at(-1)===token,'meter-no-late-resume');
+                if(phase==='ready'){front=false;render();front=true;}
+                else if(phase==='measuring'){state.private=true;render();state.private=false;}
+                else dismiss();
+                check(!soundPanel&&!dom.dialog.open&&seq===before&&drops.length===initial+1,'meter-no-implicit-action');
+            }
+        }
+    }finally{
+        if(soundPanel)closeSound();
+        if(dom.dialog.open)dismiss();
+        state.monitored=monitored;soundForeground=actualFront;dropSound=actualDrop;
+        device=saved.device;page=saved.page;fromPad=saved.fromPad;inventoryVersion=version;
+        render();
+    }
 }
 function checkPracticeDisplay(check){
     const five=['up','down','left','right','ok'];

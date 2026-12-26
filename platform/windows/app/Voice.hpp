@@ -108,10 +108,15 @@ struct Recording {
         auto value=to_string(event.Stringify());
         emit(reinterpret_cast<const uint8_t*>(value.data()),value.size());
     }
-    void state(std::wstring_view phase,std::wstring_view label,int level=0) const {
+    void state(std::wstring_view phase,std::wstring_view label,int level=0,
+               mote_check::Checkpoint point=mote_check::Checkpoint::None) const {
         JsonObject event;
         put(event,L"type",checking?L"soundcheck":L"capture");put(event,L"phase",phase);put(event,L"job",job);
         if(!checking)put(event,L"label",label);
+        if(checking&&phase==L"cancelled"&&receipt&&receipt->reusable()){
+            const auto step=mote_check::name(point);
+            if(!step.empty())put(event,L"checkpoint",step);
+        }
         event.SetNamedValue(L"level",JsonValue::CreateNumberValue(level));
         send(event);
     }
@@ -133,10 +138,10 @@ struct Recording {
         if(value>=0&&value<=100&&!cancelled&&active())event.SetNamedValue(L"value",JsonValue::CreateNumberValue(value));
         send(event);
     }
-    void abort(std::wstring_view reason){
+    void abort(std::wstring_view reason,mote_check::Checkpoint point=mote_check::Checkpoint::None){
         revoke();erase();
         if(batteryOnly){finishBattery(-1);return;}
-        if(!finished.exchange(true))state(L"cancelled",reason);
+        if(!finished.exchange(true))state(L"cancelled",reason,0,point);
     }
     void emitBlock(){
         if(!feedOnly)return;

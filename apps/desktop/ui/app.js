@@ -209,7 +209,7 @@ function cover(){
 function render(){
     trimKeyChanges();
     if($('#keyEditSheet')&&dom.dialog.open&&(state.locked||state.private||!keyChanges.size))dismiss();
-    if(soundPanel&&(state?.private||state?.locked||!soundHere(soundPanel))){closeSound();if($('#soundPanel'))dismiss();}
+    if(soundPanel&&!soundVisible(soundPanel)){closeSound();if($('#soundPanel'))dismiss();}
     if(state?.private||state?.locked){closeCleanup();cleanupRead=null;if(reconciliation)forgetDraftRecovery();pendingRecall=null;restorePending=null;restoreReload=false;}
     if(templateSheet&&(state.private||state.locked||state.revision!==templateSheet.revision||state.edit!==templateSheet.edit))dismiss();
     if(historySheet&&!historyCurrent(historySheet))dismiss();
@@ -297,7 +297,8 @@ async function refresh(){
     return true;
 }
 function hardwareBadge(){
-    if(deviceKind(device)==='changed')return badge('需要复查','warn');
+    if(deviceKind(device)==='changed')return page==='remote'&&!state.private&&!state.locked?
+        btn('checkInventory','核对连接','refresh','chip')+badge('需要复查','warn'):badge('需要复查','warn');
     if(deviceKind(device)==='single')return badge('已检测到设备','good');
     return badge(deviceKind(device)==='multiple'?'有多个候选':deviceKind(device)==='absent'?'未连接':'等待核对',deviceKind(device)==='multiple'?'warn':'');
 }
@@ -588,6 +589,7 @@ function voiceKey(e,down){
     const captured=soundPanel||liveOwner||livePrompt||page==='cable'&&patch.active||
         page==='voice'&&voiceStatus.phase!=='idle'&&state?.preferences?.microphone==='remote';
     if(!captured&&(!voiceHeld||down&&!e.repeat)){voiceHeld=false;return false;}
+    if(soundPanel&&!e.repeat)soundVoiceHint(down);
     voiceHeld=down;
     e.preventDefault();if(pressed?.key==='voice'||pendingTap?.key==='voice')cancelGestures();
     return true;

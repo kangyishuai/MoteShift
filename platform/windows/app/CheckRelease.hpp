@@ -8,6 +8,25 @@
 namespace mote_check {
 enum class Release { Pending, Confirmed, Unknown };
 
+// The last operation attempted, never a device identifier, provider error
+// or acknowledgement. A stage cannot certify a release.
+enum class Checkpoint { None, Group, Access, Open, Profile, Channels, Control, Format, Audio, Wait, Stream };
+inline std::wstring_view name(Checkpoint point) noexcept {
+    switch(point){
+    case Checkpoint::Group:return L"group";
+    case Checkpoint::Access:return L"access";
+    case Checkpoint::Open:return L"open";
+    case Checkpoint::Profile:return L"profile";
+    case Checkpoint::Channels:return L"channels";
+    case Checkpoint::Control:return L"control";
+    case Checkpoint::Format:return L"format";
+    case Checkpoint::Audio:return L"audio";
+    case Checkpoint::Wait:return L"wait";
+    case Checkpoint::Stream:return L"stream";
+    default:return {};
+    }
+}
+
 class Receipt {
     const std::wstring job;
     std::atomic<Release> result{Release::Pending};
@@ -55,6 +74,10 @@ public:
 };
 
 inline bool releaseTest(){
+    if(!name(Checkpoint::None).empty()||!name(static_cast<Checkpoint>(99)).empty())return false;
+    constexpr std::wstring_view labels[]={L"group",L"access",L"open",L"profile",L"channels",L"control",L"format",L"audio",L"wait",L"stream"};
+    unsigned point=0;
+    for(const auto label:labels)if(name(static_cast<Checkpoint>(++point))!=label)return false;
     // 3^5 outcomes for the same ordered calls as the worker. A failed step
     // may return false or throw. Always attempt the following resources.
     for(unsigned run=0;run<243;++run){

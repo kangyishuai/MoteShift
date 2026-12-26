@@ -249,8 +249,41 @@ enum Message {
     Peer(Box<crate::peer::Envelope>),
 }
 
+// One WebView has one host generation and one set of outstanding IPC
+// replies. A reload must not replace the page while those are live.
+// Same-document fragment jumps do not trigger WebView2 NavigationStarting.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct WindowsDocument {
+    opened: std::cell::Cell<bool>,
+    probing: std::cell::Cell<bool>,
+    rejected_reload: std::cell::Cell<bool>,
+}
+
+#[cfg(any(windows, test))]
+impl WindowsDocument {
+    fn allow(&self, url: &str) -> bool {
+        if url != "https://moteshift.localhost/index.html" {
+            return false;
+        }
+        if !self.opened.replace(true) {
+            return true;
+        }
+        if self.probing.get() {
+            self.rejected_reload.set(true);
+        }
+        false
+    }
+
+    fn begin_probe(&self) -> bool {
+        self.opened.get() && !self.probing.replace(true)
+    }
+}
+
 struct View {
     web: WebView,
+    #[cfg(windows)]
+    document: std::rc::Rc<WindowsDocument>,
     #[cfg(windows)]
     _context: wry::WebContext,
     window: Owned,
@@ -374,11 +407,14 @@ fn open_view(
         context
     };
     #[cfg(windows)]
+    let document = std::rc::Rc::new(WindowsDocument::default());
+    #[cfg(windows)]
     let builder = {
         use std::borrow::Cow;
         use wry::WebViewBuilderExtWindows;
         let protocol = trace.clone();
         let navigation = trace.clone();
+        let allowed = document.clone();
         // Give WebView2 a concrete document URL. Wry intercepts this private
         // scheme in-process. There is no filesystem root or HTTP listener.
         WebViewBuilder::new_with_web_context(&mut context)
@@ -408,11 +444,7 @@ fn open_view(
             .with_url("moteshift://localhost/index.html")
             .with_navigation_handler(move |url| {
                 navigation.note(Phase::Navigation);
-                let ok = matches!(
-                    url.as_str(),
-                    "https://moteshift.localhost/index.html"
-                        | "https://moteshift.localhost/index.html#page"
-                );
+                let ok = allowed.allow(&url);
                 if testing {
                     eprintln!("WebView2 navigation accepted={ok}");
                 }
@@ -572,6 +604,8 @@ fn open_view(
     }
     Ok(View {
         web,
+        #[cfg(windows)]
+        document,
         #[cfg(windows)]
         _context: context,
         window,
@@ -1536,6 +1570,22 @@ pub fn launch() -> Result<()> {
                 let first_save=testing && request["type"]=="save" && trace.begin_save();
                 if testing && request["type"]=="dictionary_sample"{trace.note(Phase::DictionarySample);}
                 let ready=testing&&request["type"]=="mounted"&&request["ready"]==true;
+                #[cfg(windows)]
+                if mode.as_deref()==Some("--self-test") && let Some(v)=view.as_ref(){
+                    // Exercise the actual browser reload path in the isolated
+                    // test only. The synthetic prepare is always refused.
+                    if request["type"]=="soundcheck_prepare"&&v.document.begin_probe()&&v.web.reload().is_err(){
+                        eprintln!("WebView2 reload test failed to start");
+                        *flow=ControlFlow::ExitWithCode(1);return;
+                    }
+                    if ready{
+                        if !v.document.rejected_reload.get(){
+                            eprintln!("WebView2 reload guard not observed");
+                            *flow=ControlFlow::ExitWithCode(1);return;
+                        }
+                        eprintln!("WebView2 reload blocked in the original view");
+                    }
+                }
                 if ready {
                     #[cfg(windows)]
                     if crate::raw_input::verify_idle().is_err(){
@@ -2303,6 +2353,26 @@ pub fn launch() -> Result<()> {
 #[cfg(test)]
 mod local_settings_tests {
     use super::*;
+    #[test]
+    fn windows_document_is_bound_to_one_view_even_after_a_reload() {
+        const APP: &str = "https://moteshift.localhost/index.html";
+        let view = WindowsDocument::default();
+        assert!(!view.begin_probe());
+        assert!(!view.allow("about:blank"));
+        assert!(!view.allow(&format!("{APP}?unexpected")));
+        assert!(view.allow(APP));
+        assert!(!view.allow(APP));
+        assert!(!view.rejected_reload.get());
+        assert!(view.begin_probe());
+        assert!(!view.begin_probe());
+        assert!(!view.allow(&format!("{APP}#page")));
+        assert!(!view.rejected_reload.get());
+        assert!(!view.allow(APP));
+        assert!(view.rejected_reload.get());
+        assert!(!view.allow(APP));
+        assert!(WindowsDocument::default().allow(APP));
+    }
+
     #[test]
     fn a_clean_close_without_this_workers_ready_signal_never_counts() {
         // Acquiring the process grant and closing an empty view is not
