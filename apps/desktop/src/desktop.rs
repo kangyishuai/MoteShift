@@ -254,41 +254,44 @@ enum Message {
     Peer(Box<crate::peer::Envelope>),
 }
 
-// One WebView has one host generation and one set of outstanding IPC
-// replies. A reload must not replace the page while those are live.
-// Same-document fragment jumps do not trigger WebView2 NavigationStarting.
-#[cfg(any(windows, test))]
+// A WebView owns exactly one workspace document and one generation of
+// IPC replies. Its navigation handler must not replace the active page.
+// The skip link moves focus in the existing DOM, without a fragment URL.
+#[cfg(windows)]
+const WORKSPACE_DOCUMENTS: &[&str] = &["https://moteshift.localhost/index.html"];
+#[cfg(target_os = "macos")]
+const WORKSPACE_DOCUMENTS: &[&str] = &["about:blank", "about:srcdoc"];
+
 #[derive(Default)]
-struct WindowsDocument {
-    opened: std::cell::Cell<bool>,
+struct WorkspaceDocument {
+    opened: std::cell::Cell<Option<&'static str>>,
     probing: std::cell::Cell<bool>,
     rejected_reload: std::cell::Cell<bool>,
 }
 
-#[cfg(any(windows, test))]
-impl WindowsDocument {
+impl WorkspaceDocument {
     fn allow(&self, url: &str) -> bool {
-        if url != "https://moteshift.localhost/index.html" {
+        let Some(current) = WORKSPACE_DOCUMENTS.iter().copied().find(|v| *v == url) else {
             return false;
-        }
-        if !self.opened.replace(true) {
+        };
+        let Some(opened) = self.opened.get() else {
+            self.opened.set(Some(current));
             return true;
-        }
-        if self.probing.get() {
+        };
+        if self.probing.get() && opened == current {
             self.rejected_reload.set(true);
         }
         false
     }
 
     fn begin_probe(&self) -> bool {
-        self.opened.get() && !self.probing.replace(true)
+        self.opened.get().is_some() && !self.probing.replace(true)
     }
 }
 
 struct View {
     web: WebView,
-    #[cfg(windows)]
-    document: std::rc::Rc<WindowsDocument>,
+    document: std::rc::Rc<WorkspaceDocument>,
     #[cfg(windows)]
     _context: wry::WebContext,
     window: Owned,
@@ -401,15 +404,14 @@ fn open_view(
     let edits = Arc::downgrade(&draft_ingress);
     let pending = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let queue = pending.clone();
+    let document = std::rc::Rc::new(WorkspaceDocument::default());
     #[cfg(target_os = "macos")]
-    let builder = WebViewBuilder::new()
-        .with_html(content)
-        .with_navigation_handler(|url| {
-            matches!(
-                url.as_str(),
-                "about:blank" | "about:srcdoc" | "about:blank#page"
-            )
-        });
+    let builder = {
+        let allowed = document.clone();
+        WebViewBuilder::new()
+            .with_html(content)
+            .with_navigation_handler(move |url| allowed.allow(&url))
+    };
     // Even a private controller can create a WebView2 runtime folder next
     // to the executable. Keep it in this user's (or this test's) workspace.
     #[cfg(windows)]
@@ -419,8 +421,6 @@ fn open_view(
         trace.note(Phase::ContextReady);
         context
     };
-    #[cfg(windows)]
-    let document = std::rc::Rc::new(WindowsDocument::default());
     #[cfg(windows)]
     let builder = {
         use std::borrow::Cow;
@@ -619,7 +619,6 @@ fn open_view(
     }
     Ok(View {
         web,
-        #[cfg(windows)]
         document,
         #[cfg(windows)]
         _context: context,
@@ -1604,20 +1603,25 @@ pub fn launch() -> Result<()> {
                 let first_save=testing && request["type"]=="save" && trace.begin_save();
                 if testing && request["type"]=="dictionary_sample"{trace.note(Phase::DictionarySample);}
                 let ready=testing&&request["type"]=="mounted"&&request["ready"]==true;
-                #[cfg(windows)]
                 if mode.as_deref()==Some("--self-test") && let Some(v)=view.as_ref(){
+                    // The first request number is local to a document. A
+                    // replacement page could otherwise restart the same test.
+                    if seq==1 && v.document.probing.get() {
+                        eprintln!("Workspace self-test restarted during reload");
+                        *flow=ControlFlow::ExitWithCode(1);return;
+                    }
                     // Exercise the actual browser reload path in the isolated
                     // test only. The synthetic prepare is always refused.
                     if request["type"]=="soundcheck_prepare"&&v.document.begin_probe()&&v.web.reload().is_err(){
-                        eprintln!("WebView2 reload test failed to start");
+                        eprintln!("Workspace reload test failed to start");
                         *flow=ControlFlow::ExitWithCode(1);return;
                     }
                     if ready{
                         if !v.document.rejected_reload.get(){
-                            eprintln!("WebView2 reload guard not observed");
+                            eprintln!("Workspace reload guard not observed");
                             *flow=ControlFlow::ExitWithCode(1);return;
                         }
-                        eprintln!("WebView2 reload blocked in the original view");
+                        eprintln!("Workspace reload blocked in the original view");
                     }
                 }
                 if ready {
@@ -2444,23 +2448,40 @@ mod local_settings_tests {
     }
 
     #[test]
-    fn windows_document_is_bound_to_one_view_even_after_a_reload() {
-        const APP: &str = "https://moteshift.localhost/index.html";
-        let view = WindowsDocument::default();
-        assert!(!view.begin_probe());
-        assert!(!view.allow("about:blank"));
-        assert!(!view.allow(&format!("{APP}?unexpected")));
-        assert!(view.allow(APP));
-        assert!(!view.allow(APP));
-        assert!(!view.rejected_reload.get());
-        assert!(view.begin_probe());
-        assert!(!view.begin_probe());
-        assert!(!view.allow(&format!("{APP}#page")));
-        assert!(!view.rejected_reload.get());
-        assert!(!view.allow(APP));
-        assert!(view.rejected_reload.get());
-        assert!(!view.allow(APP));
-        assert!(WindowsDocument::default().allow(APP));
+    fn each_workspace_is_bound_to_its_first_document_until_the_view_closes() {
+        for &app in WORKSPACE_DOCUMENTS {
+            let view = WorkspaceDocument::default();
+            assert!(!view.begin_probe());
+            for wrong in [
+                "",
+                "https://example.invalid/",
+                "file:///index.html",
+                "about:blank#page",
+            ] {
+                assert!(!view.allow(wrong));
+            }
+            #[cfg(windows)]
+            assert!(!view.allow("about:blank") && !view.allow("about:srcdoc"));
+            #[cfg(target_os = "macos")]
+            assert!(!view.allow("https://moteshift.localhost/index.html"));
+            assert!(!view.allow(&format!("{app}?unexpected")));
+            assert!(view.allow(app));
+            assert!(!view.allow(app));
+            assert!(!view.rejected_reload.get());
+            assert!(view.begin_probe());
+            assert!(!view.begin_probe());
+            for &other in WORKSPACE_DOCUMENTS {
+                if app != other {
+                    assert!(!view.allow(other));
+                }
+            }
+            assert!(!view.allow(&format!("{app}#page")));
+            assert!(!view.rejected_reload.get());
+            assert!(!view.allow(app));
+            assert!(view.rejected_reload.get());
+            assert!(!view.allow(app));
+            assert!(WorkspaceDocument::default().allow(app));
+        }
     }
 
     #[test]

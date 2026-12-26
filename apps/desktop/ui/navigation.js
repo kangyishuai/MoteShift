@@ -1,6 +1,11 @@
 // Direction keys are local to the focused foreground view. A confirmation
 // always activates the same focused control on release, never on key-down.
 let fromPad=false,focusCycle=0;
+document.querySelector('a.skip').addEventListener('click',e=>{
+    e.preventDefault();
+    if(dom.dialog.open)return;
+    cancelGestures();dom.page.focus({preventScroll:true});dom.page.scrollTop=0;
+});
 const candidateSelector='button:not(:disabled),input[type="checkbox"]:not(:disabled),select:not(:disabled),summary';
 const reviewReading='.review-body,.review-body .limit[tabindex="0"]';
 const visibleActions=selector=>$$(selector).filter(b=>b.getClientRects().length&&!b.closest('[inert]'));
@@ -127,7 +132,7 @@ function releaseControl(saved){
     if(saved.cycle!==focusCycle||!sameFocus(saved))return;
     if(saved.button.matches('select')){
         editSelector(saved.button);
-    }else if(saved.button.matches('button:not(:disabled),input[type="checkbox"]:not(:disabled),summary')){
+    }else if(saved.button.matches('button:not(:disabled),input[type="checkbox"]:not(:disabled),summary,a.skip')){
         saved.button.click();
     }
 }
