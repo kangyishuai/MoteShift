@@ -7,14 +7,14 @@ use std::{
     time::Duration,
 };
 
-fn sample() -> Result<(Pair, Pair)> {
+pub(super) fn sample() -> Result<(Pair, Pair)> {
     let a = Identity::create("same")?;
     let b = Identity::create("same")?;
     let left = a.trust(b.public(), &b.public().fingerprint()?)?;
     let right = b.trust(a.public(), &a.public().fingerprint()?)?;
     Ok((left, right))
 }
-fn sockets() -> Result<(TcpStream, TcpStream)> {
+pub(super) fn sockets() -> Result<(TcpStream, TcpStream)> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| IO)?;
     let first = TcpStream::connect(listener.local_addr().map_err(|_| IO)?).map_err(|_| IO)?;
     Ok((first, listener.accept().map_err(|_| IO)?.0))

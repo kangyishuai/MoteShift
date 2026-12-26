@@ -1,3 +1,4 @@
+pub mod pickup;
 pub mod roster;
 pub mod sound;
 use super::{
@@ -50,7 +51,8 @@ impl TemporaryPort {
         self.0
     }
     fn bound(socket: &TcpListener) -> Result<Self> {
-        Self::read(&socket.local_addr().map_err(|_| IO)?.port().to_string())
+        let port = socket.local_addr().map_err(|_| IO)?.port();
+        Self::read(&port.to_string()).map_err(|_| "系统分配的临时端口不在支持范围内，本次已停止")
     }
 }
 
@@ -407,15 +409,28 @@ pub fn receive(
     let mut connection = ServerConnection::new(pair.server.clone()).map_err(|_| INVALID)?;
     connection.complete_io(&mut pipe).map_err(|_| INVALID)?;
     match_identity(&connection, pair)?;
+    let deadline = pipe.deadline;
     let mut wire = StreamOwned::new(connection, pipe);
-    let hello = target.hello()?;
-    write_msg(&mut wire, &hello, 1024)?;
-    let packet: Packet = read_msg(&mut wire, MAX_ACTION)?;
-    let reply = target.accept(&hello, packet, stop, wire.sock.deadline, deliver)?;
-    stop.check()?;
-    write_msg(&mut wire, &reply, 512)?;
+    let result = receive_command(&mut wire, deadline, stop, target, deliver)?;
     wire.conn.send_close_notify();
     let _ = wire.flush();
+    Ok(result)
+}
+
+fn receive_command(
+    wire: &mut (impl Read + Write),
+    deadline: Instant,
+    stop: &Switch,
+    target: &mut Receiver,
+    deliver: impl FnOnce(Incoming),
+) -> Result<Receipt> {
+    stop.check()?;
+    let hello = target.hello()?;
+    write_msg(wire, &hello, 1024)?;
+    let packet: Packet = read_msg(wire, MAX_ACTION)?;
+    let reply = target.accept(&hello, packet, stop, deadline, deliver)?;
+    stop.check()?;
+    write_msg(wire, &reply, 512)?;
     Ok(reply.status)
 }
 
@@ -426,6 +441,7 @@ pub struct Channel {
     local: Ipv4Addr,
     remote: Ipv4Addr,
     port: u16,
+    offer: Option<Arc<Listener>>,
     sender: Sender,
 }
 impl Channel {
@@ -439,6 +455,7 @@ impl Channel {
             local,
             remote,
             port: TARGET,
+            offer: None,
             sender: Sender::new()?,
         })
     }
@@ -467,6 +484,13 @@ impl Channel {
         selected: Option<&Selection>,
         action: Command,
     ) -> Result<Prepared> {
+        if self
+            .offer
+            .as_ref()
+            .is_some_and(|listener| !listener.generation.same(stop))
+        {
+            return Err(INVALID);
+        }
         Ok(Prepared {
             channel: self.clone(),
             order: self.sender.plan(stop, selected, action)?,
@@ -487,6 +511,9 @@ impl Prepared {
             return Err(OFF);
         }
         let c = self.channel;
+        if let Some(listener) = c.offer.as_deref() {
+            return pickup::offer(listener, c.remote, &c.pair, &c.sender, self.order);
+        }
         let stream = connect(c.local, c.remote, c.port, &self.order.stop)?;
         perform(stream, &c.pair, &c.sender, self.order)
     }
@@ -506,14 +533,31 @@ pub(super) fn perform(
     let mut connection = ClientConnection::new(pair.client.clone(), name).map_err(|_| INVALID)?;
     connection.complete_io(&mut pipe).map_err(|_| INVALID)?;
     match_identity(&connection, pair)?;
+    let deadline = pipe.deadline;
     let mut wire = StreamOwned::new(connection, pipe);
+    send_command(&mut wire, deadline, pair, sender, order, false)
+}
+
+fn send_command(
+    wire: &mut (impl Read + Write),
+    deadline: Instant,
+    pair: &Pair,
+    sender: &Sender,
+    order: Order,
+    pickup_only: bool,
+) -> Result<Acknowledgement> {
+    let stop = order.stop.clone();
+    stop.check()?;
     let peer = pair.peer().fingerprint()?;
-    let hello: Hello = read_msg(&mut wire, 1024)?;
+    let hello: Hello = read_msg(wire, 1024)?;
+    if pickup_only && !sender.accepts_pickup(&hello) {
+        return Err(INVALID);
+    }
     let frame = sender.frame(&peer, &hello, order)?;
     stop.check()?;
-    write_msg(&mut wire, &frame, MAX_ACTION).map_err(|_| UNKNOWN)?;
-    let ack: Reply = read_msg(&mut wire, 512).map_err(|_| UNKNOWN)?;
-    if Instant::now() >= wire.sock.deadline {
+    write_msg(wire, &frame, MAX_ACTION).map_err(|_| UNKNOWN)?;
+    let ack: Reply = read_msg(wire, 512).map_err(|_| UNKNOWN)?;
+    if Instant::now() >= deadline {
         return Err(UNKNOWN);
     }
     sender.confirm(peer, hello, frame, ack, &stop)

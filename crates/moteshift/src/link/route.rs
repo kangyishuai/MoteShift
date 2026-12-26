@@ -278,6 +278,9 @@ impl Sender {
             seq: Arc::new(AtomicU64::new(0)),
         })
     }
+    pub(super) fn accepts_pickup(&self, hello: &Hello) -> bool {
+        self.drafts_only && hello.grants.text && !hello.grants.pages && hello.choices.is_empty()
+    }
     pub(super) fn frame(&self, peer: &str, hello: &Hello, order: Order) -> Result<Packet> {
         order.stop.check()?;
         self.check_scope(&order.command)?;

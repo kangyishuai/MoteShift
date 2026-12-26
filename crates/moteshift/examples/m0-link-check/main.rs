@@ -25,6 +25,17 @@ enum Side {
     Host = 1,
     Join = 2,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReturnPath {
+    Fixed,
+    Temporary,
+    Client,
+}
+impl ReturnPath {
+    fn opens_receiver(self, side: Side) -> bool {
+        !(self == Self::Client && side == Side::Join)
+    }
+}
 impl Side {
     fn other(self) -> Self {
         match self {
@@ -32,12 +43,14 @@ impl Side {
             Self::Join => Self::Host,
         }
     }
-    fn name(self, temporary: bool) -> &'static str {
-        match (self, temporary) {
-            (Self::Host, false) => "MoteShift A",
-            (Self::Join, false) => "MoteShift B",
-            (Self::Host, true) => "MoteShift A temporary return",
-            (Self::Join, true) => "MoteShift B temporary return",
+    fn name(self, path: ReturnPath) -> &'static str {
+        match (self, path) {
+            (Self::Host, ReturnPath::Client) => "MoteShift A host",
+            (Self::Join, ReturnPath::Client) => "MoteShift B client",
+            (Self::Host, ReturnPath::Fixed) => "MoteShift A",
+            (Self::Join, ReturnPath::Fixed) => "MoteShift B",
+            (Self::Host, ReturnPath::Temporary) => "MoteShift A temporary return",
+            (Self::Join, ReturnPath::Temporary) => "MoteShift B temporary return",
         }
     }
     fn draft(self) -> Command {
@@ -51,16 +64,17 @@ impl Side {
     }
 }
 
-fn mode(args: &[String]) -> Result<Option<(Side, bool)>> {
-    let (role, temporary) = match args {
+fn mode(args: &[String]) -> Result<Option<(Side, ReturnPath)>> {
+    let (role, path) = match args {
         [flag] if flag == "--preflight" => return Ok(None),
-        [role] => (role, false),
-        [role, flag] if flag == "--temporary-return" => (role, true),
+        [role] => (role, ReturnPath::Fixed),
+        [role, flag] if flag == "--temporary-return" => (role, ReturnPath::Temporary),
+        [role, flag] if flag == "--client-receive" => (role, ReturnPath::Client),
         _ => return Err("请在双方确认后分别以 --host、--join 启动"),
     };
     match role.as_str() {
-        "--host" => Ok(Some((Side::Host, temporary))),
-        "--join" => Ok(Some((Side::Join, temporary))),
+        "--host" => Ok(Some((Side::Host, path))),
+        "--join" => Ok(Some((Side::Join, path))),
         _ => Err("需经双方明确同意并在两个普通权限终端分别选择 --host 和 --join"),
     }
 }
@@ -69,9 +83,9 @@ fn keypad_mode(args: &[String]) -> Result<bool> {
     if !args.iter().any(|arg| arg == "--keypad") {
         return Ok(false);
     }
-    if !matches!(args,[role,temp,keypad] if role=="--join" && temp=="--temporary-return" && keypad=="--keypad")
+    if !matches!(args,[role,temp,keypad] if role=="--join" && matches!(temp.as_str(),"--temporary-return"|"--client-receive") && keypad=="--keypad")
     {
-        return Err("点击输入仅用于 Windows 端临时回程核对");
+        return Err("点击输入仅用于 Windows 端指定模式的双机核对");
     }
     Ok(true)
 }
@@ -195,7 +209,7 @@ impl Progress {
 }
 fn pair(trial: &Trial<'_>, keypad: bool) -> Result<Pair> {
     let gate = &trial.gate;
-    let identity = Identity::create(trial.side.name(trial.temporary))?;
+    let identity = Identity::create(trial.side.name(trial.path))?;
     let card = identity.public();
     let candidate = match trial.side {
         Side::Host => {
@@ -211,7 +225,7 @@ fn pair(trial: &Trial<'_>, keypad: bool) -> Result<Pair> {
         }
         Side::Join => link::exchange(trial.local, trial.remote, &card, gate)?,
     };
-    if candidate.card().name() != trial.side.other().name(trial.temporary) {
+    if candidate.card().name() != trial.side.other().name(trial.path) {
         return Err(WRONG);
     }
     let mine = card.fingerprint()?;
@@ -268,12 +282,12 @@ fn run() -> Result<()> {
     let started = Instant::now();
     let gate = Switch::window(LIMIT);
     let local = address()?;
-    let Some((side, temporary)) = selected else {
+    let Some((side, path)) = selected else {
         eprintln!("已核对终端权限与网卡。未开启监听或发送。");
         return Ok(());
     };
     let progress = Progress::default();
-    let result = check(side, temporary, local, gate, started, &progress, keypad);
+    let result = check(side, path, local, gate, started, &progress, keypad);
     if result.is_err() {
         println!("{}", progress.stopped(started.elapsed()));
     }
@@ -282,21 +296,18 @@ fn run() -> Result<()> {
 
 fn check(
     side: Side,
-    temporary: bool,
+    path: ReturnPath,
     local: Ipv4Addr,
     gate: Switch,
     started: Instant,
     progress: &Progress,
     keypad: bool,
 ) -> Result<()> {
-    eprintln!(
-        "{} · 仅一次双向合成测试，170 秒后停止。",
-        side.name(temporary)
-    );
-    if temporary {
-        eprintln!("A 固定接收。B 核对后仅申请本次两个临时端口。");
-    } else {
-        eprintln!("两端均使用固定接收端口。");
+    eprintln!("{} · 仅一次双向合成测试，170 秒后停止。", side.name(path));
+    match path {
+        ReturnPath::Temporary => eprintln!("A 固定接收。B 核对后仅申请本次两个临时端口。"),
+        ReturnPath::Fixed => eprintln!("两端均使用固定接收端口。"),
+        ReturnPath::Client => eprintln!("B 仅主动连接 A。每个方向单独核对文字与标记，B 不监听。"),
     }
     eprintln!("如出现权限或防火墙提示，停止操作，不更改系统设置。");
     eprintln!("每边一份假草稿、{BLOCKS} 包合成标记。无采集、播放或真实草稿。");
@@ -319,7 +330,7 @@ fn check(
         remote,
         side,
         gate,
-        temporary,
+        path,
         progress,
     };
     let pair = pair(&trial, keypad)?;
@@ -328,7 +339,7 @@ fn check(
     trial.gate.stop();
     drop(pair);
     let (counts, received) = data?;
-    if progress.0.get() != 11 {
+    if progress.0.get() != if path.opens_receiver(side) { 11 } else { 9 } {
         return Err(STOP);
     }
     eprintln!("本端核对完成。还需比对两边的计数和回执。");
@@ -369,11 +380,20 @@ mod tests {
         assert!(mode(&[]).is_err());
         assert!(mode(&["--host".into(), "extra".into()]).is_err());
         assert!(mode(&["--preflight".into(), "--temporary-return".into()]).is_err());
-        assert!(mode(&["--join".into()])? == Some((Side::Join, false)));
-        assert!(mode(&["--host".into(), "--temporary-return".into()])? == Some((Side::Host, true)));
+        assert!(mode(&["--join".into()])? == Some((Side::Join, ReturnPath::Fixed)));
+        assert!(
+            mode(&["--host".into(), "--temporary-return".into()])?
+                == Some((Side::Host, ReturnPath::Temporary))
+        );
         for side in [Side::Host, Side::Join] {
-            assert_ne!(side.name(true), side.name(false));
-            assert_ne!(side.name(true), side.other().name(true));
+            assert_ne!(
+                side.name(ReturnPath::Temporary),
+                side.name(ReturnPath::Fixed)
+            );
+            assert_ne!(
+                side.name(ReturnPath::Temporary),
+                side.other().name(ReturnPath::Temporary)
+            );
         }
         let local = Ipv4Addr::new(10, 4, 9, 7);
         for n in ["", "7", "0", "255", "17.", "017", "+17", "256", " 17"] {
@@ -405,6 +425,33 @@ mod tests {
         let gate = Switch::window(Duration::ZERO);
         assert!(operator_entry(&gate, true, 2, None).is_err());
         assert!(operator_entry(&gate, true, 2, Some(("one", "two"))).is_err());
+        Ok(())
+    }
+    #[test]
+    fn the_client_does_not_open_a_receiver_or_mix_up_the_other_modes() -> Result<()> {
+        let args = ["--join".into(), "--client-receive".into()];
+        assert!(mode(&args)? == Some((Side::Join, ReturnPath::Client)));
+        assert!(keypad_mode(&[
+            args[0].clone(),
+            args[1].clone(),
+            "--keypad".into()
+        ])?);
+        assert!(
+            mode(&[
+                args[0].clone(),
+                args[1].clone(),
+                "--temporary-return".into()
+            ])
+            .is_err()
+        );
+        assert!(!ReturnPath::Client.opens_receiver(Side::Join));
+        assert!(ReturnPath::Client.opens_receiver(Side::Host));
+        for other in [ReturnPath::Fixed, ReturnPath::Temporary] {
+            assert!(other.opens_receiver(Side::Join));
+            for side in [Side::Host, Side::Join] {
+                assert_ne!(side.name(ReturnPath::Client), side.name(other));
+            }
+        }
         Ok(())
     }
     #[test]
