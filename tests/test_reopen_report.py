@@ -87,6 +87,44 @@ class ReopenReport(unittest.TestCase):
                              (median, p95, p99))
             self.assertEqual((result["actual_idle_ms"], result["post_idle_cycle_ms"]), (idle, final))
 
+    def test_mac_reopen_after_eight_hours_for_each_client_build(self):
+        root = Path(__file__).resolve().parents[1] / "docs/verification"
+        for revision, expected in [
+            ("bd2a530", [
+                (13.5478, 13.5315, 13.5628, 13.4690, 0.00976,
+                 1384.328, 1932.252, 2082.461, 28800100.214, 1345.959),
+                (10.5791, -0.0781, 0.1562, 0.1406, 0.00161,
+                 2498.300, 3103.758, 3305.491, 28800001.667, 1783.442),
+            ]),
+            ("dfbd50f", [
+                (14.9071, 17.7035, 11.3285, 11.4223, 0.00474,
+                 662.126, 684.866, 693.717, 28800201.078, 824.120),
+                (10.2822, 0.0312, 0.4375, 0.4375, 0.00054,
+                 933.210, 963.341, 967.367, 28800003.335, 971.655),
+            ]),
+        ]:
+            modes = ("regular", "light")
+            traces = [report.load(root / f"reopen-mac-{revision}-long-{m}.jsonl") for m in modes]
+            pair = report.compare_reopens(*traces, 28800)
+            for mode, trace, numbers in zip(modes, traces, expected):
+                with self.subTest(revision=revision, mode=mode):
+                    data = pair[mode]
+                    self.assertTrue(data["host_only"])
+                    self.assertEqual((data["metric"], data["closed"]), ("physical-footprint", 30))
+                    idle, final = data["idle"], data["reopen"]
+                    self.assertEqual(set(idle), {"5", "30", "60", "600", "3600", "28800"})
+                    self.assertEqual((final["controls"], final["total_closes"]), (29, 31))
+                    self.assertEqual((data["baseline_mib"], idle["30"]["delta_mib"],
+                                      idle["3600"]["delta_mib"], idle["28800"]["delta_mib"],
+                                      idle["28800"]["single_core_pct"], final["control_median_ms"],
+                                      final["control_p95_ms"], final["control_max_ms"],
+                                      final["actual_idle_ms"], final["post_idle_cycle_ms"]), numbers)
+                    missing = [r for r in trace if r["stage"] != "idle" or r["idle_ms"] // 1000 != 3600]
+                    with self.assertRaises(ValueError):
+                        report.reopen_trial(missing, light=mode == "light", seconds=28800)
+                    with self.assertRaises(ValueError):
+                        report.reopen_trial(trace[:-1], light=mode == "light", seconds=28800)
+
     def test_published_eight_hour_trials_cover_all_controls_and_one_more_cycle(self):
         root = Path(__file__).resolve().parents[1] / "docs/verification"
         data = report.compare_reopens(report.load(root / "reopen-long-regular.jsonl"),
