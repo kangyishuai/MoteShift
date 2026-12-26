@@ -14,11 +14,43 @@ pub(super) struct Stop {
     status: &'static str,
 }
 
-fn stopped(result: Result<Value>) -> &'static str {
-    match result {
-        Ok(v) if v["ok"] == true && v["pending"] == true => "requested",
-        Ok(v) if v["ok"] == true => "retired",
-        _ => "unknown",
+const UNCONFIRMED: &str = "未确认上次试音已停止，请松开语音键，急停并退出轻遥";
+const CLOSING: &str = "上次设备还在收尾，稍后再准备试音";
+
+fn stopped(job: &str, result: Result<Value>) -> &'static str {
+    let Ok(reply) = result else { return "unknown" };
+    if job.is_empty() {
+        return "unknown";
+    }
+    if reply == json!({"ok":true,"job":job,"pending":true}) {
+        "requested"
+    } else if reply == json!({"ok":true,"job":job,"pending":false}) {
+        "retired"
+    } else {
+        "unknown"
+    }
+}
+
+impl Stop {
+    // Only a read of the pending job can change its receipt. An ambiguous
+    // release is sticky, even if a delayed response subsequently arrives.
+    fn observe_idle(&mut self, result: Result<Value>) -> Result<()> {
+        match self.status {
+            "retired" | "inactive" => return Ok(()),
+            "requested" if !self.id.is_empty() => {}
+            _ => return Err(UNCONFIRMED),
+        }
+        match result {
+            Ok(reply) if reply == json!({"ok":true,"job":self.id,"idle":true}) => {
+                self.status = "retired";
+                Ok(())
+            }
+            Ok(reply) if reply == json!({"ok":true,"job":self.id,"idle":false}) => Err(CLOSING),
+            _ => {
+                self.status = "unknown";
+                Err(UNCONFIRMED)
+            }
+        }
     }
 }
 
@@ -88,7 +120,10 @@ impl Trial {
     fn stop(mut self, s: &Session) -> (Value, Stop) {
         self.permit.stop();
         let status = if self.activated.is_some() {
-            stopped(s.call(json!({"type":"soundcheck_stop","job":self.id})))
+            stopped(
+                &self.id,
+                s.call(json!({"type":"soundcheck_stop","job":self.id})),
+            )
         } else {
             "inactive"
         };
@@ -235,19 +270,13 @@ impl Media {
             .as_ref()
             .is_some_and(|v| v.status == "unknown")
         {
-            return Err("未确认上次试音已停止，请先退出并重新打开轻遥");
+            return Err(UNCONFIRMED);
         }
         if self.sound_busy() || !self.sound_idle() || s.private_context() || !s.monitored {
             return Err(BUSY);
         }
         if let Some(previous) = self.sound_stop.as_mut().filter(|v| v.status == "requested") {
-            let idle = s
-                .call(json!({"type":"soundcheck_idle","job":previous.id}))
-                .is_ok_and(|r| r["ok"] == true && r["idle"] == true);
-            if !idle {
-                return Err("上次设备还在收尾，稍后再准备试音");
-            }
-            previous.status = "retired";
+            previous.observe_idle(s.call(json!({"type":"soundcheck_idle","job":previous.id})))?;
         }
         let id = format!("meter-{:016x}{:016x}", local_ref()?, local_ref()?);
         let permit = self.gate.arm(self.entered, &id, "@soundcheck");
@@ -284,9 +313,40 @@ impl Media {
         if p.step(Event::Confirm, now) != Stage::Connecting {
             return Err(OLD);
         }
-        p.activated = Some(now);
         // The renderer supplies no input device, service or routing fields.
         Ok(json!({"type":"soundcheck_start","job":p.id,"permission":p.permission}))
+    }
+
+    // Activation marks the call boundary. A cancelled preview has no native
+    // resources to release. A lost reply still requires the matching stop.
+    fn dispatch_check(
+        &mut self,
+        s: &Session,
+        start: Value,
+        call: impl FnOnce(Value) -> Result<Value>,
+    ) -> Result<Value> {
+        let p = self.sound.as_mut().ok_or(OLD)?;
+        if p.activated.is_some() || p.cycle.stage() != Stage::Connecting || start["job"] != p.id {
+            return Err(OLD);
+        }
+        let now = Instant::now();
+        if !p.current(s, now) {
+            self.stop_sound(s);
+            return Err(OLD);
+        }
+        p.activated = Some(now);
+        let reply = call(start);
+        if !matches!(&reply,Ok(v) if *v==json!({"ok":true})) {
+            if matches!(reply,Ok(v) if v==json!({"started":false,"job":p.id})) {
+                p.activated = None;
+            }
+            self.stop_sound(s);
+            return Err(DENIED);
+        }
+        if self.expire_sound(s).is_some() {
+            return Err(OLD);
+        }
+        Ok(self.sound.as_ref().ok_or(OLD)?.response())
     }
 
     pub fn sound_request(&mut self, s: &mut Session, r: &Value) -> Result<Value> {
@@ -310,28 +370,25 @@ impl Media {
             Some("soundcheck_prepare") => self.prepare_sound(s, permission),
             Some("soundcheck_confirm") if r["permission"] == permission => {
                 let start = self.confirm_sound(s, r)?;
-                if !self
-                    .sound
-                    .as_ref()
-                    .is_some_and(|p| p.current(s, Instant::now()))
-                {
-                    self.stop_sound(s);
-                    return Err(OLD);
-                }
-                if !s.call(start).is_ok_and(|v| v["ok"] == true) {
-                    self.stop_sound(s);
-                    return Err(DENIED);
-                }
-                if self.expire_sound(s).is_some() {
-                    return Err(OLD);
-                }
-                Ok(self.sound.as_ref().ok_or(OLD)?.response())
+                self.dispatch_check(s, start, |command| s.call(command))
             }
             _ => Err(OLD),
         }
     }
 
     pub fn sound_event(&mut self, s: &Session, data: &Value, received: Instant) -> Option<Value> {
+        if self.sound.is_none()
+            && let Some(stop) = self.sound_stop.as_mut().filter(|v| v.status == "requested")
+            && data == &json!({"type":"soundcheck","phase":"cancelled","job":stop.id,"level":0})
+        {
+            // A late failure may arrive after the user closed the panel and
+            // disconnected the remote. Read the receipt, never send Stop twice.
+            let reply = s.call(json!({"type":"soundcheck_idle","job":stop.id}));
+            if stop.observe_idle(reply) == Err(UNCONFIRMED) {
+                return Some(json!({"type":"error","message":UNCONFIRMED}));
+            }
+            return None;
+        }
         self.sound_progress(s, data, received, || Self::require_front(s).is_ok())
     }
 
@@ -425,6 +482,7 @@ mod tests {
             start,
             json!({"type":"soundcheck_start","job":r["token"],"permission":false})
         );
+        m.dispatch_check(s, start, |_| Ok(json!({"ok":true})))?;
         assert!(m.confirm_sound(s, &r).is_err());
         m.reject_sound_preview(s, &r);
         assert!(m.sound_busy());
@@ -433,11 +491,162 @@ mod tests {
         Ok(r)
     }
     #[test]
+    fn cancelled_before_dispatch_and_explicit_rejection_have_no_worker() -> Result<()> {
+        fixture(|m, s| {
+            let r = arm(m, s, false)?;
+            let start = m.confirm_sound(s, &r)?;
+            m.sound.as_ref().ok_or(OLD)?.permit.stop();
+            assert_eq!(
+                m.dispatch_check(s, start, |_| panic!("cancelled worker started")),
+                Err(OLD)
+            );
+            assert_eq!(m.sound_drop(s, &r)["stop"], "inactive");
+            m.entered = m.gate.epoch();
+            let next = m.prepare_sound(s, false)?;
+            let r = json!({"confirmed":true,"revision":s.revision,"editorView":s.view.to_string(),
+                "token":next["token"],"permission":false});
+            let start = m.confirm_sound(s, &r)?;
+            assert_eq!(
+                m.dispatch_check(s, start, |v| Ok(json!({"job":v["job"],"started":false}))),
+                Err(DENIED)
+            );
+            assert_eq!(m.sound_drop(s, &r)["stop"], "inactive");
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn lost_start_and_late_shutdown_failures_stay_blocked() -> Result<()> {
+        for response in [
+            Err("unavailable"),
+            Ok(json!({"job":"wrong","started":false})),
+            Ok(json!({"ok":true,"started":false})),
+        ] {
+            fixture(|m, s| {
+                let r = arm(m, s, false)?;
+                let start = m.confirm_sound(s, &r)?;
+                assert_eq!(m.dispatch_check(s, start, |_| response), Err(DENIED));
+                assert_eq!(m.sound_drop(s, &r)["stop"], "unknown");
+                assert_eq!(m.prepare_sound(s, false), Err(UNCONFIRMED));
+                Ok(())
+            })?;
+        }
+        fixture(|m, s| {
+            let r = measuring(m, s)?;
+            m.sound_drop(s, &r);
+            m.sound_stop.as_mut().ok_or(OLD)?.status = "requested";
+            let mut late = json!({"type":"soundcheck","phase":"cancelled","job":"old","level":0});
+            assert!(m.sound_event(s, &late, Instant::now()).is_none());
+            assert_eq!(m.sound_drop(s, &r)["stop"], "requested");
+            late["job"] = r["token"].clone();
+            assert_eq!(
+                m.sound_event(s, &late, Instant::now()),
+                Some(json!({"type":"error","message":UNCONFIRMED}))
+            );
+            assert!(m.sound_event(s, &late, Instant::now()).is_none());
+            assert_eq!(m.sound_drop(s, &r)["stop"], "unknown");
+            assert!(send(m, s, &r, "end").is_err());
+            assert_eq!(m.prepare_sound(s, false), Err(UNCONFIRMED));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn missing_or_contradictory_release_evidence_is_not_confirmation() {
+        for reply in [
+            json!({"ok":true}),
+            json!({"ok":false,"job":"one","pending":false}),
+            json!({"ok":true,"job":"one","pending":"false"}),
+            json!({"ok":true,"job":"one","pending":false,"error":"failed"}),
+            json!({"ok":true,"job":"another","pending":false}),
+            json!({"ok":true,"job":"one","idle":true}),
+        ] {
+            assert_eq!(stopped("one", Ok(reply)), "unknown");
+        }
+        assert_eq!(
+            stopped("", Ok(json!({"ok":true,"job":"","pending":false}))),
+            "unknown"
+        );
+        assert_eq!(stopped("one", Err("fixture")), "unknown");
+        assert_eq!(
+            stopped("one", Ok(json!({"ok":true,"job":"one","pending":true}))),
+            "requested"
+        );
+        assert_eq!(
+            stopped("one", Ok(json!({"ok":true,"job":"one","pending":false}))),
+            "retired"
+        );
+    }
+
+    #[test]
+    fn only_the_matching_idle_read_can_retire_a_pending_worker() {
+        let pending = || Stop {
+            id: "one".into(),
+            status: "requested",
+        };
+        let done = || Ok(json!({"ok":true,"job":"one","idle":true}));
+        let mut good = pending();
+        for _ in 0..2 {
+            assert_eq!(
+                good.observe_idle(Ok(json!({"ok":true,"job":"one","idle":false}))),
+                Err(CLOSING)
+            );
+            assert_eq!(good.status, "requested");
+        }
+        assert_eq!(good.observe_idle(done()), Ok(()));
+        assert_eq!(good.status, "retired");
+        for result in [
+            Err("fixture"),
+            Ok(json!({"ok":true,"idle":true})),
+            Ok(json!({"ok":true,"job":"other","idle":true})),
+            Ok(json!({"ok":true,"job":"one","idle":1})),
+            Ok(json!({"ok":true,"job":"one","idle":true,"pending":true})),
+            Ok(json!({"ok":false,"job":"one","idle":true})),
+            Ok(json!({"ok":true,"job":"one","pending":false})),
+        ] {
+            let mut stop = pending();
+            assert_eq!(stop.observe_idle(result), Err(UNCONFIRMED));
+            assert_eq!(stop.observe_idle(done()), Err(UNCONFIRMED));
+            assert_eq!(stop.status, "unknown");
+        }
+    }
+
+    #[test]
+    fn first_conclusive_or_unknown_idle_read_is_terminal() {
+        // Five possible replies over four read-only checks. A missing response
+        // cannot be repaired with a later result for this or any other job.
+        for mut sequence in 0..5_usize.pow(4) {
+            let mut stop = Stop {
+                id: "one".into(),
+                status: "requested",
+            };
+            let mut final_reply = None;
+            for _ in 0..4 {
+                let step = sequence % 5;
+                sequence /= 5;
+                let value = match step {
+                    0 => Ok(json!({"ok":true,"job":"one","idle":false})),
+                    1 => Ok(json!({"ok":true,"job":"one","idle":true})),
+                    2 => Ok(json!({"ok":true,"job":"other","idle":true})),
+                    3 => Ok(json!({"ok":true,"job":"one","idle":null})),
+                    _ => Err("missing"),
+                };
+                if step != 0 && final_reply.is_none() {
+                    final_reply = Some(step == 1);
+                }
+                let (reply, status) = match final_reply {
+                    None => (Err(CLOSING), "requested"),
+                    Some(false) => (Err(UNCONFIRMED), "unknown"),
+                    Some(true) => (Ok(()), "retired"),
+                };
+                assert_eq!(stop.observe_idle(value), reply);
+                assert_eq!(stop.status, status);
+            }
+        }
+    }
+
+    #[test]
     fn cancellation_preserves_the_native_result_even_if_expiry_arrives_first() -> Result<()> {
-        assert_eq!(stopped(Ok(json!({"ok":true}))), "retired");
-        assert_eq!(stopped(Ok(json!({"ok":true,"pending":true}))), "requested");
-        assert_eq!(stopped(Ok(json!({"ok":false}))), "unknown");
-        assert_eq!(stopped(Err("fixture")), "unknown");
         fixture(|m, s| {
             let pending = arm(m, s, false)?;
             let cancelled = m.sound_drop(s, &pending);
@@ -547,7 +756,8 @@ mod tests {
         assert!(permission_mode(&d, false).is_err() && permission_mode(&d, true).is_err());
         fixture(|m, s| {
             let old = arm(m, s, true)?;
-            m.confirm_sound(s, &old)?;
+            let start = m.confirm_sound(s, &old)?;
+            m.dispatch_check(s, start, |_| Ok(json!({"ok":true})))?;
             assert_eq!(send(m, s, &old, "ready")?["phase"], "stopped");
             let r = measuring(m, s)?;
             let late = json!({"type":"soundcheck_drop","token":old["token"]});
@@ -587,15 +797,15 @@ mod tests {
             let next = m.prepare_sound(s, false)?;
             let r = json!({"confirmed":true,"revision":s.revision,"editorView":s.view.to_string(),
                 "permission":false,"token":next["token"]});
-            m.confirm_sound(s, &r)?;
+            let start = m.confirm_sound(s, &r)?;
+            m.dispatch_check(s, start, |_| Ok(json!({"ok":true})))?;
             assert!(m.retire_sound_preview(s).is_none() && m.sound_busy());
             m.sound_drop(s, &r);
             // The fake platform cannot prove the worker has finished.
             m.sound_stop.as_mut().ok_or(OLD)?.status = "requested";
-            assert_eq!(
-                m.prepare_sound(s, false),
-                Err("上次设备还在收尾，稍后再准备试音")
-            );
+            assert_eq!(m.prepare_sound(s, false), Err(UNCONFIRMED));
+            assert_eq!(m.sound_drop(s, &r)["stop"], "unknown");
+            assert_eq!(m.prepare_sound(s, false), Err(UNCONFIRMED));
             assert!(!m.sound_busy() && !m.capturing());
             Ok(())
         })

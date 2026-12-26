@@ -71,7 +71,7 @@ REQUIRED = {
         "confirm_meter verified physical_press meter_value end_meter end_meter",
         setup="soundcheck", authorizations=1, reports=1, nonzero=1, retired=0),
     "meter-withdrawn": case("audio", "T34",
-        "confirm_meter verified physical_press cancel_meter meter_value end_meter confirm_meter",
+        "confirm_meter verified physical_press meter_value cancel_meter cancel_meter meter_value end_meter confirm_meter",
         setup="soundcheck", authorizations=1, reports=0, nonzero=0, retired=1),
     "meter-device-changed": case("audio", "T07",
         "confirm_meter verified physical_press revoke_meter end_meter",

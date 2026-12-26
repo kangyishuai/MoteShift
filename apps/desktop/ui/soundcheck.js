@@ -15,7 +15,7 @@ function dropSound(c,token=c.token){
     api('soundcheck_drop',{token}).catch(()=>null).then(v=>{
         if(c.turn!==soundSerial||state.locked||state.private)return;
         if(v?.stop==='inactive'||v?.stop==='retired')return;
-        const note=v?.stop==='requested'?'已请求停止，请松开语音键并等设备完成收尾。':
+        const note=v?.stop==='requested'?'已请求停止，请松开语音键。若迟迟未确认，请急停并退出轻遥。':
             '本次结果已作废，但未确认设备停止。请松开语音键，从托盘急停并退出轻遥。';
         if(c===soundPanel&&$('#soundStopStatus'))$('#soundStopStatus').textContent=note;
         else notify(note,true);

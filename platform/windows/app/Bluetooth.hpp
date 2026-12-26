@@ -211,10 +211,15 @@ struct HidWatch {
         client=std::make_unique<Weak>(op);
         return CM_Register_Notification(&filter,client.get(),notify,&handle)==CR_SUCCESS;
     }
-    ~HidWatch(){
-        if(handle&&CM_Unregister_Notification(handle)!=CR_SUCCESS)
-            (void)client.release(); // Never free callback state while registered.
+    bool close()noexcept{
+        auto owned=handle;
+        handle=nullptr;
+        if(!owned)return true;
+        if(CM_Unregister_Notification(owned)==CR_SUCCESS)return true;
+        (void)client.release(); // Never free callback state while registered.
+        return false;
     }
+    ~HidWatch(){close();}
 };
 
 // The callback guard has retired this stream before reading the aggregate.
@@ -225,7 +230,8 @@ inline void finishCheck(const StreamState& state){
     const auto& m=state.meter;
     const auto& d=state.decoder;
     auto us=static_cast<uint64_t>(duration_cast<microseconds>(state.stopped-state.started).count());
-    if(!op->checking||!ms_meter_end(&m,&d,us,state.serial==0)||op->cancelled||!op->active()){
+    if(!op->checking||!op->receipt||!op->receipt->reusable()||
+       !ms_meter_end(&m,&d,us,state.serial==0)||op->cancelled||!op->active()){
         op->abort(L"未确认正常松键");return;
     }
     JsonObject data;put(data,L"type",L"soundcheck");put(data,L"phase",L"end");put(data,L"job",op->job);
@@ -241,11 +247,21 @@ inline void finishCheck(const StreamState& state){
     if(!op->finished.exchange(true))op->send(data);
 }
 
-inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID container) {
+struct Teardown {
+    mote_check::Cleanup cleanup;
+    std::shared_ptr<StreamState> report;
+};
+
+inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID container,Teardown& end) {
     using namespace std::chrono;
     auto state=std::make_shared<StreamState>(op);
     GattCharacteristic control{nullptr},audio{nullptr},tx{nullptr};
     event_token ack{},frames{},accessToken{},linkToken{};
+    bool controlHook=false,audioHook=false,accessHook=false,linkHook=false;
+    auto subscribe=[&](const GattCharacteristic& c){
+        try{return notify(c,true);}
+        catch(...){end.cleanup.fail();throw;}
+    };
     DeviceAccessInformation access{nullptr};
     auto setupDeadline=(op->batteryOnly||op->checking)?op->armedAt+seconds(30):Clock::now()+seconds(36);
     bool ok=false;
@@ -275,10 +291,12 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
             try{if(args.Status()!=DeviceAccessStatus::Allowed)op->revoke();}
             catch(...){op->revoke();}
         });
+        accessHook=true;
         linkToken=device.ConnectionStatusChanged([op](const BluetoothLEDevice& peer, const winrt::Windows::Foundation::IInspectable&){
             try{if(peer.ConnectionStatus()!=BluetoothConnectionStatus::Connected)op->revoke();}
             catch(...){op->revoke();}
         });
+        linkHook=true;
         check();
         auto info=service(device,standard(0x180a),setupDeadline);
         auto field=[&](uint32_t id){
@@ -312,8 +330,8 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
         check();
         if(op->batteryOnly){
             // No access to the voice service or notification controls.
-            if(access&&accessToken.value){access.AccessChanged(accessToken);accessToken=event_token{};}
-            if(linkToken.value){device.ConnectionStatusChanged(linkToken);linkToken=event_token{};}
+            if(accessHook){access.AccessChanged(accessToken);accessHook=false;}
+            if(linkHook){device.ConnectionStatusChanged(linkToken);linkHook=false;}
             check();
             op->finishBattery(level);
             return;
@@ -330,11 +348,14 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
             auto received=Clock::now();
             state->notification(true,a.CharacteristicValue(),received);
         });
-        if(!notify(control,true) || !same())throw std::runtime_error("subscribe");
+        controlHook=true;
+        if(!subscribe(control) || !same())throw std::runtime_error("subscribe");
         const std::array<uint8_t,6> offer{10,1,0,0,3,3};
         auto packet=CryptographicBuffer::CreateFromByteArray(offer);
-        if(bounded(tx.WriteValueAsync(packet,GattWriteOption::WriteWithoutResponse))!=GattCommunicationStatus::Success)
-            throw std::runtime_error("offer");
+        GattCommunicationStatus sent;
+        try{sent=bounded(tx.WriteValueAsync(packet,GattWriteOption::WriteWithoutResponse));}
+        catch(...){end.cleanup.fail();throw;}
+        if(sent!=GattCommunicationStatus::Success)throw std::runtime_error("offer");
         auto deadline=Clock::now()+seconds(10);
         while(op->active() && !op->cancelled &&
               device.ConnectionStatus()==BluetoothConnectionStatus::Connected) {
@@ -357,7 +378,8 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
                     auto received=Clock::now();
                     state->notification(false,a.CharacteristicValue(),received);
                 });
-                if(!notify(audio,true)||!same())break;
+                audioHook=true;
+                if(!subscribe(audio)||!same())break;
                 std::lock_guard<std::mutex> lock(state->guard);
                 if(!state->valid())break;
                 state->stage=StreamState::Stage::Ready;
@@ -390,28 +412,40 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
             JsonObject tail;put(tail,L"type",L"feedTail");put(tail,L"job",op->job);
             tail.SetNamedValue(L"sequence",JsonValue::CreateNumberValue(op->sequence));op->send(tail);
         }
-        if(control&&ack.value)control.ValueChanged(ack);
-        if(audio&&frames.value)audio.ValueChanged(frames);
-        if(stream&&tx&&device.ConnectionStatus()==BluetoothConnectionStatus::Connected){
-            const std::array<uint8_t,2> close{13,static_cast<uint8_t>(stream)};
-            bounded(tx.WriteValueAsync(CryptographicBuffer::CreateFromByteArray(close),GattWriteOption::WriteWithoutResponse));
-        }
     }catch(...){ok=false;}
     if(!ok)op->revoke();
-    try{if(audio&&frames.value&&!notify(audio,false))ok=false;}catch(...){ok=false;}
-    if(!ok)op->revoke();
-    try{if(control&&ack.value&&!notify(control,false))ok=false;}catch(...){ok=false;}
+    // Retire every callback and both subscriptions even if an earlier
+    // operation fails. A timed-out enable could still arrive after disable.
+    auto& cleanup=end.cleanup;
+    cleanup.attempt([&](){if(controlHook)control.ValueChanged(ack);return true;});
+    cleanup.attempt([&](){if(audioHook)audio.ValueChanged(frames);return true;});
+    cleanup.channels([&](){
+        if(!stream)return true;
+        if(!tx||device.ConnectionStatus()!=BluetoothConnectionStatus::Connected)return false;
+        const std::array<uint8_t,2> close{13,static_cast<uint8_t>(stream)};
+        return bounded(tx.WriteValueAsync(CryptographicBuffer::CreateFromByteArray(close),
+            GattWriteOption::WriteWithoutResponse))==GattCommunicationStatus::Success;
+    },[&](){return !audioHook||notify(audio,false);},
+      [&](){return !controlHook||notify(control,false);});
+    cleanup.attempt([&](){if(accessHook)access.AccessChanged(accessToken);return true;});
+    cleanup.attempt([&](){if(linkHook)device.ConnectionStatusChanged(linkToken);return true;});
+    if(!cleanup.clean())op->revoke();
     try{
-        if(access&&accessToken.value)access.AccessChanged(accessToken);
-        if(linkToken.value)device.ConnectionStatusChanged(linkToken);
-        if(ok && same()){
-            if(op->checking)finishCheck(*state);
+        if(ok && cleanup.clean() && same()){
+            if(op->checking)end.report=state;
             else op->deliver();
-        }else op->abort(L"已取消或未确认遥控器的身份、权限和音频格式");
-    }catch(...){op->abort(L"无法确认蓝牙收尾，未提交");}
+        }else if(!op->checking)op->abort(L"已取消或未确认遥控器的身份、权限和音频格式");
+    }catch(...){
+        if(!op->checking)op->abort(L"无法确认蓝牙收尾，未提交");
+        else op->revoke();
+    }
 }
 
 inline fire_and_forget start(std::shared_ptr<Recording> op){
+    HidWatch watch;
+    Teardown end;
+    BluetoothLEDevice remote{nullptr};
+    bool openingPending=false,entered=false,returned=false;
     try {
         GUID container{};
         if(!uniqueKeyboard(container))throw std::runtime_error("no unique keyboard");
@@ -420,7 +454,6 @@ inline fire_and_forget start(std::shared_ptr<Recording> op){
         // Keep the OS object alive until completion or cancellation. A
         // stopped battery job cannot re-enter voice or release a later job.
         apartment_context ui;
-        HidWatch watch;
         if((op->batteryOnly||op->checking)&&!watch.begin(op))throw std::runtime_error("no watcher");
         auto until=op->armedAt+std::chrono::seconds(30);
         auto discovery=DeviceInformation::FindAllAsync(query,props,DeviceInformationKind::AssociationEndpoint);
@@ -457,8 +490,8 @@ inline fire_and_forget start(std::shared_ptr<Recording> op){
         }
         // FromIdAsync must be initiated on the UI thread.
         if(!op->active()||op->cancelled)throw std::runtime_error("cancelled");
+        openingPending=true;
         auto opening=BluetoothLEDevice::FromIdAsync(selected);
-        BluetoothLEDevice remote{nullptr};
         if(op->batteryOnly||op->checking){
             co_await resume_background();
             remote=bounded(opening,until);
@@ -466,15 +499,31 @@ inline fire_and_forget start(std::shared_ptr<Recording> op){
             remote=co_await opening;
             co_await resume_background();
         }
+        openingPending=false;
         if(!remote)throw std::runtime_error("not connected");
         if(!op->active()||op->cancelled||remote.DeviceId()!=selected||
-           ((op->batteryOnly||op->checking)&&Clock::now()>=until)){
-            remote.Close();throw std::runtime_error("changed");
-        }
-        run(remote,op,container);
-        remote.Close();
+           ((op->batteryOnly||op->checking)&&Clock::now()>=until))throw std::runtime_error("changed");
+        entered=true;
+        end.cleanup.starting();
+        run(remote,op,container,end);
+        returned=true;
     }catch(...){
-        try {op->abort(L"未能核对同一台遥控器，未启动语音");}catch(...){op->finished=true;}
+        if(op->checking&&(openingPending||entered))end.cleanup.fail();
+        op->revoke();
+    }
+    // No receipt or sound-check report until the OS calls have returned.
+    // A successful write without response only confirms local handoff.
+    end.cleanup.handles([&](){if(remote)remote.Close();return true;},[&](){return watch.close();});
+    try{
+        if(op->checking){
+            if(!op->receipt||!op->receipt->complete(end.cleanup.released())||!op->receipt->reusable()){
+                op->abort(L"无法确认试音停止，请退出轻遥");
+            }else if(end.report&&returned){
+                finishCheck(*end.report);
+            }else op->abort(L"已取消或未确认遥控器状态");
+        }else if(!returned)op->abort(L"未能核对同一台遥控器，未启动语音");
+    }catch(...){
+        op->revoke();op->erase();op->finished=true;
     }
 }
 }
