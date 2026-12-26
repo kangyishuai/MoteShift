@@ -124,7 +124,11 @@ function practiceOverview(){
     if(releaseBlocked||hid?.uncertain)return '<p class="badtext">未确认停止，请退出轻遥再检查。此轮不可导出。</p>';
     if(hid&&!hid.active&&hid.reviewable===false)
         return '<p class="small">本轮已中断，保留的计数仅供参考。请重新核对前台、连接与读键权限。</p>';
-    if(!t)return '<p class="small">只统计窗口事件，未核对来源。普通键盘也会计入。</p>';
+    if(!t){
+        const next=device?.matched&&!state.private&&!state.locked&&!checkRun.waiting&&
+            !practiceRelease&&!needsKeyAccess()?' 点「只读核对遥控器」，看到「停止并查看」后再按键。':'';
+        return '<p class="small">当前只计窗口事件，普通键盘也会计入。'+next+'</p>';
+    }
     const first=keyOrder.slice(0,5);
     const needed=first.filter(k=>!hid.rows.some(n=>n.key===k&&n.pairs>0));
     const mismatched=keyOrder.filter(k=>(checkRun.window[k]?.pairs||0)!==(hid.rows.find(n=>n.key===k)?.pairs||0));
@@ -226,10 +230,29 @@ function windowPractice(row,down,repeat){
     }else if(row.held){row.held=false;row.pairs++;}
     else row.orphan++;
 }
+function explainPracticeMenu(){
+    const run=checkRun;
+    if(!run||!$('#practice')||run.hid||run.waiting||releaseBlocked||practiceRelease||
+        run.window.menu?.held||$('#modalError')?.textContent)return;
+    $('#practiceHint').textContent='收到菜单请求。单凭这个请求不计按键，来源请看遥控器列。';
+}
+// A conflicting key-up ends the matching physical hold, never a pair.
+// A lost edge must remain visible instead of joining the next press.
+function discardPracticeRelease(code){
+    const run=checkRun,key=keyMap[code];
+    if(!run||!$('#practice')||!keyOrder.includes(key))return;
+    run.ignore?.delete(key);
+    run.navigation?.delete(key);
+    const row=run.window[key];
+    if(!row?.held)return;
+    row.held=false;
+    refreshPractice();
+}
 function observePractice(e,down){
     if(!checkRun||!$('#practice'))return false;
     if(e.key==='Escape'){e.preventDefault();if(down)dismiss();return true;}
-    const key=e.key==='Enter'?'ok':keyMap[e.code];
+    const menuOnly=e.key==='ContextMenu'&&(!e.code||e.code==='Unidentified');
+    const key=e.key==='Enter'?'ok':menuOnly?'menu':keyMap[e.code];
     if(!key)return false;
     const held=checkRun.ignore??=new Set();
     if(held.has(key)||['start','stop','ending','discard'].includes(checkRun.waiting?.kind)){
