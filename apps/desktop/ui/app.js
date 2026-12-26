@@ -203,7 +203,7 @@ function appearance(){
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>state&&appearance());
 function cover(){
-    discardKeyEdits();endInventory();
+    discardKeyEdits();endInventory();clearReading();
     lastBindings=null;rememberedRange=null;manualCaret=null;badSelection=null;forgetDraftRecovery();leaveLive();contextVersion++;dismiss();cancelGestures();
     templateSync=null;pendingRecall=null;restorePending=null;restoreAttempt++;wordBrowser=null;pendingWords=null;activeView++;endWindowList();voiceStatus={phase:'idle'};hideBattery();delete actions.restoreText;
     leaveCable();leavePointer();leavePlayers();clearRoutines();leaveLayer();keySource=null;peerClear();clearTasks();state.locked=true;state.draft='';
@@ -241,7 +241,7 @@ function render(){
     if(!state.locked&&page==='home')bindHomeHints();
     if(!state.locked&&page==='remote'){paintInventory();paintKeyChanges(true);freezeKeyInputs();}
     if(!state.locked && page==='windows')renderWindows();
-    if(!state.locked&&page==='voice'){restoreEditor(previous);if(cleanupRead)paintCleanupCheck();}
+    if(!state.locked&&page==='voice'){paintReading();restoreEditor(previous);if(cleanupRead)paintCleanupCheck();}
 }
 function go(key){
     if(!Object.hasOwn(pages,key))return;
@@ -249,7 +249,7 @@ function go(key){
     leaveTaskLink(key);
     endInventory();
     if(inputSession)endInput();
-    if(page==='voice'){rememberRange();leaveFlowPage();leaveLive();}
+    if(page==='voice'){clearReading();rememberRange();leaveFlowPage();leaveLive();}
     if(page==='cable')leaveCable();
     if(page==='pointer')leavePointer();
     if(page==='players')leavePlayers();
@@ -368,6 +368,7 @@ function voice(){
         '<div class="stack"><section class="panel stack"><div class="voicebar">'+tile('wave')+'<div class="body"><h2 id="captureState">'+
         h(voiceStatus.label||'等待开始')+'</h2><div class="small" id="captureRoute">'+h(audioRoute())+'</div><div class="level"><i id="level" style="width:0"></i></div></div>'+
         '<div class="actions" id="captureButtons">'+mediaButtons()+'</div></div>'+
+        '<div id="readingCheck" role="status" hidden></div>'+
         '<div id="liveControls" '+(live?'':'hidden')+'>'+live+'</div>'+
         '<div id="liveExcerpt" '+(excerpt?'':'hidden')+'>'+excerpt+'</div>'+
         '<div id="returnTarget">'+destinationTile()+'</div>'+
@@ -580,6 +581,7 @@ document.addEventListener('change',e=>{
     if(id==='pointSpeed')pointSpeed=Number(e.target.value);
     if(page==='peer'&&id==='peerLocal')resetRouteGrants();
     if(page==='cable'&&(id==='audioInitiator'||id==='remoteAudioOutput'))updateAudioRoute();
+    if(id==='readingChoice'&&e.target===$('#readingChoice'))showReadingChoice(e.target);
     if(id==='dictionary'&&e.target.isConnected){paintWords(e.target.value);$('#dictionary')?.focus({preventScroll:true});}
     if(id==='printsAgree'){const b=$('[data-action="peerTrust"]');if(b)b.disabled=!e.target.checked;}
     if(id==='boundary'){

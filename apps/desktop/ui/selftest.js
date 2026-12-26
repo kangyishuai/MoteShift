@@ -43,6 +43,7 @@ async function checkLocalView(){
     check(state.asrStatus==='configured','guide-config');
     testRecognizerPoint(check);
     checkVoiceOffers(check);
+    await checkReadingTrial(check);
     checkSwitchChoices(check);
     for(const cmd of ['windows','leave_windows','focus','switch_list','switch_focus','pointer_list','pointer_action']){
         await denied(cmd,{confirmed:true,read:true,revision:state.revision,id:'offline'});
@@ -1819,6 +1820,174 @@ async function checkDictionaryBridge(check,denied){
     await denied('dictionary_save',{revision:previous,token:'fake',confirmed:true});
     state=await api('save',{revision:state.revision,preferences:before});
     wordBrowser=null;page=prior;tab='general';render();
+}
+
+// Only synthetic messages cross these stubs. No hardware, endpoint, raw
+// transcript, reference phrase or result is needed outside this hidden view.
+async function checkReadingTrial(check){
+    const saved={api,state,device,page,voiceStatus,voicePlanForeground,lastVoiceObservation,pageFlow,readingTrial,cleanupRead};
+    const svc={...state.preferences.services.find(s=>s.kind==='asr'),id:'local-test',boundary:'local',
+        kind:'asr',name:'本机示例',url:'http://127.0.0.1:18080/v1/audio/transcriptions'};
+    const input={type:'voice_start',destination:'19',service:svc.id,revision:state.revision};
+    const receipt={job:'sample-job',attempt:1,token:'a'.repeat(32)};
+    const row={job:receipt.job,from:'19',order:1,service:svc.name,serviceId:svc.id,kind:'asr',attempt:1,
+        adopted:false,moved:false,retaking:false,group:null,realtime:false,readingSource:false,capturing:true};
+    let turn=0;
+    const snapshot=data=>({type:'voice',observation:String(++turn),destination:{tag:'19'},rows:[],phase:'idle',...data});
+    const complete=(i,extra={})=>snapshot({rows:[{...row,readingSource:true,capturing:false,text:examplesToRead[i],...extra}]});
+    const sent=[];
+    try{
+        page='voice';pageFlow=null;voicePlanForeground=()=>true;
+        device={matched:true,count:1,bluetooth:true};
+        state={...state,private:false,locked:false,monitored:true,capture:true,draft:'原有草稿',
+            preferences:{...state.preferences,workflow:'W01',microphone:'remote',selected:{asr:svc.id},
+                services:[svc],dictionary:'本机',dictionaries:{'本机':[{source:'不附带'}]}}};
+        lastVoiceObservation=0n;voiceStatus=snapshot({});
+        render();
+        check(examplesToRead.length===20&&new Set(examplesToRead).size===20,'reading-samples');
+        for(const reference of examplesToRead){
+            const result=readingCompare(reference,' '+reference+'。');
+            const head=readingCompare(reference,reference.slice(1)),tail=readingCompare(reference,reference.slice(0,-1));
+            const middle=readingCompare(reference,reference.slice(0,2)+'不'+reference.slice(2));
+            check(result.whole&&result.first&&result.last&&!head.whole&&!head.first&&head.last&&
+                !tail.whole&&tail.first&&!tail.last&&middle.first&&middle.last&&!middle.whole,'reading-edges');
+        }
+        const first=examplesToRead[0];
+        check(!readingCompare(first,'，。')&&!readingCompare(first,'\u200b'+first).first&&
+            !readingCompare(first,first+'0').last,'reading-meaningful-marks');
+        for(const change of [{kind:'stream'},{url:'https://example.invalid/'},{url:'http://127.0.0.1.example.invalid'},
+            {boundary:'lan'},{boundary:'cloud'},{url:'invalid'},{id:'other'}])
+            check(!canCompareReading('voice_start',{...svc,...change}),'reading-no-other-route');
+        check(!canCompareReading('voice_retry',svc)&&!canCompareReading('voice_retake',svc),'reading-original-only');
+        for(const addr of ['[::1]','127.0.0.2','127.255.0.9'])
+            check(canCompareReading('voice_start',{...svc,url:'http://'+addr+':18080/v1/asr'}),'reading-loopback');
+        for(const url of ['http://127.0.0.1:0','http://127.0.0.1/a?b','http://127.0.0.2.e.invalid','http://[::]'])
+            check(!canCompareReading('voice_start',{...svc,url}),'reading-reject-other-address');
+        for(const change of [{group:'batch'},{destination:{tag:'19',bound:{}}},{destination:{tag:'19',picker:true}}]){
+            voiceStatus=snapshot(change);check(!canCompareReading('voice_start',svc),'reading-no-assignment');
+        }
+        voiceStatus=snapshot({});
+        const invoke=async withSample=>{
+            let hand;
+            api=async(kind,data)=>{
+                sent.push(kind);
+                check(!JSON.stringify(data).includes('sample0')&&!examplesToRead.some(v=>JSON.stringify(data).includes(v)),
+                    'reading-no-reference-on-bridge');
+                if(kind==='voice_offer'){
+                    check(matchesTake(data.take,input)&&data.wordToken===null,'reading-original-offer');
+                    return {token:receipt.token,take:data.take,wordToken:null,remaining:11000};
+                }
+                if(kind==='voice_start'){
+                    check(data.terms===false&&data.confirmed===true&&data.service===svc.id&&!data.wordReview,
+                        'reading-no-terms');
+                    return snapshot({job:row.job,phase:'connecting',rows:[row],handoff:receipt});
+                }
+                if(kind==='voice_handoff')return new Promise(ok=>{hand=ok;});
+                throw new CheckFailure('reading-unexpected-action');
+            };
+            await actions.record();
+            const select=$('#readingChoice'),submit=dialogCommit;
+            check(select?.value===''&&$('#readingNote').hidden,'reading-optional-by-default');
+            if(withSample){
+                select.value='sample0';select.dispatchEvent(new Event('change',{bubbles:true}));
+                const label=$('#readingPhrase');
+                check(label.textContent===first&&!$('#readingNote').hidden,'reading-matches-choice');
+                label.textContent='换了样句';
+                check(await submit().then(()=>false,()=>true)&&!sent.length,'reading-label-mismatch');
+                label.textContent=first;
+                $('#sendTerms').checked=true;
+                check(await submit().then(()=>false,()=>true)&&!sent.length,'reading-terms-forbidden');
+                $('#sendTerms').checked=false;
+            }
+            await submit();
+            check(typeof hand==='function'&&!dom.dialog.open&&$('#readingCheck').hidden===!withSample,'reading-start-accepted');
+            voiceEvent(complete(0));
+            check(!$('#readingCheck .reading-scores'),'reading-no-early-score');
+            hand(null);await Promise.resolve();await Promise.resolve();
+        };
+        await invoke(true);
+        check($$('#readingCheck .same').length===3&&state.draft==='原有草稿'&&
+            sent.join(',')==='voice_offer,voice_start,voice_handoff','reading-original-result');
+        const firstTrial=readingTrial;
+        pageFlow={view:activeView,rev:state.revision,id:'W02'};paintWorkflow();
+        pageFlow=null;paintWorkflow();
+        check(!readingTrial&&$('#readingCheck').hidden,'reading-no-workflow-return');
+        // A delayed failure from a prior trial cannot clear the new one.
+        readingTrial={...firstTrial,accepted:false};const nextTrial=readingTrial;
+        finishReading(firstTrial,false);
+        check(readingTrial===nextTrial&&!nextTrial.accepted,'reading-old-handoff');
+        finishReading(nextTrial,false);finishReading(nextTrial,true);
+        check(!readingTrial&&$('#readingCheck').hidden,'reading-failed-handoff');
+        readingTrial=firstTrial;
+        updateDeviceSnapshot({matched:false,count:2});
+        check(!readingTrial&&$('#readingCheck').hidden,'reading-device-change');
+        device={matched:true,count:1,bluetooth:true};
+        for(const changed of [{job:'later'},{attempt:2},{readingSource:false},{capturing:true},
+            {from:'20'},{error:'失败'},{adopted:true},{serviceId:'other'},{moved:true},{retaking:true},{realtime:true}]){
+            readingTrial=firstTrial;voiceEvent(complete(0,changed));
+            check(!$('#readingCheck .reading-scores'),'reading-reject-changed-result');
+        }
+        readingTrial=firstTrial;voiceEvent(complete(0,{text:'<b> '+first.slice(2)}));
+        check($$('#readingCheck .different').length===2&&!$('#readingCheck').textContent.includes('<b>'),
+            'reading-never-embeds-recognizer-text');
+        const before=state.preferences.microphone;
+        state.preferences.microphone='computer';paintReading();
+        check(!readingTrial&&$('#readingCheck').hidden,'reading-no-computer-mic');
+        state.preferences.microphone=before;
+        readingTrial=firstTrial;voiceEvent(complete(0));voiceEvent(snapshot({}));
+        check(!readingTrial&&$('#readingCheck').hidden,'reading-removed');
+        clearReading();voiceEvent(complete(0));
+        check($('#readingCheck').hidden,'reading-no-return-after-dismiss');
+        sent.length=0;
+        await invoke(false);
+        check(!readingTrial&&$('#readingCheck').hidden&&sent.join(',')==='voice_offer,voice_start,voice_handoff',
+            'reading-normal-path');
+        // A completed result can arrive after the user presses Cancel.
+        // Preserve that row under the original policy but never score it.
+        for(const input of ['cancel','discard']){
+            const capture=input==='cancel';
+            voiceEvent(snapshot({job:capture?row.job:null,phase:capture?'ready':'idle',rows:[{...row,capturing:capture}]}));
+            readingTrial=firstTrial;paintReading();
+            let resolve;
+            api=async kind=>{
+                check(kind===(capture?'voice_cancel':'voice_discard'),'reading-only-cancel');
+                return new Promise(ok=>{resolve=ok;});
+            };
+            const stopped=capture?actions.cancelAudio():actions.discardAudio($('#segments [data-action="discardAudio"]'));
+            check(!readingTrial&&$('#readingCheck').hidden&&typeof resolve==='function','reading-stop-now');
+            voiceEvent(complete(0));resolve(complete(0));await stopped;
+            check(!readingTrial&&$('#readingCheck').hidden&&voiceStatus.rows[0].text===first,'reading-no-late-score');
+        }
+        // Exercise the whole lost-ack handler with a later launch pending.
+        let staleFailure,round=0;
+        const dropped=[],observed=[];
+        api=async(kind,data)=>{
+            const current='sample-'+round,start={...receipt,job:current,token:String(round).repeat(32)};
+            if(kind==='voice_offer')return {token:start.token,take:data.take,wordToken:null,remaining:11000};
+            if(kind==='voice_start')return snapshot({job:current,phase:'ready',rows:[{...row,job:current}],handoff:start});
+            if(kind==='voice_handoff')return round===1?new Promise((_,bad)=>{staleFailure=bad;}):null;
+            if(kind==='voice_offer_drop'){dropped.push(data.token);throw new BridgeFailure('timeout',7,'old');}
+            if(kind==='voice_state'){observed.push(kind);return complete(0,{job:current});}
+            throw new CheckFailure('reading-no-other-commands');
+        };
+        for(round=1;round<=2;round++){
+            await actions.record();
+            const choice=$('#readingChoice');
+            choice.value='sample0';showReadingChoice(choice);
+            await dialogCommit();await Promise.resolve();voiceEvent(complete(0,{job:'sample-'+round}));
+        }
+        round=2;
+        check(readingTrial?.accepted&&$$('#readingCheck .same').length===3,'reading-second-ready');
+        const prior=dom.notice.textContent;
+        staleFailure(new BridgeFailure('timeout',6,'old'));
+        for(let i=0;i<7;i++)await Promise.resolve();
+        check(dropped.join(',')==='1'.repeat(32)&&observed.length===1&&readingTrial?.job==='sample-2'&&
+            $$('#readingCheck .same').length===3&&dom.notice.textContent===prior,'reading-no-wrong-handoff-warning');
+    }finally{
+        clearReading();dismiss();clearWordConsent();
+        ({api,state,device,page,voiceStatus,voicePlanForeground,lastVoiceObservation,pageFlow,readingTrial,cleanupRead}=saved);
+        render();
+    }
 }
 
 function checkVoiceOffers(check){

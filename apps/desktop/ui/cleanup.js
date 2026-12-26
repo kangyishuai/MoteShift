@@ -110,6 +110,7 @@ function paintCleanupCheck(){
     const box=$('#segmentCheck');
     if(!box||page!=='voice'||state.private||state.locked)return;
     const pending=cleanupRead;
+    if(pending)clearReading();
     box.hidden=!pending;
     box.innerHTML=pending?'<div class="alert spread"><span>'+(pending.reading?'正在读取当前片段…':'上次结果未确认。请重新读取当前片段，不会再次移除。')+'</span>'+
         (pending.reading?'':btn('reloadSegments','重新读取列表','refresh','chip'))+'</div>':'';

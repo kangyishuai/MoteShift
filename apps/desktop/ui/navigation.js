@@ -16,7 +16,7 @@ function newDialogFocus(){
     const content=dom.dialog.querySelector('.dialog-body>.stack');
     if(!content)return;
     content.scrollTop=0;
-    if(content.querySelector('#peerWindowReview,#voiceLinkReview,#sendReview,#letterSheet,#pairingHelp')){
+    if(content.querySelector('#peerWindowReview,#voiceLinkReview,#sendReview,#letterSheet,#pairingHelp,#readingChoice')){
         // Keep focus outside the reviewed markup. Moving through the text
         // must neither invalidate the confirmation nor activate its buttons.
         content.classList.add('review-body');content.tabIndex=0;

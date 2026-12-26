@@ -54,7 +54,7 @@ function voiceEvent(event){
         $('#segments').hidden=!!cleanupRead||!hasSegments();
         if(space&&$('#flowAction')?.dataset.action==='rewrite')$('#flowAction').disabled=state.private||!!segmentLimit();
         refreshLive(previous);
-        updateCleanup();
+        paintReading();updateCleanup();
     }
     batteryNotice(event.meter);
     return true;
@@ -65,6 +65,7 @@ function sourceSummary(kind){
     if(!item)throw Error('请先在服务设置中添加并选用对应接口');
     return serviceSummary(item);
 }
+function voicePlanForeground(){return document.hasFocus()&&!document.hidden;}
 async function transferPrompt(kind,job){
     if(kind==='voice_start')requireSegmentSpace(true);
     const rev=state.revision,context=contextVersion,view=activeView;
@@ -88,7 +89,7 @@ async function transferPrompt(kind,job){
         '先选择这次使用的电脑麦克风。确认后等待按键，不会立即录音。轻按 OK 开始，再轻按一次完成并送去识别。';
     let sources='',menu=null;
     const generation=++micSequence,frame=focusCycle;
-    const stale=()=>(!computer&&!retry&&remoteVersion!==inventoryVersion)||voiceStatus.destination?.tag!==assigned.tag||state.revision!==rev||contextVersion!==context||activeView!==view||state.private||state.locked||page!=='voice'||!document.hasFocus()||document.hidden;
+    const stale=()=>(!computer&&!retry&&remoteVersion!==inventoryVersion)||voiceStatus.destination?.tag!==assigned.tag||state.revision!==rev||contextVersion!==context||activeView!==view||state.private||state.locked||page!=='voice'||!voicePlanForeground();
     if(computer){
         if(micSheet||computerPanel||voiceStatus.phase!=='idle'||dom.dialog.open)throw Error('请先结束当前操作');
         const start=performance.now();
@@ -116,18 +117,21 @@ async function transferPrompt(kind,job){
             ...(computer?{input:mic.id,inputName:mic.name,list:menu.list,tap:true}:{})};
     };
     const target=slot?.moved?'原去向 · '+slot.intended:assigned.bound?assigned.bound.app+' · '+assigned.bound.title:'仅留在轻遥';
+    const samples=canCompareReading(kind,current)?readingPicker():'';
     confirmDialog(action,'<p class="small">最终去向 · '+h(target)+'。识别后仍留在本机草稿。</p>'+(retake?'<p class="alert">这段新录音将替换选中片段，原有文字可以恢复。</p>':'')+'<p>'+hint+'</p>'+picker+
-        (!retry&&!computer?'<span id="remoteAudioPlan" hidden></span>':'')+'<div id="destination" class="stack">'+destination(current)+'</div>'+sources+
+        (!retry&&!computer?'<span id="remoteAudioPlan" hidden></span>':'')+'<div id="destination" class="stack">'+destination(current)+'</div>'+sources+samples+
         '<p class="small">本次仅授权所选服务。收费由服务方决定。已交付的内容无法承诺召回。</p>',action,async()=>{
             const target=take();
             if($('#takeService')?.innerHTML!==address)throw Error('服务信息有变化，请重新核对');
+            const index=chosenReading(reading,kind,chosenService);
             const consent=approveHotwords(target);
             submitted=true;
-            for(const field of $$('#inputDevice,#retryService,#destination input,#destination button'))field.disabled=true;
+            for(const field of $$('#inputDevice,#retryService,#readingChoice,#destination input,#destination button'))field.disabled=true;
             await launchVoice(target,consent,panel,chosenService,()=>stale()||generation!==micSequence||
-                (computer&&micSheet!==menu.list)||$('#takeService')?.innerHTML!==address);
+                (computer&&micSheet!==menu.list)||$('#takeService')?.innerHTML!==address||
+                !readingCurrent(reading,index,kind,chosenService),index);
         },false,computer?'mic':null);
-    const panel=$('#destination');
+    const panel=$('#destination'),reading=$('#readingChoice');
     let address=$('#takeService').innerHTML;
     const setup=()=>{
         if(submitted)return;
@@ -174,6 +178,7 @@ function mediaActions(){return {
     },
     cancelAudio:async()=>{
         const job=voiceStatus.job;
+        if(readingTrial?.job===job)clearReading();
         if(liveOwner){liveIntent++;concealLive();}
         voiceEvent(await api('voice_cancel',{job}));
     },
@@ -188,6 +193,7 @@ function mediaActions(){return {
         if(!target||!b.isConnected||target.retaking||dom.dialog.open||cleanupRead||
             card?.dataset.job!==target.job||card.dataset.attempt!==String(target.attempt))return;
         if(target.text||target.error)return cleanSegments(b,target.job);
+        if(readingTrial?.job===target.job)clearReading();
         const command=target.capturing?'voice_cancel':'voice_discard';
         try{voiceEvent(await api(command,{job:target.job,attempt:target.attempt}));}
         catch(e){

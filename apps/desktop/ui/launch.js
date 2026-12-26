@@ -1,10 +1,11 @@
 // A single dialog owns the gap between pressing confirm and receiving
 // the new job. Retiring it must not cancel a later attempt on that job.
-let pendingVoice=null;
-function retireOffer(token){
+let pendingVoice=null,voiceLaunchTurn=0;
+function retireOffer(token,owner){
     if(!token)return;
     api('voice_offer_drop',{token}).catch(()=>{
-        if(!state.locked&&!state.private&&!pendingVoice)notify('未确认停止这次启动，请检查收音状态或从托盘急停。',true);
+        if(owner.turn===voiceLaunchTurn&&!state.locked&&!state.private&&!pendingVoice)
+            notify('先前的听写启动未确认停止，请检查收音状态或从托盘急停。',true);
     });
 }
 function cancelPendingVoice(){
@@ -12,7 +13,7 @@ function cancelPendingVoice(){
     if(!a)return;
     pendingVoice=null;
     clearTimeout(a.timer);
-    retireOffer(a.token);
+    retireOffer(a.token,a);
 }
 function onHintInventoryChange(){
     const c=hotwordMenu;
@@ -39,10 +40,10 @@ function liveVoiceReceipt(take,a,current){
         current.computer.step==='armed'&&current.computer.name===take.inputName;
     return take.type==='voice_retry'||current.job===a.job||!current.job;
 }
-async function launchVoice(take,consent,panel,service,stale){
+async function launchVoice(take,consent,panel,service,stale,index=null){
     if(pendingVoice)throw Error('请先等上次启动结束');
     const began=performance.now(),wordToken=consent.wordReview?.token??null;
-    const a={view:activeView,context:contextVersion,focus:focusCycle};
+    const a={turn:++voiceLaunchTurn,view:activeView,context:contextVersion,focus:focusCycle};
     pendingVoice=a;
     const current=()=>pendingVoice===a&&panel.isConnected&&dom.dialog.open&&focusCycle===a.focus&&!stale();
     const error='启动信息有变化，请检查当前片段。不会自动重试。';
@@ -53,7 +54,7 @@ async function launchVoice(take,consent,panel,service,stale){
     },10000);
     try{
         const offer=await api('voice_offer',{take,wordToken});
-        if(pendingVoice!==a){retireOffer(offer?.token);return;}
+        if(pendingVoice!==a){retireOffer(offer?.token,a);return;}
         a.token=offer?.token;
         if(!current()||typeof a.token!=='string'||!/^[0-9a-f]{32}$/.test(a.token)||!matchesTake(take,offer.take)||
             offer.wordToken!==wordToken||!Number.isInteger(offer.remaining)||offer.remaining>12000||
@@ -72,17 +73,22 @@ async function launchVoice(take,consent,panel,service,stale){
             if(take.tap)showComputer(voiceStatus,service,consent.terms);
             else dismiss();
         }catch(e){
-            retireOffer(a.token);
+            retireOffer(a.token,a);
             if(dom.dialog.open)dismiss();
             if(!state.locked&&!state.private)notify(e.message||error,true);
             return;
         }
-        api('voice_handoff',{token:receipt.token,job:receipt.job,attempt:receipt.attempt}).catch(()=>{
-            retireOffer(a.token);
+        const trial=beginReading(index,take,receipt);
+        api('voice_handoff',{token:receipt.token,job:receipt.job,attempt:receipt.attempt}).then(
+            reply=>finishReading(trial,reply===null),()=>{
+            finishReading(trial,false);
+            retireOffer(a.token,a);
             if(state.locked||state.private||activeView!==a.view||contextVersion!==a.context)return;
             // A lost acknowledgement is not evidence that the job ended.
             // Only a newer host state retires its controls.
-            notify('启动交接未确认，请核对当前片段，不会自动重试。',true);
+            // Only an error belonging to this launch may label the current
+            // take. Still retire the old token and query state, without retry.
+            if(a.turn===voiceLaunchTurn)notify('本次听写启动交接未确认，请核对原片段。不会自动重试。',true);
             if(!pendingVoice)api('voice_state').then(voiceEvent).catch(()=>{});
         });
     }catch(e){
