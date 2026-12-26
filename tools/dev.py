@@ -95,7 +95,7 @@ def rust() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=["doctor", "verify", "staged", "test", "fast", *LEAN_ACTIONS, "rust", "check", "m0",
+    parser.add_argument("task", choices=["doctor", "verify", "staged", "test", "build", "fast", *LEAN_ACTIONS, "rust", "check", "m0",
                                         "history-check", "pre-push", "source-check", "release-check"])
     parser.add_argument("--manifest", type=Path, help="local evidence manifest for release-check")
     parser.add_argument("--line-tables-only", action="store_true",
@@ -124,6 +124,10 @@ def main() -> int:
             run("cargo", "clippy", "--version")
         if task in {"verify", "staged", "check", "m0", "source-check", "release-check"}:
             verify(task == "staged")
+        if task == "build":
+            # Use the same launcher and SDK environment as fast/check, with
+            # normal dev symbols and no change to the user's Cargo directory.
+            run("cargo", "build", "--locked", "--offline", "--workspace")
         if task in LEAN_ACTIONS:
             lean(LEAN_ACTIONS[task], line_tables_only=args.line_tables_only)
         if task == "fast":

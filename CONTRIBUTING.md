@@ -29,6 +29,7 @@ Windows 将 `python3` 换为 `py -3 -X utf8`。工具脚本只依赖标准库。
 | `verify` | [功能核对表](docs/verification/coverage.md)与场景对应、Git 索引中已有路径的工作区内容、需求原文、场景关系、反例清单、本地链接、工作流引用和隐私提示 |
 | `staged` | 读取暂存区真实字节，可识别工作区改过但暂存区未改的敏感内容 |
 | `test` | 仓库工具的单元测试，正向与拒绝样例 |
+| `build` | 离线构建全工作区，保留默认调试符号。与 `fast` 和 `check` 共用项目环境，避免切换 Python 和终端时 SDK 设置变化引起的重新编译 |
 | `fast` | 日常离线反馈，检查格式、工作区所有目标并运行核心测试，提交前仍须 `check` |
 | `lean` | 可选离线调试构建，去掉第三方依赖的调试信息，使用独立目录 `target/lean` |
 | `lean-check` | 在相同精简目录检查工作区所有目标，不生成最终应用程序、不运行测试 |
@@ -61,7 +62,7 @@ Windows 将 `python3` 换为 `py -3 -X utf8`。工具脚本只依赖标准库。
 
 ## 日常迭代
 
-初次准备可先运行 `cargo fetch --locked`。离线迭代使用 `python3 -B tools/dev.py fast`。若缺少本机依赖，先在允许联网的环境准备依赖。要缩减第三方符号，可单独运行 `python3 -B tools/dev.py lean`。接着用 `python3 -B tools/dev.py lean-test` 和 `python3 -B tools/dev.py lean-check` 复用这套依赖。
+初次准备可先运行 `cargo fetch --locked`。常规开发构建用 `python3 -B tools/dev.py build`。在 Mac 上保持同一解释器和 SDK 设置。直接运行 Cargo 和通过系统 Python 调用 Cargo 时，`SDKROOT` 的有无可能[触发额外编译](docs/verification/build-20261226.md)。不要覆盖已选择的 SDK。离线迭代使用 `python3 -B tools/dev.py fast`。若缺少本机依赖，先在允许联网的环境准备依赖。要缩减第三方符号，可单独运行 `python3 -B tools/dev.py lean`。接着用 `python3 -B tools/dev.py lean-test` 和 `python3 -B tools/dev.py lean-check` 复用这套依赖。
 
 只需定位到项目源码行时，可在这三个精简命令后都加 `--line-tables-only`。例如下面这组命令使用独立的 `target/lean-lines`，会少掉变量等调试信息。不同配置分别占用磁盘和首次构建时间，日常按调试需求选一种即可。
 
@@ -70,6 +71,8 @@ python3 -B tools/dev.py lean --line-tables-only
 python3 -B tools/dev.py lean-test --line-tables-only
 python3 -B tools/dev.py lean-check --line-tables-only
 ```
+
+[两端四轮计时](docs/verification/build-20261226.md)表明，Windows 只需行号时可优先试这一组。Mac 的两类编辑后重建未见稳定收益，保留普通配置即可。保持相同调试配置有利于复用现有依赖。不要为了切换配置清空日常缓存。
 
 如果需要跟进第三方代码调试，可直接使用普通 `cargo build --locked` 和 `cargo test --workspace --locked`。各命令用途与[构建耗时对照](docs/verification/build-performance.md)分开说明。提交、推送、CI 与发布没有快捷放行入口。
 
