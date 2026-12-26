@@ -24,15 +24,31 @@ const CHANGED: &str = "识别服务、片段或记录已变化，请重新核对
 const BUSY: &str = "请先处理录音、待重试或未采用的片段，未更改服务";
 
 impl Segment {
-    pub(super) fn verified_recognition(&self) -> bool {
-        self.adopted
-            && self.recognized == Some(self.ticket)
+    fn original_result(&self) -> bool {
+        self.recognized == Some(self.ticket)
             && self.failure.is_none()
             && self.service.kind == "asr"
             && !self.service.is_realtime()
             && self.original.is_empty()
             && self.timing.transfer.is_some()
             && !self.token.stopped()
+    }
+
+    pub(super) fn verified_recognition(&self) -> bool {
+        self.adopted && self.original_result()
+    }
+
+    // A reading comparison is never evidence of adoption or write permission.
+    pub(super) fn reading_source(&self) -> bool {
+        self.plain_remote
+            && !self.adopted
+            && self.original_result()
+            && self.attempt == 1
+            && self.service.boundary == Boundary::Local
+            && self.group.is_none()
+            && self.wait.is_none()
+            && self.unsealed_remote.is_none()
+            && self.timing.duration.is_some_and(|ms| ms > 0)
     }
 }
 
@@ -166,6 +182,82 @@ mod tests {
         )?;
         Ok(())
     }
+    #[test]
+    fn a_computer_input_or_supplied_terms_are_not_plain_remote_evidence() -> Result<()> {
+        for (source, hints) in [
+            ("computer", vec![]),
+            ("remote", vec!["测试".into()]),
+            ("remote", vec![]),
+        ] {
+            fixture(|m, s| {
+                s.preferences.microphone = source.into();
+                let plain = source == "remote" && hints.is_empty();
+                let service = selected(s, "asr")?;
+                m.append(s, service, hints, String::new())?;
+                assert_eq!(m.slots[0].plain_remote, plain);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_completed_original_local_remote_take_can_be_compared() -> Result<()> {
+        for change in [
+            "original",
+            "locality",
+            "edited",
+            "retake",
+            "adopted",
+            "wrong-worker",
+            "stopped",
+            "retry",
+            "failure",
+            "not-sealed",
+            "no-pcm",
+            "group",
+            "wait",
+        ] {
+            fixture(|m, s| {
+                let request = complete(m, s, change != "wrong-worker")?;
+                assert_eq!(m.state()["rows"][0]["readingSource"], false);
+                let job = request["job"].as_str().ok_or(CHANGED)?;
+                let segment = &mut m.slots[0];
+                segment.timing.duration = Some(1500);
+                match change {
+                    "locality" => segment.service.boundary = Boundary::Lan,
+                    "edited" => m.revise(
+                        s,
+                        &json!({"before":"合成样本","text":"合成样本"}),
+                        job,
+                        false,
+                    )?,
+                    "retake" => {
+                        m.retake(s, job, vec![])?;
+                    }
+                    "adopted" => adopt(m, s, &request)?,
+                    "stopped" => segment.token.stop(),
+                    "retry" => segment.attempt = 2,
+                    "failure" => segment.failure = Some("synthetic"),
+                    "not-sealed" => {
+                        segment.unsealed_remote = Some(RemoteTake::new(s.inventory.stamp()))
+                    }
+                    "no-pcm" => segment.timing.duration = None,
+                    "group" => segment.group = Some("synthetic".into()),
+                    "wait" => segment.wait = Some(standby::Wait::new(900, Instant::now())?),
+                    _ => {}
+                }
+                assert_eq!(
+                    m.state()["rows"][0]["readingSource"],
+                    change == "original",
+                    "{change}"
+                );
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_synthetic_result_needs_a_matching_completed_attempt_and_actual_adoption() -> Result<()> {
         fixture(|m, s| {

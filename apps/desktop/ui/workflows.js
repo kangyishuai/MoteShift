@@ -23,6 +23,7 @@ function paintWorkflow(){
     const button=$('#flowAction'),picker=$('#flowSelect')?.parentElement;
     if(button)button.outerHTML=workflowControl();
     if(picker)picker.outerHTML=workflowPicker();
+    if(readingTrial)paintReading();
 }
 function leaveFlowPage(){
     flowLibrary=null;

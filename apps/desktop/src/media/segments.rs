@@ -72,6 +72,7 @@ impl Media {
         s.job = id.clone();
         s.token.stop();
         s.token = permit;
+        s.plain_remote = false;
         s.unsealed_remote = (session.preferences.microphone == "remote")
             .then(|| RemoteTake::new(session.inventory.stamp()));
         let wait = s.wait.take();

@@ -6,6 +6,7 @@ function numberStamp(raw){
 }
 function updateDeviceSnapshot(value){
     device=value;
+    if(readingTrial&&deviceKind(device)!=='single')clearReading();
     // The platform can return a newer count without a change notification.
     const help=$('#pairingHelp');
     if(help&&dom.dialog.open&&help.dataset.kind!==deviceKind(device))dismiss();
@@ -128,6 +129,7 @@ function inventoryChanged(change,ready=false){
     inventoryVersion=generation;updateDeviceSnapshot({generation:change.generation,changed:true,watching:change.watching===true});
     if(!state)return;
     if(!device.watching)endInventory();
+    clearReading();
     if(page==='windows')endWindowList('设备已变化，请重新读取本机窗口。');
     closeEquipment();onHintInventoryChange();
     if(soundPanel)soundInventoryChanged();
