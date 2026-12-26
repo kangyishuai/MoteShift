@@ -426,6 +426,9 @@ impl Receiver {
             window_spent: false,
         })
     }
+    pub(super) fn drafts_only(&self) -> bool {
+        self.grants.text && !self.grants.pages && self.choices.is_empty()
+    }
     /// A window decision permanently consumes its grant, even on refusal.
     pub fn spent(&self) -> bool {
         self.window_spent

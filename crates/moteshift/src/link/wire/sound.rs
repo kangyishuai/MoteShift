@@ -5,7 +5,7 @@ use crate::storage::local_ref;
 use std::sync::Arc;
 
 const PROTOCOL: &[u8] = b"moteshift-voice/1";
-const PORT: u16 = 48634;
+pub(super) const PORT: u16 = 48634;
 const MAX: u32 = 65000 / 15;
 const IDLE: u8 = 1;
 const AUDIO: u8 = 2;
@@ -62,12 +62,24 @@ pub struct SoundListener {
 impl SoundListener {
     /// Open only after the receiving user authorizes the selected local interface.
     pub fn bind(local: Ipv4Addr, peer: Ipv4Addr, gate: &Switch) -> Result<Self> {
+        Self::open(local, peer, gate, PORT)
+    }
+    /// Explicit alternative for a receiving grant on a busy network. The
+    /// operating system assigns one port. No fallback or automatic retry.
+    pub fn temporary(
+        local: Ipv4Addr,
+        peer: Ipv4Addr,
+        gate: &Switch,
+    ) -> Result<(Self, TemporaryPort)> {
+        let ready = Self::open(local, peer, gate, 0)?;
+        let port = TemporaryPort::bound(&ready.listener)?;
+        Ok((ready, port))
+    }
+    fn open(local: Ipv4Addr, peer: Ipv4Addr, gate: &Switch, port: u16) -> Result<Self> {
         gate.check()?;
         super::super::validate_route(local, peer)?;
-        let listener = TcpListener::bind((local, PORT)).map_err(|_| IO)?;
-        listener.set_nonblocking(true).map_err(|_| IO)?;
         Ok(Self {
-            listener,
+            listener: open_listener(local, port, gate)?,
             peer,
             gate: gate.clone(),
         })
@@ -104,6 +116,24 @@ pub fn send(
     source: &mut impl Source,
 ) -> Result<u32> {
     send_socket(connect(local, peer, PORT, gate)?, pair, gate, source)
+}
+
+/// Send only on the port explicitly read from this grant's recipient.
+/// Uses the same source approval, pairing and audio acknowledgement rules.
+pub fn send_temporary(
+    local: Ipv4Addr,
+    peer: Ipv4Addr,
+    port: TemporaryPort,
+    pair: &Pair,
+    gate: &Switch,
+    source: &mut impl Source,
+) -> Result<u32> {
+    send_socket(
+        connect(local, peer, port.number(), gate)?,
+        pair,
+        gate,
+        source,
+    )
 }
 
 fn verify(state: &rustls::CommonState, pair: &Pair) -> Result<()> {

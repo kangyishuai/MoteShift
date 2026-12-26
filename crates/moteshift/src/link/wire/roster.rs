@@ -140,7 +140,7 @@ pub fn publish(
     owner: &mut impl Publisher,
 ) -> Result<()> {
     gate.check()?;
-    if incoming.invitation || !incoming.generation.same(gate) {
+    if incoming.invitation || incoming.drafts_only || !incoming.generation.same(gate) {
         return Err(INVALID);
     }
     let mut pipe = Pipe::new(incoming.stream, gate, 6);

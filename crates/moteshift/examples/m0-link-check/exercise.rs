@@ -1,11 +1,12 @@
 //! One bounded transfer in each direction. No application store or playback.
 use super::{
-    Side,
+    Progress, Side,
     markers::{BLOCKS, Markers},
+    prompt,
 };
 use moteshift::{
     link::{
-        self, Channel, Command, Grants, Listener, Pair, Receipt, Receiver, Switch,
+        self, Channel, Command, Grants, Listener, Pair, Receipt, Receiver, Switch, TemporaryPort,
         sound::{self, SoundListener},
     },
     storage::Result,
@@ -21,11 +22,30 @@ const TEXT_ONLY: Grants = Grants {
     text: true,
     pages: false,
 };
-pub(super) struct Trial {
+#[derive(Clone, Copy)]
+struct ReturnPorts {
+    draft: TemporaryPort,
+    marker: TemporaryPort,
+}
+impl ReturnPorts {
+    fn read(line: &str) -> Result<Self> {
+        let (draft, marker) = line.split_once(' ').ok_or(BAD)?;
+        let draft = TemporaryPort::read(draft)?;
+        let marker = TemporaryPort::read(marker)?;
+        if draft == marker {
+            return Err(BAD);
+        }
+        Ok(Self { draft, marker })
+    }
+}
+
+pub(super) struct Trial<'a> {
     pub local: Ipv4Addr,
     pub remote: Ipv4Addr,
     pub side: Side,
     pub gate: Switch,
+    pub temporary: bool,
+    pub progress: &'a Progress,
 }
 
 struct Ports {
@@ -50,7 +70,7 @@ pub(super) struct Sent {
     pub ack_max_ms: u64,
 }
 
-impl Trial {
+impl Trial<'_> {
     pub fn next(&self, listener: &Listener) -> Result<link::Inbound> {
         loop {
             self.gate.check()?;
@@ -61,18 +81,43 @@ impl Trial {
         }
     }
     pub fn both(&self, pair: &Pair) -> Result<(Sent, Received)> {
-        let ports = Ports {
-            drafts: Listener::secured(self.local, &self.gate)?,
-            markers: SoundListener::bind(self.local, self.remote, &self.gate)?,
+        let assigned = self.temporary && self.side == Side::Join;
+        let (drafts, draft_port) = if assigned {
+            let (s, p) = Listener::temporary_drafts(self.local, self.remote, &self.gate)?;
+            (s, Some(p))
+        } else {
+            (Listener::secured(self.local, &self.gate)?, None)
         };
+        self.progress.advance();
+        let (markers, marker_port) = if assigned {
+            let (s, p) = SoundListener::temporary(self.local, self.remote, &self.gate)?;
+            (s, Some(p))
+        } else {
+            (
+                SoundListener::bind(self.local, self.remote, &self.gate)?,
+                None,
+            )
+        };
+        self.progress.advance();
+        let ports = Ports { drafts, markers };
         let totals = match self.side {
             Side::Host => {
                 eprintln!("已就绪，请在另一台电脑确认。");
                 let received = self.receive(pair, ports)?;
-                (self.send(pair)?, received)
+                let returned = if self.temporary {
+                    eprintln!("请核对 B 屏的两个临时端口，按文字、标记的顺序输入，中间一个空格。");
+                    Some(ReturnPorts::read(&prompt(&self.gate)?)?)
+                } else {
+                    None
+                };
+                (self.send(pair, returned)?, received)
             }
             Side::Join => {
-                let counts = self.send(pair)?;
+                let counts = self.send(pair, None)?;
+                if let (Some(text), Some(audio)) = (draft_port, marker_port) {
+                    eprintln!("请在 A 屏输入本次临时端口（文字 标记）");
+                    eprintln!("{} {}", text.number(), audio.number());
+                }
                 (counts, self.receive(pair, ports)?)
             }
         };
@@ -80,15 +125,23 @@ impl Trial {
         Ok(totals)
     }
 
-    fn send(&self, pair: &Pair) -> Result<Sent> {
+    fn send(&self, pair: &Pair, returned: Option<ReturnPorts>) -> Result<Sent> {
         self.gate.check()?;
-        let channel = Channel::new(pair.clone(), self.local, self.remote)?.only_drafts();
+        if (self.side == Side::Host && self.temporary) != returned.is_some() {
+            return Err(BAD);
+        }
+        let channel = if let Some(ports) = returned {
+            Channel::temporary_drafts(pair.clone(), self.local, self.remote, ports.draft)?
+        } else {
+            Channel::new(pair.clone(), self.local, self.remote)?.only_drafts()
+        };
         let choice = channel
             .prepare(&self.gate, None, Command::Select {})?
             .send()?;
         if choice.receipt != Receipt::Ready || choice.selected.grants() != TEXT_ONLY {
             return Err(BAD);
         }
+        self.progress.advance();
         let mut outbox = Outbox::default();
         let turn = outbox.preview().ok_or(BAD)?;
         let start = Instant::now();
@@ -111,13 +164,27 @@ impl Trial {
         if !duplicate_refused {
             return Err(BAD);
         }
+        self.progress.advance();
         let mut source = Markers::new(self.side as u8);
         let start = Instant::now();
-        if sound::send(self.local, self.remote, pair, &self.gate, &mut source)? != BLOCKS {
+        let delivered = if let Some(ports) = returned {
+            sound::send_temporary(
+                self.local,
+                self.remote,
+                ports.marker,
+                pair,
+                &self.gate,
+                &mut source,
+            )?
+        } else {
+            sound::send(self.local, self.remote, pair, &self.gate, &mut source)?
+        };
+        if delivered != BLOCKS {
             return Err(BAD);
         }
         let audio_ms = start.elapsed().as_millis();
         let (ack95_ms, ack_max_ms) = source.summary()?;
+        self.progress.advance();
         let (sent, acknowledged, _, _) = source.observed();
         Ok(Sent {
             confirmed: u8::from(confirmed),
@@ -156,12 +223,14 @@ impl Trial {
             if actual != status || accepted != 1 {
                 return Err(BAD);
             }
+            self.progress.advance();
         }
         drop(ports.drafts);
         let mut sink = Markers::new(from as u8);
         if ports.markers.receive(pair, &mut sink)? != BLOCKS || !sink.sealed() {
             return Err(BAD);
         }
+        self.progress.advance();
         let (verified, _, tails, drains) = sink.observed();
         if drafts != 1 {
             return Err(BAD);
@@ -172,5 +241,27 @@ impl Trial {
             tails,
             drains,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_return_route_needs_two_distinct_presented_ports() -> Result<()> {
+        for bad in [
+            "49152",
+            "49152 49152",
+            "49152 48634",
+            "65536 49152",
+            "49152  49153",
+            "49152 49153 49154",
+        ] {
+            assert!(ReturnPorts::read(bad).is_err());
+        }
+        let ports = ReturnPorts::read("49152 65535")?;
+        assert_eq!(ports.draft.number(), 49152);
+        assert_eq!(ports.marker.number(), 65535);
+        Ok(())
     }
 }
