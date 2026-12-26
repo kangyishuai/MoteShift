@@ -82,6 +82,8 @@ async function checkLocalView(){
     check(!!$('#guide [data-key=pairing]')&&!$('#guide [data-key=practice]'),'guide-action');
     checkAccessGuide(check);
     dismiss();
+    checkPairingHelp(check);
+    await checkRadioGuide(check);
     soundPanel={};
     const soundKey=down=>voiceKey(new KeyboardEvent(down?'keydown':'keyup',{code:'F5',key:'F5',cancelable:true}),down);
     check(soundKey(true),'sound-hold');
@@ -1211,6 +1213,110 @@ async function checkNetworkSound(check){
         linkConfirmation=null;patchConfirmation=false;dismiss();
         ({state,page,patch,api,cableFront,cableAction,cableUncertain,cableStopping,lastCableRead,linkConfirmation,patchConfirmation}=old);
         render();
+    }
+}
+
+async function checkRadioGuide(check){
+    const saved={state,device,page,api,soundForeground,dropSound};
+    const token='meter-'+'a'.repeat(32);
+    const single={count:1,matched:true,radioAccess:'undecided',bluetooth:false};
+    const sent=[],dropped=[];
+    try{
+        page='home';state={...state,monitored:true,platform:'macos',private:false,locked:false,
+            preferences:{...state.preferences,microphone:'remote'}};
+        device=single;
+        const tasks=(data,d)=>checklist(data,d).map(item=>item.action);
+        const pending=tasks(state,device);
+        check(pending.includes('requestRadio')&&!pending.includes('bluetooth')&&!pending.includes('soundCheck'),
+            'radio-request-or-sound');
+        for(const [view,record] of [[{platform:'windows'},single],[{monitored:false},single],[{private:true},single],
+            [{}, {...single,count:2}],[{},{...single,changed:true}],[{},{...single,radioAccess:'denied'}],
+            [{},{...single,bluetooth:true,radioAccess:'allowed'}]]){
+            check(!tasks({...state,...view},record).includes('requestRadio'),'radio-request-scope');
+        }
+        showGuide();
+        const link=$('#guide [data-key=requestRadio]');
+        check(validRadioGuide(link),'radio-original-button');
+        link.dataset.key='soundCheck';
+        check(!validRadioGuide(link),'radio-changed-action');link.dataset.key='requestRadio';
+        device={...single,bluetooth:true,radioAccess:'allowed'};
+        check(!validRadioGuide(link),'radio-changed-status');
+        device=single;dismiss();
+        soundForeground=()=>true;
+        dropSound=(c,id=c.token)=>{if(id)dropped.push(id);};
+        let permission=true;
+        api=async method=>{
+            sent.push(method);
+            if(method!=='soundcheck_prepare')throw new CheckFailure('radio-guide-started-test');
+            return {type:'soundcheck',phase:'preview',sequence:0,token,permission};
+        };
+        await offerSound('permission');
+        check(soundPanel?.permission&&$('[data-action="accept"]')?.textContent==='申请蓝牙权限'&&
+            !$('#soundLevel')&&!soundPanel.confirmed&&$('#dialogTitle').textContent==='申请蓝牙访问'&&
+            soundTimeoutText(soundPanel).includes('未收音'),'radio-preview-only');
+        dismiss();
+        permission=false;
+        await offerSound('permission');
+        check(soundPanel?.closed&&!$('[data-action="accept"]')&&!$('#soundLevel')&&!soundPanel.confirmed&&
+            dropped.length===2&&dropped.every(t=>t===token)&&sent.join(',')==='soundcheck_prepare,soundcheck_prepare',
+            'radio-no-upgrade-to-capture');
+        check(!soundTimeoutText(soundPanel).includes('试音')&&
+            $('#soundStopStatus').textContent.includes('未收音')&&!$('#soundStopStatus').textContent.includes('松开'),
+            'radio-no-trial-advice');
+    }finally{
+        closeSound();dismiss();({state,device,page,api,soundForeground,dropSound}=saved);render();
+    }
+}
+
+function checkPairingHelp(check){
+    const saved={state,device,page,api,inventoryTurn},calls=[];
+    try{
+        api=async method=>{calls.push(method);};
+        page='home';device={matched:false,count:0};
+        for(const platform of ['macos','windows']){
+            state={...saved.state,platform,locked:false,private:false};
+            render();
+            const open=$('#page [data-action="pairingHelp"]');
+            check(open&&$('#page [data-key="pairing"]')&&!dom.dialog.open,'pair-how-to-open');
+            pairingHelp(open);
+            const guide=$('#pairingHelp');
+            check(guide&&dom.dialog.open&&guide.querySelector('.handset[inert][aria-hidden="true"]')&&
+                guide.querySelectorAll('.keycap').length===13&&!guide.querySelector('.handset button')&&
+                guide.querySelectorAll('[data-key=home],[data-key=menu]').length===2&&
+                guide.querySelector('[data-action=help][data-key=pairing]')&&
+                !dom.dialog.querySelector('[data-action=accept]'),'pair-how-to-passive');
+            check(guide.textContent.includes('房子')&&guide.textContent.includes('三横线')&&
+                guide.textContent.includes('忽略此设备')===(platform==='macos')&&
+                guide.textContent.includes('添加设备')===(platform==='windows'),'pair-how-to-platform');
+            dismiss();
+            render();pairingHelp(open);
+            check(!dom.dialog.open,'pair-how-to-stale');
+        }
+        state={...saved.state,platform:'macos',locked:false,private:false};
+        device={matched:false,count:2};render();
+        pairingHelp($('#page [data-action=pairingHelp]'));
+        check($('#pairingHelp')?.textContent.includes('多只')&&!$('#pairingHelp .handset')&&
+            !$('#pairingHelp')?.textContent.includes('忽略此设备'),'pair-how-to-ambiguous');
+        dismiss();
+        device={matched:true,count:1};render();
+        check(!$('#page [data-action=pairingHelp]')&&$('#page [data-action=practice]'),'pair-how-to-already-present');
+        device={matched:false,count:0};page='remote';render();
+        check($('#inventoryPanel [data-action=pairingHelp]'),'pair-how-to-remote');
+        for(const update of [{matched:true,count:1},{matched:false,count:2},{matched:false,inventory_complete:false},null]){
+            device={matched:false,count:0};render();
+            pairingHelp($('#inventoryPanel [data-action=pairingHelp]'));
+            check(dom.dialog.open&&$('#pairingHelp'),'pair-how-to-open-remote');
+            const next={generation:String(inventoryVersion),turn:String(inventoryTurn+1n)};
+            acceptInventory({...next,matched:false,count:0});
+            check(dom.dialog.open&&$('#pairingHelp'),'pair-how-to-unchanged');
+            if(update)acceptInventory({...next,turn:String(inventoryTurn+1n),...update});
+            else acceptInventory({});
+            check(!dom.dialog.open,'pair-how-to-close-same-generation');
+        }
+        device={matched:false,count:0};state.private=true;render();
+        check(!$('#page [data-action=pairingHelp]')&&!calls.length,'pair-how-to-no-command');
+    }finally{
+        dismiss();({state,device,page,api,inventoryTurn}=saved);render();
     }
 }
 

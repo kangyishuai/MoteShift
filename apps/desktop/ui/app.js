@@ -314,7 +314,7 @@ function home(){
         '<div class="gridhome"><div class="stack"><section class="panel hero"><svg aria-hidden="true" class="wash" viewBox="0 0 240 240" fill="none" stroke="currentColor"><circle cx="119" cy="119" r="115"/><circle cx="119" cy="119" r="83"/><circle cx="119" cy="119" r="53"/><path d="M119 0v23m0 194v23M0 119h23m194 0h23"/></svg>'+
         badge('RC003  ·  '+(kind==='single'?'已检测到':'蓝牙设备'),kind==='single'?'good':'')+'<h2>'+heading+'</h2><p>'+tagline+'</p><div class="actions">'+
         (kind==='changed'?btn('reload','核对连接','refresh','primary'):kind==='single'?btn('practice','练习按键','remote','primary'):btn('help','蓝牙配对','bluetooth','primary','data-key="pairing"'))+
-        btn('guide','使用前检查','info')+btn('compact','轻面板','windows','quiet',state.private?'disabled':'')+'</div></section>'+
+        pairHelpButton()+btn('guide','使用前检查','info')+btn('compact','轻面板','windows','quiet',state.private?'disabled':'')+'</div></section>'+
         '<section class="panel"><h2>常用操作</h2>'+row('go','windows','切换窗口','浏览本机运行中的应用和窗口','data-page="windows"','blue')+
         row('go','voice','语音草稿',workflowOptions[p.workflow]+' · '+modeNames[p.boundary],'data-page="voice"')+
         row('go','agents','助手待办',state.blocked.length?state.blocked.length+' 项待核对':'打开常用助手或整理提示词','data-page="agents"','violet')+'</section>'+
@@ -466,7 +466,7 @@ const actions={
     private:choosePrivacy,
     ...switchActions(),
     equipmentSource:()=>audioSettings('general'),equipmentService:()=>audioSettings('service'),equipmentCable:()=>audioSettings('cable'),
-    soundCheck:offerSound,guide:inspectGuide,guideNext,help:b=>openSystemSetting(b.dataset.key),launch:openAssistant,reloadApps:apps,
+    soundCheck:offerSound,guide:inspectGuide,guideNext,pairingHelp,help:b=>openSystemSetting(b.dataset.key),launch:openAssistant,reloadApps:apps,
     ...layerActions(),
     timing:()=>submitKeyChange('timing',()=>{
         const {double,hold}=keyTimings();
