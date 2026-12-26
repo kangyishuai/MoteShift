@@ -26,6 +26,47 @@ const FLAG: &str = "light-menu-v1";
 const NOT_READY: &str = "轻遥 · 工作区未就绪。请先解锁重试，或用 --single 启动。";
 const DEFAULT: &str = "轻遥 · 轻量常驻";
 
+const OCCUPIED: &str = "工作区正被占用，请切回原窗口或从菜单栏、托盘打开轻遥";
+
+fn lock_failure(error: std::fs::TryLockError) -> &'static str {
+    match error {
+        std::fs::TryLockError::WouldBlock => OCCUPIED,
+        std::fs::TryLockError::Error(_) => "无法锁定本机工作区",
+    }
+}
+
+// Reserve both before reporting any failure. A secondary process must not
+// hold a partial lock while a user is deciding what to do in the first one.
+pub(super) fn initial_locks(
+    dir: &Path,
+    primary: bool,
+    mode: Option<&str>,
+    inform: impl FnOnce(&'static str),
+) -> Result<(Option<Exclusive>, Exclusive)> {
+    let acquire = || {
+        let owner = primary.then(|| guard(dir, "resident.lock")).transpose()?;
+        Ok((owner, guard(dir, "session.lock")?))
+    };
+    acquire().inspect_err(|reason| {
+        if primary && matches!(mode, None | Some("--single" | "--light")) {
+            inform(if *reason == OCCUPIED {
+                "occupied"
+            } else {
+                "unavailable"
+            });
+        }
+    })
+}
+
+pub(super) fn startup_notice(issue: &'static str) {
+    // This is a terminal startup path, before the desktop registers its
+    // callback. No user text or workspace location goes to the alert.
+    if moteshift_platform::listen(|_| {}) {
+        let input = json!({"type":"startupNotice","issue":issue});
+        let _ = moteshift_platform::guarded(&input.to_string(), || true);
+    }
+}
+
 pub fn guard(dir: &Path, name: &str) -> Result<Exclusive> {
     if dir.is_symlink() {
         return Err("工作区位置无效");
@@ -48,7 +89,7 @@ pub fn guard(dir: &Path, name: &str) -> Result<Exclusive> {
         .truncate(false)
         .open(path)
         .map_err(|_| "不能打开工作区锁")?;
-    Exclusive::acquire(file).map_err(|_| "轻遥已经运行，请从菜单栏或托盘打开")
+    Exclusive::acquire(file).map_err(lock_failure)
 }
 
 pub fn enabled(dir: &Path) -> Result<bool> {
@@ -511,6 +552,120 @@ mod tests {
         p.locked = false;
         assert!(p.start("compact") && p.grant() && p.finish(Some(0)));
     }
+    #[test]
+    fn failed_start_keeps_the_owner_and_releases_only_its_own_locks_before_notice() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("mote-start-{}", moteshift::storage::local_ref()?));
+        for held in ["resident.lock", "session.lock"] {
+            let owner = guard(&dir, held)?;
+            for mode in [None, Some("--single"), Some("--light")] {
+                let mut notices = Vec::new();
+                let result = initial_locks(&dir, true, mode, |issue| {
+                    notices.push(issue);
+                    // The original lock still holds. Any other lock the
+                    // second process acquired must already be released.
+                    let other = if held == "resident.lock" {
+                        "session.lock"
+                    } else {
+                        "resident.lock"
+                    };
+                    assert!(guard(&dir, other).is_ok());
+                    assert!(guard(&dir, held).is_err());
+                });
+                assert_eq!(result.err(), Some(OCCUPIED));
+                assert_eq!(notices, ["occupied"]);
+            }
+            for mode in [
+                "--status-hook",
+                "--native-test",
+                "--self-test",
+                "--resident-test",
+                "--cycle-test",
+                "--split-cycle-test",
+                "--window-test",
+                "--window",
+                "--tray",
+                "--light-tray",
+                "--other",
+            ] {
+                assert!(
+                    initial_locks(&dir, true, Some(mode), |_| panic!("not interactive")).is_err()
+                );
+            }
+            if held == "session.lock" {
+                assert!(initial_locks(&dir, false, None, |_| panic!("background worker")).is_err());
+            }
+            drop(owner);
+            let both = initial_locks(&dir, true, None, |_| panic!("success"))?;
+            assert!(
+                both.0.is_some()
+                    && guard(&dir, "resident.lock").is_err()
+                    && guard(&dir, "session.lock").is_err()
+            );
+            drop(both);
+        }
+        fs::remove_dir_all(dir).map_err(|_| "fixture")
+    }
+
+    #[test]
+    fn other_process_cannot_open_the_workspace_under_either_owner() -> Result<()> {
+        const CHILD: &str = "MOTESHIFT_TEST_LOCK_NONCE";
+        let folder = |id: u64| std::env::temp_dir().join(format!("mote-claim-{id}"));
+        if let Ok(nonce) = std::env::var(CHILD) {
+            let dir = folder(nonce.parse().map_err(|_| "fixture nonce")?);
+            if !dir.is_dir() || dir.is_symlink() {
+                return Err("fixture directory");
+            }
+            let mut notice = None;
+            let result = initial_locks(&dir, true, None, |issue| notice = Some(issue));
+            assert_eq!(result.err(), Some(OCCUPIED));
+            assert_eq!(notice, Some("occupied"));
+            std::process::exit(43);
+        }
+        let nonce = moteshift::storage::local_ref()?;
+        let dir = folder(nonce);
+        fs::create_dir(&dir).map_err(|_| "fixture")?;
+        for name in ["resident.lock", "session.lock"] {
+            let owner = guard(&dir, name)?;
+            let test = std::env::current_exe().map_err(|_| "fixture binary")?;
+            let output = Command::new(test)
+                .args([
+                    "--exact",
+                    "resident::tests::other_process_cannot_open_the_workspace_under_either_owner",
+                ])
+                .env(CHILD, nonce.to_string())
+                .output()
+                .map_err(|_| "child process")?;
+            assert_eq!(output.status.code(), Some(43));
+            assert_eq!(guard(&dir, name).err(), Some(OCCUPIED));
+            drop(owner);
+        }
+        drop(initial_locks(&dir, true, None, |_| {
+            panic!("unclaimed workspace")
+        })?);
+        fs::remove_dir_all(dir).map_err(|_| "fixture")
+    }
+
+    #[test]
+    fn inaccessible_workspace_does_not_claim_another_copy_is_running() -> Result<()> {
+        let file =
+            std::env::temp_dir().join(format!("mote-denied-{}", moteshift::storage::local_ref()?));
+        fs::write(&file, b"unchanged").map_err(|_| "fixture")?;
+        assert_ne!(
+            lock_failure(std::fs::TryLockError::Error(
+                std::io::ErrorKind::PermissionDenied.into()
+            )),
+            OCCUPIED
+        );
+        let mut notice = None;
+        let result = initial_locks(&file, true, None, |issue| notice = Some(issue));
+        assert!(result.is_err());
+        assert_ne!(result.err(), Some(OCCUPIED));
+        assert_eq!(notice, Some("unavailable"));
+        assert_eq!(fs::read(&file).map_err(|_| "fixture")?, b"unchanged");
+        fs::remove_file(file).map_err(|_| "fixture")
+    }
+
     #[test]
     fn mode_is_local_and_invalid_markers_are_preserved() -> Result<()> {
         let dir =

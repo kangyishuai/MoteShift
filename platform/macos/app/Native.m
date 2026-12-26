@@ -394,6 +394,23 @@ static NSDictionary *fileSheet(NSDictionary *request,BOOL save,PermitCheck check
 
 static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     NSString *cmd=r[@"type"];
+    if([cmd isEqual:@"startupNotice"]||[cmd isEqual:@"startupNoticePreview"]){
+        BOOL occupied=[r[@"issue"] isEqual:@"occupied"];
+        if(r.count!=2||(!occupied&&![r[@"issue"] isEqual:@"unavailable"]))return fail(@"启动提示无效");
+        NSString *message=occupied?
+            @"工作区正被占用。请切回已有窗口，或从菜单栏选择「打开轻遥」。在「设置 → 通用」核对当前版本。\n\n如需换版本，请先保存草稿，再选「设置 → 通用 → 退出轻遥」，然后打开需要的那一份。":
+            @"无法打开本机工作区。请保留原文件，检查当前账户对工作区的读写权限。不要删除数据或锁文件。";
+        if([cmd isEqual:@"startupNoticePreview"])return @{@"message":message};
+        if(!check())return fail(@"启动提示已失效");
+        [NSApplication sharedApplication];
+        NSAlert *alert=[NSAlert new];
+        alert.alertStyle=NSAlertStyleInformational;
+        alert.messageText=@"这份轻遥未能打开";
+        alert.informativeText=message;
+        [alert addButtonWithTitle:@"知道了"];
+        [alert runModal];
+        return ok();
+    }
     if([cmd isEqual:@"ordinaryCheckHost"])return @{@"ordinary":msFlag(getuid()!=0 && geteuid()==getuid())};
     if([cmd isEqual:@"pickUpdate"]){
         NSOpenPanel *picker=[NSOpenPanel openPanel];
