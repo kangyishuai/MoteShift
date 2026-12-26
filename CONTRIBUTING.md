@@ -28,9 +28,10 @@ Windows 将 `python3` 换为 `py -3 -X utf8`。工具脚本只依赖标准库。
 | `doctor` | Git、Python、Node.js、Rust 主机目标、Cargo、rustfmt 和 Clippy |
 | `verify` | [功能核对表](docs/verification/coverage.md)与场景对应、Git 索引中已有路径的工作区内容、需求原文、场景关系、反例清单、本地链接、工作流引用和隐私提示 |
 | `staged` | 读取暂存区真实字节，可识别工作区改过但暂存区未改的敏感内容 |
-| `test` | 仓库工具的单元测试，正向与拒绝样例 |
+| `ui-check` | 依照桌面程序的顺序拼接并解析普通页和自测页脚本。只需 Python、Node 和源码，不启动客户端 |
+| `test` | 桌面脚本语法、仓库工具单元测试和编辑器离线测试，含正向与拒绝样例 |
 | `build` | 离线构建全工作区，保留默认调试符号。与 `fast` 和 `check` 共用项目环境，避免切换 Python 和终端时 SDK 设置变化引起的重新编译 |
-| `fast` | 日常离线反馈，检查格式、工作区所有目标并运行核心测试，提交前仍须 `check` |
+| `fast` | 日常离线反馈，先检查桌面脚本，再检查格式、工作区所有目标并运行核心测试，提交前仍须 `check` |
 | `lean` | 可选离线调试构建，去掉第三方依赖的调试信息，使用独立目录 `target/lean` |
 | `lean-check` | 在相同精简目录检查工作区所有目标，不生成最终应用程序、不运行测试 |
 | `lean-test` | 在同一目录按相同配置运行整个工作区的默认功能测试。不会省掉编辑器联调和桌面单元测试 |
@@ -61,6 +62,8 @@ Windows 将 `python3` 换为 `py -3 -X utf8`。工具脚本只依赖标准库。
 7. **阶段结束。** 补充回归结果与未决事项，已关闭需求须有对应证据。未验收的内容维持关闭或实验状态。只有[发布流程](docs/engineering/release.md)能把已验证版本对外交付。
 
 ## 日常迭代
+
+只改桌面脚本时可以先运行 `python3 -B tools/dev.py ui-check`。[合并后的脚本](docs/verification/build-performance.md#桌面脚本的报错等待)即使每个文件单独检查都正常，也可能发生重复声明。此命令不执行页面。`fast`、`test`、`check` 和推送前检查已包含这一步。运行失败时先检查提示的文件与行号，再运行完整检查。
 
 初次准备可先运行 `cargo fetch --locked`。常规开发构建用 `python3 -B tools/dev.py build`。在 Mac 上保持同一解释器和 SDK 设置。直接运行 Cargo 和通过系统 Python 调用 Cargo 时，`SDKROOT` 的有无可能[触发额外编译](docs/verification/build-20261226.md)。不要覆盖已选择的 SDK。离线迭代使用 `python3 -B tools/dev.py fast`。若缺少本机依赖，先在允许联网的环境准备依赖。要缩减第三方符号，可单独运行 `python3 -B tools/dev.py lean`。接着用 `python3 -B tools/dev.py lean-test` 和 `python3 -B tools/dev.py lean-check` 复用这套依赖。
 
