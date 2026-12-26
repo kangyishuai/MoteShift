@@ -1,11 +1,12 @@
 //! Explicit physical route. Never open the operating system default stream.
 //! The callback only consumes preallocated blocks and never touches the UI.
-use super::{Frame, PACKET, Pipe, Result};
+use super::{Frame, PACKET, Pipe, Result, fresh_frame};
 use cpal::{
     Device, DeviceId, DeviceType, InterfaceType, SampleFormat, Stream, StreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 const ABSENT: &str = "未找到可核对的虚拟设备，未打开默认输出";
 const FORMAT: &str = "虚拟通道格式不可用。请检查设备和采样率";
@@ -164,6 +165,14 @@ where
         .map_err(|_| FORMAT)
 }
 
+// One not-yet-handed-off device buffer. Publish consumption only after the
+// final permission and age check, including buffers that end mid-packet.
+#[derive(Default)]
+struct Batch {
+    oldest: Option<Instant>,
+    packets: usize,
+}
+
 /// Resample the mono RC003 signal without padding a final packet. The exact
 /// phase is carried between callbacks and between 15 ms source packets.
 struct Renderer {
@@ -171,7 +180,9 @@ struct Renderer {
     rate: u32,
     phase: u32,
     offset: usize,
-    current: Option<Frame>,
+    current: Option<(Instant, Frame)>,
+    last: Option<Instant>,
+    batch: Batch,
     audible_until: Option<cpal::StreamInstant>,
 }
 impl Renderer {
@@ -182,30 +193,35 @@ impl Renderer {
             phase: 0,
             offset: 0,
             current: None,
+            last: None,
+            batch: Batch::default(),
             audible_until: None,
         }
     }
+    #[cfg(test)]
     fn sample(&mut self) -> f32 {
-        if !self.pipe.permitted() {
+        self.sample_with(Instant::now)
+    }
+    fn sample_with(&mut self, clock: impl FnOnce() -> Instant) -> f32 {
+        if self.current.is_none() && self.pipe.alive() {
+            self.current = self.pipe.0.queue.pop();
+        }
+        let Some((born, block)) = self.current.as_ref() else {
+            return 0.0;
+        };
+        // A single packet may span callbacks. Do not renew it after a stall
+        // or let a newer queued packet hide the age of the current one.
+        let now = clock();
+        if !self.pipe.permitted_at(now)
+            || self.last.is_some_and(|last| now < last)
+            || !fresh_frame(*born, now)
+        {
+            self.pipe.cancel();
             self.current = None;
             return 0.0;
         }
-        if self.current.is_none() {
-            self.current = self.pipe.0.queue.pop().and_then(|(born, frame)| {
-                if born.elapsed() >= std::time::Duration::from_millis(160) {
-                    self.pipe.cancel();
-                    None
-                } else {
-                    Some(frame)
-                }
-            });
-            if self.current.is_none() {
-                return 0.0;
-            }
-        }
-        let Some(block) = self.current.as_ref() else {
-            return 0.0;
-        };
+        self.last = Some(now);
+        self.batch.oldest.get_or_insert(*born);
         let a = f32::from(block.0[self.offset]);
         let b = f32::from(block.0[(self.offset + 1).min(PACKET - 1)]);
         let sample = (a + (b - a) * (self.phase as f32 / self.rate as f32)) / 32768.0;
@@ -214,7 +230,7 @@ impl Renderer {
             self.phase -= self.rate;
             self.offset += 1;
             if self.offset == PACKET {
-                self.pipe.0.consumed.fetch_add(1, Ordering::AcqRel);
+                self.batch.packets += 1;
                 self.offset = 0;
                 self.current = None;
             }
@@ -227,8 +243,19 @@ impl Renderer {
         channels: usize,
         time: cpal::OutputStreamTimestamp,
     ) {
+        self.render_with(output, channels, time, Instant::now);
+    }
+    fn render_with<T: cpal::Sample + cpal::FromSample<f32>>(
+        &mut self,
+        output: &mut [T],
+        channels: usize,
+        time: cpal::OutputStreamTimestamp,
+        mut clock: impl FnMut() -> Instant,
+    ) {
+        self.batch = Batch::default();
         if !self.pipe.present() {
             self.pipe.cancel();
+            self.current = None;
             output.fill(T::EQUILIBRIUM);
             return;
         }
@@ -239,41 +266,177 @@ impl Renderer {
         let already = self.pipe.0.consumed.load(Ordering::Acquire);
         // Completion is checked only on a later callback, after the entire
         // last output block reached its estimated presentation time.
-        if self.pipe.0.finished.load(Ordering::Acquire)
+        let drained = self.pipe.0.finished.load(Ordering::Acquire)
             && self.pipe.0.queue.is_empty()
             && self.current.is_none()
             && self.pipe.0.count.load(Ordering::Acquire) == already
-            && self.audible_until.is_some_and(|end| time.callback >= end)
-        {
-            self.pipe.0.drained.store(true, Ordering::Release);
-        }
-        self.fill(output, channels);
-        if already != self.pipe.0.consumed.load(Ordering::Acquire) {
-            let span = std::time::Duration::from_secs_f64(
-                output.len() as f64 / channels as f64 / self.rate as f64,
-            );
-            self.audible_until = time.playback.max(time.callback).checked_add(span);
-            if self.audible_until.is_none() {
-                self.pipe.cancel();
-            }
-        }
-    }
-    fn fill<T: cpal::Sample + cpal::FromSample<f32>>(&mut self, output: &mut [T], channels: usize) {
-        if !self.pipe.completed() && !self.pipe.present() {
-            self.pipe.cancel();
-        }
+            && self.audible_until.is_some_and(|end| time.callback >= end);
         for frame in output.chunks_mut(channels) {
-            let value = T::from_sample(self.sample());
+            let value = T::from_sample(self.sample_with(&mut clock));
             // Feed only the first stereo pair. Silence every remaining lane.
             for (i, channel) in frame.iter_mut().enumerate() {
                 *channel = if i < 2 { value } else { T::EQUILIBRIUM };
             }
+        }
+        if self.batch.oldest.is_some() {
+            let span = std::time::Duration::from_secs_f64(
+                output.len() as f64 / channels as f64 / self.rate as f64,
+            );
+            if let Some(end) = time.playback.max(time.callback).checked_add(span) {
+                self.audible_until = Some(self.audible_until.map_or(end, |prior| prior.max(end)));
+            } else {
+                self.pipe.cancel();
+            }
+        }
+        let now = clock();
+        if self.last.is_some_and(|last| now < last)
+            || self
+                .batch
+                .oldest
+                .is_some_and(|born| !fresh_frame(born, now))
+            || !self.pipe.permitted_at(now)
+        {
+            self.pipe.cancel();
+            self.current = None;
+            output.fill(T::EQUILIBRIUM);
+            return;
+        }
+        self.last = Some(now);
+        if self.batch.packets != 0 {
+            self.pipe
+                .0
+                .consumed
+                .fetch_add(self.batch.packets, Ordering::AcqRel);
+        }
+        if drained {
+            self.pipe.0.drained.store(true, Ordering::Release);
         }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_pause_cannot_revive_the_remainder_of_a_stale_packet() -> Result<()> {
+        use std::time::Duration;
+        for rate in [16000, 44100, 48000, 192000] {
+            for delay in [159999, 160000, 170000] {
+                let pipe = Pipe::new();
+                pipe.push(0, Frame([1200; PACKET]))?;
+                let mut reader = Renderer::new(pipe.clone(), rate);
+                assert_ne!(reader.sample(), 0.0);
+                let born = reader.current.as_ref().ok_or("missing packet")?.0;
+                pipe.push(1, Frame([2400; PACKET]))?;
+                pipe.finish(2)?;
+                let value = reader.sample_with(|| born + Duration::from_micros(delay));
+                if delay < 160000 {
+                    assert_eq!(value, 1200.0 / 32768.0);
+                    assert!(pipe.alive());
+                } else {
+                    assert_eq!(value, 0.0);
+                    assert!(!pipe.alive() && reader.current.is_none());
+                    assert!(!pipe.renew());
+                    let mut out = [1i16; 64];
+                    reader.render(&mut out, 2, stamp(171, 181));
+                    assert!(out.iter().all(|v| *v == 0));
+                    assert_eq!(pipe.0.consumed.load(Ordering::Acquire), 0);
+                    assert!(!pipe.completed());
+                }
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn frame_clock_rollback_or_a_shorter_ui_lease_discard_the_partial_block() -> Result<()> {
+        use std::time::Duration;
+        for rollback in [false, true] {
+            let pipe = Pipe::new();
+            pipe.push(0, Frame([1400; PACKET]))?;
+            let mut reader = Renderer::new(pipe.clone(), 48000);
+            assert_ne!(reader.sample(), 0.0);
+            let born = reader.current.as_ref().ok_or("missing packet")?.0;
+            let now = if rollback {
+                born - Duration::from_micros(1)
+            } else {
+                let deadline = born.duration_since(pipe.0.start).as_millis() as u64 + 20;
+                pipe.0.ui_until.store(deadline, Ordering::Release);
+                pipe.0.start + Duration::from_millis(deadline)
+            };
+            assert_eq!(reader.sample_with(|| now), 0.0);
+            assert!(!pipe.alive() && !pipe.completed());
+            assert!(reader.current.is_none());
+        }
+        Ok(())
+    }
+    #[test]
+    fn an_earlier_playback_estimate_cannot_shorten_the_drain() -> Result<()> {
+        for first_len in [120, 240] {
+            let p = Pipe::new();
+            p.push(0, Frame([1400; PACKET]))?;
+            p.push(1, Frame([2500; PACKET]))?;
+            p.finish(2)?;
+            let mut r = Renderer::new(p.clone(), 16000);
+            let mut out = [0i16; 480];
+            r.render(&mut out[..first_len], 1, stamp(0, 100));
+            r.render(&mut out[first_len..], 1, stamp(10, 20));
+            r.render(&mut [0i16; 8], 1, stamp(60, 70));
+            assert!(!p.completed());
+            r.render(&mut [0i16; 8], 1, stamp(115, 125));
+            assert!(p.completed());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn time_must_not_regress_between_two_valid_ages() -> Result<()> {
+        let p = Pipe::new();
+        p.push(0, Frame([1300; PACKET]))?;
+        let mut r = Renderer::new(p.clone(), 16000);
+        assert_ne!(r.sample(), 0.0);
+        let born = r.current.as_ref().ok_or("missing packet")?.0;
+        assert_ne!(
+            r.sample_with(|| born + std::time::Duration::from_millis(120)),
+            0.0
+        );
+        assert_eq!(
+            r.sample_with(|| born + std::time::Duration::from_millis(40)),
+            0.0
+        );
+        assert!(!p.alive());
+        Ok(())
+    }
+    #[test]
+    fn expiry_or_stop_during_fill_silences_the_whole_unsubmitted_buffer() -> Result<()> {
+        for stop in [false, true] {
+            for at in [2, PACKET, PACKET + 1] {
+                let p = Pipe::new();
+                p.push(0, Frame([1300; PACKET]))?;
+                p.finish(1)?;
+                let mut r = Renderer::new(p.clone(), 16000);
+                let mut out = [9i16; PACKET * 2];
+                let (born, block) = p.0.queue.pop().ok_or("missing packet")?;
+                r.current = Some((born, block));
+                let mut sample = 0;
+                r.render_with(&mut out, 2, stamp(0, 10), || {
+                    sample += 1;
+                    if stop && sample == at {
+                        p.cancel();
+                    }
+                    let us = if !stop && sample >= at {
+                        160000
+                    } else {
+                        159999
+                    };
+                    born + std::time::Duration::from_micros(us)
+                });
+                assert!(out.iter().all(|v| *v == 0));
+                assert_eq!(p.0.consumed.load(Ordering::Acquire), 0);
+                assert!(!p.alive() && !p.completed() && r.current.is_none());
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn final_block_is_not_complete_until_its_playback_deadline() -> Result<()> {
         let p = Pipe::new();

@@ -20,6 +20,12 @@ const BAD: &str = "声音转接中止。请核对设备、音频包和权限。"
 const OFF: &str = "请回到轻遥前台并结束其他操作";
 const IDLE: &str = "已停止。交给其他应用的声音无法召回。";
 
+// Age starts at the local enqueue, not when the first sample is taken.
+fn fresh_frame(born: Instant, now: Instant) -> bool {
+    now.checked_duration_since(born)
+        .is_some_and(|age| age < Duration::from_millis(160))
+}
+
 struct Frame([i16; PACKET]);
 impl Frame {
     fn from_text(s: &str) -> Result<Self> {
@@ -87,8 +93,13 @@ impl Pipe {
         !self.0.stopped.load(Ordering::Acquire)
     }
     fn permitted(&self) -> bool {
+        self.permitted_at(Instant::now())
+    }
+    fn permitted_at(&self, now: Instant) -> bool {
         self.alive()
-            && (self.0.start.elapsed().as_millis() as u64) < self.0.ui_until.load(Ordering::Acquire)
+            && now.checked_duration_since(self.0.start).is_some_and(|age| {
+                age.as_millis() < u128::from(self.0.ui_until.load(Ordering::Acquire))
+            })
     }
     fn renew_at(&self, now: u64) -> bool {
         if !self.alive()
