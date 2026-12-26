@@ -41,7 +41,7 @@ use moteshift::{
     storage::{Result, local_ref},
     text,
 };
-use moteshift_core::audio::RemoteTake;
+use moteshift_core::audio::{RemoteTake, complete_remote_pcm};
 use moteshift_core::draft::{Book, Mode, Target, Ticket};
 use serde_json::{Value, json};
 pub use standby::Stage;
@@ -862,24 +862,34 @@ impl Media {
             Some("pcm") => {
                 self.capture = None;
                 self.level = 0;
+                let i = self.index(job)?;
+                let deferred = self.slots[i].wait.is_some();
+                let remote = self.slots[i].unsealed_remote.is_some() || deferred;
                 let Some(bytes) = event["data"]
                     .as_str()
+                    .filter(|v| v.len() <= 3_840_000)
                     .and_then(|v| STANDARD.decode(v).ok())
                     .filter(|v| {
-                        v.len() <= 2_880_000 && v.iter().any(|b| *b != 0) && v.len() % 2 == 0
+                        if remote {
+                            complete_remote_pcm(v)
+                        } else {
+                            v.len() <= 2_880_000
+                                && v.len().is_multiple_of(2)
+                                && v.iter().any(|b| *b != 0)
+                        }
                     })
                 else {
-                    self.cancel_take(job);
+                    if deferred {
+                        self.cancel_standby(session, job);
+                    } else {
+                        self.cancel_take(job);
+                    }
                     return Err("音频格式不正确");
                 };
-                if self.slots.iter().any(|s| s.job == job && s.wait.is_some()) {
+                if deferred {
                     return self.retain_standby(session, job, bytes);
                 }
-                let s = self
-                    .slots
-                    .iter_mut()
-                    .find(|s| s.job == job)
-                    .ok_or("片段已失效")?;
+                let s = &mut self.slots[i];
                 s.timing.duration = Some(bytes.len() as u64 / 32);
                 let bytes = Arc::new(bytes);
                 s.sample = Some(bytes.clone());
@@ -1443,6 +1453,39 @@ mod tests {
         drop(session);
         std::fs::remove_dir_all(path).map_err(|_| "cleanup")?;
         result
+    }
+
+    #[test]
+    fn partial_first_remote_take_leaves_no_audio_to_retry() -> Result<()> {
+        fixture(|m, s| {
+            let id = m.append(s, selected(s, "asr")?, vec![], String::new())?;
+            m.capture = Some(id.clone());
+            let event = json!({"type":"pcm","job":id,"data":STANDARD.encode([1u8;478])});
+            assert_eq!(
+                m.native_event(s, &event, |_| panic!("partial")),
+                Err("音频格式不正确")
+            );
+            assert!(!m.capturing() && m.workers.is_empty() && m.slots.is_empty());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn partial_remote_take_cannot_start_recognition_or_destroy_the_prior_take() -> Result<()> {
+        fixture(|m, s| {
+            let id = m.append(s, selected(s, "asr")?, vec![], String::new())?;
+            assert!(m.book.complete(m.slots[0].ticket, "原识别"));
+            let id = m.retake(s, &id, vec![])?;
+            m.capture = Some(id.clone());
+            let event = json!({"type":"pcm","job":id,"data":STANDARD.encode([1u8;482])});
+            assert_eq!(
+                m.native_event(s, &event, |_| panic!("partial")),
+                Err("音频格式不正确")
+            );
+            assert!(!m.capturing() && m.workers.is_empty() && m.slots[0].sample.is_none());
+            assert_eq!(m.book.preview(m.slots[0].ticket), Some("原识别"));
+            Ok(())
+        })
     }
 
     #[test]

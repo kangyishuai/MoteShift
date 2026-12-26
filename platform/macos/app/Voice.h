@@ -1,5 +1,5 @@
 // In-memory desktop capture. This header belongs to Native.m exclusively.
-#import "../m0/Signal.h"
+#import "../../RemoteAudio.h"
 #import "../../SoundCheck.h"
 #import "../../VoiceFormat.h"
 #import "../../Battery.h"
@@ -120,7 +120,7 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(seconds*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
         MSRecorder *owner=weak;
         if(owner && owner->stage==when && !(when==Streaming && owner->computer && owner->stopping) &&
-           !(when==Streaming && owner->checking && owner->draining)){
+           !(when==Streaming && !owner->computer && owner->draining)){
             if(when==Enabling)ms_format_expire(&owner->formatState);
             [owner discard:@"收音超时，未发送本段"];
         }
@@ -531,9 +531,9 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
                 [self discard:@"起流信息异常，本段已停止"];return;
             }
             streamID=b[3];stage=Streaming;
-            started=checking?received:NSProcessInfo.processInfo.systemUptime;
-            CFTimeInterval remaining=checking?6-(NSProcessInfo.processInfo.systemUptime-started):65;
-            if(remaining<=0){[self discard:@"试音已超时"];return;}
+            started=received;
+            CFTimeInterval remaining=(checking?6:65)-(NSProcessInfo.processInfo.systemUptime-started);
+            if(remaining<=0){[self discard:@"收音已超时"];return;}
             [self expire:Streaming seconds:remaining];
             [self state:@"starting" label:@"按键已收到，等待首帧" level:0];
         }else if(b[0]==10 && stage==Streaming){
@@ -542,18 +542,16 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
         }else if(b[0]==0 && stage==Streaming){
             if(![self bound]){[self discard:@"设备已变化"];return;}
             CFTimeInterval now=NSProcessInfo.processInfo.systemUptime;
-            if(checking){
-                int edge=received>=started?ms_meter_release(b,n,draining,
-                    (uint64_t)((received-started)*1000000.0),(uint64_t)((now-started)*1000000.0)):-1;
-                if(edge<0){[self discard:@"未确认正常松键"];return;}
-                if(!edge)return;
-            }else if(n!=2 || b[1]!=2 || now-started>=65){
-                [self discard:@"未确认正常松手，不提交音频"];return;
-            }
-            if(draining)return;
+            if(received<started||now<received){[self discard:@"松键时间无效"];return;}
+            uint64_t at=(uint64_t)((received-started)*1000000.0);
+            uint64_t handled=(uint64_t)((now-started)*1000000.0);
+            int edge=checking?ms_meter_release(b,n,draining,at,handled)
+                             :ms_remote_release(b,n,draining,at,handled);
+            if(edge<0){[self discard:@"未确认正常松键"];return;}
+            if(!edge)return;
             streamID=0;
             draining=YES;
-            stopAt=checking?received:now;
+            stopAt=received;
             // Briefly drain only the same live connection. Cancel always wins.
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                 if(self->stage!=Streaming || !self->draining)return;
@@ -581,13 +579,14 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
         if(frameCount%6==1)[self state:@"listening" label:@"" level:level];
         return;
     }
-    if(n!=120 || decoder.samples+240>65*16000 || NSProcessInfo.processInfo.systemUptime-started>=65) {
-        [self discard:@"音频超时或包长变化，本段已停止"];return;
-    }
+    CFTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+    if(received<started||now<received){[self discard:@"音频时间无效"];return;}
+    int window=ms_remote_window(draining,draining?(uint64_t)((stopAt-started)*1000000.0):0,
+                                (uint64_t)((now-started)*1000000.0));
+    if(!window)return;
     int16_t decoded[240];
-    for(unsigned i=0;i<120;i++){
-        decoded[2*i]=(int16_t)decodeCode(&decoder,b[i]>>4);
-        decoded[2*i+1]=(int16_t)decodeCode(&decoder,b[i]&15);
+    if(window<0 || !ms_remote_frame(&decoder,b,n,decoded)){
+        [self discard:@"音频超时或包长变化，本段已停止"];return;
     }
     [self append:decoded count:240];
 }

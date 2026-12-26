@@ -4,6 +4,26 @@
 use crate::input::Lease;
 use std::collections::{BTreeSet, VecDeque};
 
+/// An RC003 take consists of whole decoded 15 ms packets (240 samples,
+/// little-endian i16 at 16 kHz). This validates shape and non-silence only.
+/// The adapter must independently establish release, order and device identity.
+pub fn complete_remote_pcm(bytes: &[u8]) -> bool {
+    bytes.len() <= 65 * 16_000 * 2
+        && bytes.len().is_multiple_of(240 * 2)
+        && bytes.iter().any(|byte| *byte != 0)
+}
+
+#[cfg(test)]
+#[test]
+fn remote_packet_bounds_do_not_round_up_the_last_frame() {
+    assert!(complete_remote_pcm(&vec![1; 4333 * 480]));
+    assert!(complete_remote_pcm(&[1; 480]));
+    assert!(!complete_remote_pcm(&[0; 480]));
+    for n in [0, 1, 2, 478, 481, 482, 65 * 32_000, 4334 * 480] {
+        assert!(!complete_remote_pcm(&vec![1; n]));
+    }
+}
+
 /// One local handoff of a completed remote take. The adapter binds the
 /// generation before arming its native input. Hardware identity and active
 /// permission must be verified separately. A rejection consumes the handoff.

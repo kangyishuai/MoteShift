@@ -367,6 +367,25 @@ mod tests {
     }
 
     #[test]
+    fn finished_computer_audio_need_only_contain_whole_samples() -> Result<()> {
+        fixture(|m, s| {
+            let mut r = prepared(m, s)?;
+            m.command(s, &r)?;
+            assert!(notify(m, s, &r, "listening")?);
+            r["type"] = json!("voice_finish");
+            m.command(s, &r)?;
+            let event = json!({"type":"pcm","job":r["job"],"data":STANDARD.encode([1u8;478])});
+            assert_eq!(
+                m.native_event(s, &event, |_| panic!("no upload")),
+                Err("自测模式不连接真实服务")
+            );
+            assert_eq!(m.slots[0].sample.as_ref().map(|v| v.len()), Some(478));
+            assert!(!m.capturing() && m.workers.is_empty());
+            Ok(())
+        })
+    }
+
+    #[test]
     fn a_hid_change_cannot_stop_a_computer_take() -> Result<()> {
         fixture(|m, s| {
             let r = prepared(m, s)?;
