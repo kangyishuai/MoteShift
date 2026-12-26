@@ -14,7 +14,7 @@
 
 在这两台电脑上，轻遥已按[正式配对流程](docs/verification/m0.md#双机客户端现场核对)保存并读回身份。Windows 主动连接，两个方向各收一份测试草稿。两端都核对了收件回执，采用后撤回。另用[独立工具](docs/verification/m0.md#双机现场核对)核过双向合成标记。断线、撤权、真实音频转接和远程按键防重仍待实测。
 
-[阅读本轮证据](docs/verification/m0.md) · [复测方法与限制](docs/verification/m0-runbook.md) · [当前技术决定](docs/decisions/0004-m0.md)
+[两端开发包核对](docs/verification/m0.md#两端开发包离线核对) · [阅读本轮证据](docs/verification/m0.md) · [复测方法与限制](docs/verification/m0-runbook.md) · [当前技术决定](docs/decisions/0004-m0.md)
 
 [构建和使用桌面客户端](docs/engineering/desktop.md)。支持前台窗口选择、[遥控器本地试音](docs/engineering/dictation.md)、[听写与校对](docs/engineering/dictation.md)、[可选的 VS Code 接收端](docs/engineering/editor.md)、草稿、[助手待办与受限入队](docs/decisions/0007-assistants.md)、[本机状态提示](docs/engineering/activity.md)、[双机前台互联与临时待办](docs/engineering/link.md)、提示词、可迁移设置和[阶段诊断](docs/engineering/diagnostics.md)。硬件兼容性按实测范围判断。无正式发行。后台改键与自动审批保持关闭。
 

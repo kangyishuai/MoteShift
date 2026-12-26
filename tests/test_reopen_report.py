@@ -43,6 +43,36 @@ class ReopenReport(unittest.TestCase):
                 self.assertEqual(trial["reopen"]["total_closes"], 31)
                 self.assertEqual(trial["reopen"]["controls"], 29)
 
+    def test_two_modes_of_packaged_desktop_keep_the_recorded_clocks(self):
+        root = Path(__file__).resolve().parents[1] / "docs/verification"
+        for platform, seconds, metric, expected in [
+            ("mac", 30, "physical-footprint", [
+                (17.266, 0.10530, 674.994, 726.868, 740.8),
+                (0.25, 0.00199, 934.196, 1249.151, 933.82),
+            ]),
+            ("win", 60, "private-commit", [
+                (38.8828, 0.0, 1334.918, 1357.489, 1354.197),
+                (0.4258, 0.0, 1595.021, 1806.306, 1658.442),
+            ]),
+        ]:
+            paths = [root / f"reopen-{platform}-dfbd50f-{mode}.jsonl" for mode in ("regular", "light")]
+            regular, light = map(report.load, paths)
+            pair = report.compare_reopens(regular, light, seconds)
+            for label, (delta, cpu, median, p95, post) in zip(("regular", "light"), expected):
+                item = pair[label]
+                self.assertTrue(item["host_only"])
+                self.assertEqual((item["metric"], item["closed"]), (metric, 30))
+                self.assertEqual(item["idle"]["30"]["delta_mib"], delta)
+                self.assertEqual(item["idle"][str(seconds)]["single_core_pct"], cpu)
+                trial = item["reopen"]
+                self.assertEqual((trial["total_closes"], trial["controls"]), (31, 29))
+                self.assertEqual((trial["control_median_ms"], trial["control_p95_ms"],
+                                  trial["post_idle_cycle_ms"]), (median, p95, post))
+            with self.assertRaises(ValueError):
+                report.compare_reopens(regular, light[:-1], seconds)
+            with self.assertRaises(ValueError):
+                report.compare_reopens(regular, light, seconds + 5)
+
     def test_full_development_bundle_reports_both_ten_minute_trials(self):
         root = Path(__file__).resolve().parents[1] / "docs/verification"
         pair = report.compare_reopens(report.load(root / "reopen-package-regular.jsonl"),
