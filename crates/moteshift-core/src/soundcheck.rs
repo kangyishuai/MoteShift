@@ -2,6 +2,8 @@
 //! numbers, never a sample buffer, service, destination or user text.
 //! The host owns one instance per confirmed editor and device generation.
 
+pub mod release;
+
 /// The native receiver stops taking new audio at this bound.
 pub const MAX_US: u64 = 6_000_000;
 /// Only 120-byte, 16 kHz mono frames of 240 samples are valid.

@@ -1351,7 +1351,7 @@ async function checkPracticeRecovery(check){
     device=saved;
 }
 function checkSoundRecovery(check){
-    const saved={device,page,fromPad};
+    const saved={device,page,fromPad,soundStopUnknown,locked:state.locked,private:state.private};
     page='remote';device={changed:true};
     check(hardwareBadge().includes('data-action="checkInventory"')&&hardwareBadge().includes('需要复查'),
         'meter-manual-recheck');
@@ -1382,6 +1382,40 @@ function checkSoundRecovery(check){
     };
     const reading={packets:2,samples:480,first_us:150000,held_us:180000,peak:70,clipped:0,released:true};
     try{
+        for(const masked of ['locked','private']){
+            soundStopUnknown=false;
+            state[masked]=true;render();
+            window.moteReceive({type:'soundStopUnknown',job:'private-marker',reading:'private-marker'});
+            check(!$('#soundStopWarning')&&soundWarningBanner()==='','meter-warning-masked');
+            state[masked]=false;render();
+            check($$('#soundStopWarning').length===1,'meter-warning-before-repeat');
+            window.moteReceive({type:'soundStopUnknown'});
+            check($$('#soundStopWarning').length===1&&$('#soundStopWarning').textContent.includes('退出轻遥')&&
+                !$('#soundStopWarning').textContent.includes('private-marker')&&seq===before,'meter-warning-restored');
+            state[masked]=true;render();
+            check(!$('#soundStopWarning'),'meter-warning-cleared');
+            state[masked]=false;
+        }
+        // Simulate an unmasked snapshot on the same WebView. This path
+        // has no mount event, and no native IPC is posted by the fixture.
+        soundStopUnknown=false;state.locked=true;render();
+        const response={seq:-1,soundStopUnknown:true,data:{locked:false,private:false}};
+        window.moteReceive(response);
+        check(!soundStopUnknown&&!calls.has(-1),'meter-unregistered-snapshot');
+        const resolved=[];
+        calls.set(-1,{resolve:r=>resolved.push(r.data),timeout:undefined});
+        try{window.moteReceive(response);}finally{calls.delete(-1);}
+        check(!$('#soundStopWarning')&&resolved.length===1,'meter-reply-while-masked');
+        state.locked=false;render();
+        check($$('#soundStopWarning').length===1&&seq===before,'meter-warning-after-unlock');
+        soundStopUnknown=false;render();
+        window.moteReceive(response);
+        check(!soundStopUnknown&&!$('#soundStopWarning'),'meter-consumed-snapshot');
+        soundDialog('<p>正在核对收尾</p>');
+        window.moteReceive({type:'soundStopUnknown'});
+        dismiss();
+        check(!dom.dialog.open&&$('#soundStopWarning')&&seq===before,'meter-warning-after-prepare');
+        soundStopUnknown=false;
         for(const route of ['home','remote']){
             page=route;render();
             for(const phase of ['preview','connecting','ready','measuring','complete']){
@@ -1445,6 +1479,7 @@ function checkSoundRecovery(check){
     }finally{
         if(soundPanel)closeSound();
         if(dom.dialog.open)dismiss();
+        soundStopUnknown=saved.soundStopUnknown;state.locked=saved.locked;state.private=saved.private;
         state.monitored=monitored;soundForeground=actualFront;dropSound=actualDrop;
         device=saved.device;page=saved.page;fromPad=saved.fromPad;inventoryVersion=version;
         render();

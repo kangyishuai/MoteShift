@@ -27,6 +27,30 @@ class Mutations(unittest.TestCase):
             with self.subTest(change=after), self.assertRaises(ValueError):
                 model_totals(text.replace(before, after, 1))
 
+    def test_release_coverage_requires_both_workers_and_exact_faults(self):
+        self.assertEqual(MODELS.get("meter-release"), (17, 0x7fff))
+        rows = [f"contract {name} states=3 transitions={n*3} alphabet={n} shortest_path_max=2 witnesses={mask:#x}"
+                for name, (n, mask) in MODELS.items()]
+        row = next(r for r in rows if r.startswith("contract meter-release "))
+        for change in ("", row + "\n" + row, row.replace("0x7fff", "0x7fbf"),
+                       row.replace("transitions=51 alphabet=17", "transitions=48 alphabet=16")):
+            with self.assertRaises(ValueError):
+                model_totals("\n".join(rows).replace(row, change))
+        faults = [f for f in CASES if f.file == "soundcheck/release"]
+        self.assertEqual(len(faults), 4)
+        self.assertEqual({f.trigger for f in faults},
+                         {"Stop(Some(Busy))", "Hint(End(A))", "Hint(End(B))", "Response(Idle)"})
+        for fault in faults:
+            output = (f"test contracts::{fault.test} ... FAILED\n"
+                      f'Error: "counterexample [] -> {fault.trigger}: {fault.violation}"\n'
+                      "test result: FAILED. 0 passed; 1 failed;")
+            result = CompletedProcess([], 101, output)
+            self.assertIn(fault.trigger, witness(result, fault))
+            for other in faults:
+                if other != fault:
+                    with self.assertRaises(ValueError):
+                        witness(result, other)
+
     def test_requires_the_exact_contract_and_failing_reason(self):
         case = CASES[0]
         valid = (f"test contracts::{case.test} ... FAILED\n"

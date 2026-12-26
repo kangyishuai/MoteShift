@@ -28,7 +28,10 @@ const ERROR: &str = "无法打开前台轻面板，请从菜单直接选择功�
 pub enum Outcome {
     Stay,
     Arm,
+    /// Explicit user dismissal, including Escape or cancel.
     Close,
+    /// An external teardown must not request a sound-check status read.
+    Interrupted,
     Open(&'static str),
 }
 
@@ -372,7 +375,8 @@ impl Panel {
                         .focus(*focus || (cfg!(windows) && self.front()), now);
                 }
             }
-            WindowEvent::CloseRequested | WindowEvent::Destroyed => return Outcome::Close,
+            WindowEvent::CloseRequested => return Outcome::Close,
+            WindowEvent::Destroyed => return Outcome::Interrupted,
             WindowEvent::ModifiersChanged(mods) => {
                 self.nav.modified = !mods.is_empty();
                 if self.nav.modified {
@@ -413,14 +417,14 @@ impl Panel {
         if let Some(wait) = self.standby.as_mut() {
             self.nav.selection = 0;
             if self.nav.since.is_none() && wait.job.is_some() {
-                return Outcome::Close;
+                return Outcome::Interrupted;
             }
             if matches!(outcome, Outcome::Open(_)) {
                 return wait.release();
             }
         }
         if outcome == Outcome::Stay && self.paint().is_err() {
-            return Outcome::Close;
+            return Outcome::Interrupted;
         }
         outcome
     }
@@ -451,6 +455,11 @@ impl Panel {
     }
     pub fn verify(&mut self) -> Result<()> {
         self.window.verify()?;
+        if self.event(&WindowEvent::CloseRequested) != Outcome::Close
+            || self.event(&WindowEvent::Destroyed) != Outcome::Interrupted
+        {
+            return Err("未区分手动关闭与窗口销毁");
+        }
         for i in 0..PAGES.len() {
             self.nav.selection = i;
             self.paint()?;

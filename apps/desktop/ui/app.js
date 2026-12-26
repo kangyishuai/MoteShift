@@ -56,6 +56,8 @@ window.moteReceive=payload=>{
         const call=calls.get(payload.seq);
         if(!call)return;
         clearTimeout(call.timeout);calls.delete(payload.seq);
+        if(payload.soundStopUnknown===true&&payload.data?.locked===false&&payload.data.private===false)
+            rememberSoundWarning();
         if(payload.error)call.reject(new BridgeFailure('refused',payload.seq,payload.error));
         else{
             if(payload.data?.locked===true){
@@ -69,6 +71,7 @@ window.moteReceive=payload=>{
     if(payload.type==='historyEnded'||payload.type==='historyChecked'){historyNotice(payload);return;}
     if(payload.type==='inventoryChange'){inventoryChanged(payload);return;}
     if(payload.type==='editorReview'||payload.type==='editorDone'){editorNotice(payload);return;}
+    if(payload.type==='soundStopUnknown'){rememberSoundWarning();return;}
     if(payload.type==='soundcheck'){soundEvent(payload);return;}
     if(payload.type==='audioReport'){equipmentReply(payload);return;}
     if(payload.type==='checked'){checkReply(payload);return;}
@@ -228,7 +231,7 @@ function render(){
     }
     let inner=locking?empty('lock','正在请求停止','等待本机确认，请勿继续操作。'):state.locked?empty('lock','轻遥已锁定','自定义动作和录音已暂停。系统仍可能响应遥控器原键。',lockedHelp()):
         ({home,remote,windows,agents,voice,settings,peer,routines,players,pointer,cable})[page]();
-    dom.page.innerHTML='<div class="wrap">'+peerBanner()+layerMark()+inner+'</div>';
+    dom.page.innerHTML='<div class="wrap">'+soundWarningBanner()+peerBanner()+layerMark()+inner+'</div>';
     if(!state.locked&&page==='agents'){paintTasks();bindLaunchRows();}
     if(!state.locked&&page==='pointer')bindWindowRows($$('#page [data-action=pointChoose]'),pointing.windows,'id');
     if(!state.locked&&page==='peer'){

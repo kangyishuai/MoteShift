@@ -1258,6 +1258,11 @@ pub fn launch() -> Result<()> {
                     *flow=ControlFlow::ExitWithCode(1);return;
                 }
                 if hold_temporary_input(&view,session){closing=None;return;}
+                // Recheck a previous cancellation only on a real close of
+                // this window, never on a queued FinishClose or a timeout.
+                if managed&&closing!=Some(generation)&&let Some(report)=media.check_sound_before_close(session)&&!session.private_context(){
+                    tell(&view,report);
+                }
                 inbox.end();
                 closing=Some(generation);
                 Event::UserEvent(Message::FinishClose(generation))
@@ -1277,6 +1282,11 @@ pub fn launch() -> Result<()> {
                 serde_json::from_str::<Value>(raw).map_or(Outcome::Stay,|r|p.click(&r)),
             _=>Outcome::Stay,
         };
+        if managed&&view.is_none()&&compact_event==Outcome::Close{
+            // Only an explicit dismissal, never a failed paint or loss of focus.
+            // Any uncertainty remains visible on a later, unmasked mount.
+            let _=media.check_sound_before_close(session);
+        }
         // Decide before any close handler clears volatile state. A stopped
         // transfer, retained result or active shortcut may still need this host.
         let releasable=managed&&!media.destination_active()&&session.clean_workspace()&&!media.has_local_work()&&inbox.can_retire()&&
@@ -1294,7 +1304,7 @@ pub fn launch() -> Result<()> {
                 }
                 Event::MainEventsCleared
             }
-            Outcome::Close=>{
+            Outcome::Close|Outcome::Interrupted=>{
                 if let Some(mut p)=panel.take(){p.cancel(&mut media,session);}
                 if releasable&&view.is_none()&&!testing{retire=true;*flow=ControlFlow::Exit;return;}
                 Event::MainEventsCleared
@@ -1539,7 +1549,7 @@ pub fn launch() -> Result<()> {
                     media.stop(session, session.no_retention());
                     let _ = session.handle(&json!({"type":id}));
                     if id=="lock"&&menu.is_none()&&!testing{display(&mut view,&mut generation);}
-                    tell(&view, json!({"type":"refresh","message":"已停止当前操作"}));
+                    tell(&view, json!({"type":"refresh","message":media.emergency_note(session)}));
                 } else {
                     opening = id;
                     let existing = view.is_some();
@@ -1603,6 +1613,10 @@ pub fn launch() -> Result<()> {
                     *flow=ControlFlow::ExitWithCode(1);return;
                 }
                 if request["type"] == "mounted" {
+                    if !testing && request["ready"]==true && closing!=Some(epoch)
+                        &&let Some(warning)=media.sound_warning(session){
+                        tell(&view,warning);
+                    }
                     if ready {
                         if let Some(t)=trial.as_mut(){
                             if t.sample("open").is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
@@ -1678,10 +1692,11 @@ pub fn launch() -> Result<()> {
                 // A locked view may only reach the masked session dispatcher.
                 // Emergency still traverses every module to stop live work.
                 if session.locked && cmd!="emergency" {
-                    let reply = match session.handle(&request) {
+                    let mut reply = match session.handle(&request) {
                         Ok(data) => json!({"seq":seq,"data":data,"page":opening}),
                         Err(reason)=>json!({"seq":seq,"error":reason}),
                     };
+                    media.flag_sound_warning(session,&mut reply);
                     tell(&view,reply);
                     return;
                 }
@@ -1705,7 +1720,12 @@ pub fn launch() -> Result<()> {
                         media.entered=service_epoch;
                         media.sound_request(session,&request)
                     };
-                    if result.is_err()&&cmd=="soundcheck_confirm"{media.reject_sound_preview(session,&request);}
+                    if result.is_err(){
+                        if cmd=="soundcheck_confirm"{media.reject_sound_preview(session,&request);}
+                        // A failed status read on prepare has no new token.
+                        // It still needs a warning after the dialog is gone.
+                        if let Some(warning)=media.sound_warning(session){tell(&view,warning);}
+                    }
                     tell(&view,match result{Ok(data)=>json!({"seq":seq,"data":data}),Err(reason)=>json!({"seq":seq,"error":reason})});
                     if let Some(next)=media.deadline(){*flow=ControlFlow::WaitUntil(next);}
                     return;
@@ -2253,10 +2273,11 @@ pub fn launch() -> Result<()> {
                     tell(&view, peer.state());
                 }
                 if first_save{trace.note(if result.is_ok(){Phase::SaveAccepted}else{Phase::SaveRefused});}
-                let event = match result {
+                let mut event = match result {
                     Ok(data) => json!({"seq":seq,"data":data,"page":opening}),
                     Err(reason) => json!({"seq":seq,"error":reason}),
                 };
+                media.flag_sound_warning(session,&mut event);
                 let queued=queue_reply(&view, event);
                 if first_save{trace.note(if queued{Phase::ReplyQueued}else{Phase::QueueFailed});}
             }
