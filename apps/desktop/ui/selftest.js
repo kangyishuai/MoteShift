@@ -822,7 +822,7 @@ async function checkLocalView(){
             page='peer';
             check(!currentPeerStart('first',activeView+1),'pair-other-view');
             peerStartPending=null;
-            peers={checked:true,paired:true,mine:peers.mine,other:peers.other,local:join.local,remote:join.remote};
+            peers={checked:true,paired:true,recordForm:'f'.repeat(32),mine:peers.mine,other:peers.other,local:join.local,remote:join.remote};
             render();
             check($('#peerSetup [data-action="offerOne"]')&&$('#peerSetup [data-action="collectOne"]')&&
                 sameOpening(pickupFields(),{...routes(),name:'同名',mine:peers.mine.print}),'pickup-distinct');
@@ -1364,7 +1364,7 @@ function checkReviewScrolling(check){
 // Run the real review, submit and readback handlers. No IPC, addresses or
 // draft contents leave this isolated view. Only visibility and replies are fake.
 async function checkPickupFlow(check){
-    const saved={state,page,peers,cards,api,peerForeground,peerAway,lastPeerRead,rememberedRange,badSelection,peerStartPending};
+    const saved={state,page,peers,cards,api,peerForeground,peerAway,lastPeerRead,rememberedRange,badSelection,peerStartPending,retiredRecord};
     const mark='a'.repeat(32),stamp='b'.repeat(32),control='c'.repeat(32);
     const local='10.1.2.3',remote='10.1.2.4',word='同词';
     const base={type:'peer',local,remote,mine:{name:'同名',print:'A'.repeat(64)},other:{name:'同名',print:'B'.repeat(64)},
@@ -1397,6 +1397,98 @@ async function checkPickupFlow(check){
         release(savedPair);await save;
         check(lastPeerRead===BigInt(last.observation)&&!peerActive()&&!$('#page header [data-action="peerStop"]')&&
             $('#peerSetup')&&peers.status==='已保存配对','pair-saved-not-connected');
+        // No destructive shortcut before a successful read of a specific
+        // record. A different observation with the same labels cannot remove it.
+        begin();
+        const deletion=[];
+        peers=snapshot({checked:false,paired:false,mine:null,other:null});render();
+        check(!$('[data-action="peerForget"]'),'pair-no-blind-removal');
+        for(const damaged of [false,true]){
+            const record=damaged?{checked:false,paired:false,mine:null,other:null}:{};
+            const id=damaged?control:stamp;
+            peers=snapshot({...record,recordId:id,pairUnconfirmed:false});render();
+            check($('#page [data-action="peerForget"]'),'pair-record-action');
+            api=async(kind,data)=>{
+                deletion.push(kind);
+                if(kind==='peer_review'){
+                    check(data.action==='peer_forget'&&data.params.record.id===id,'pair-record-proof');
+                    return {grant:mark};
+                }
+                if(kind==='peer_forget'&&data.grant===mark)return snapshot({paired:false,mine:null,other:null});
+                throw new CheckFailure('pair-record-no-other-writes');
+            };
+            await actions.peerForget($('#page [data-action="peerForget"]'));
+            const sheet=$('#peerWindowReview');
+            check(sheet&&sheet.querySelectorAll('.fingerprint').length===(damaged?0:2)&&
+                sheet.textContent.includes(damaged?'无法辨认':'同名'),'pair-removal-preview');
+            const approve=dialogCommit;
+            const observed=peers;
+            peers={...observed,recordId:mark};
+            check(await approve().then(()=>false,()=>true),'pair-removal-different-id');
+            peers=observed;
+            if(!damaged){
+                const shown=sheet.querySelector('.fingerprint span');
+                const saved=shown.textContent;shown.textContent='0000';
+                check(await approve().then(()=>false,()=>true),'pair-removal-details-changed');
+                shown.textContent=saved;
+            }
+            await confirm();
+            check(!peers.paired&&!$('#page [data-action="peerForget"]'),'pair-one-removal');
+        }
+        check(deletion.join(',')==='peer_review,peer_forget,peer_review,peer_forget','pair-removal-counts');
+        begin();
+        {
+            const seen=[];
+            const entry=snapshot({recordId:mark,pairUnconfirmed:false,status:'已恢复配对，接收权限仍然关闭'});
+            peers=entry;state.preferences.boundary='local';render();
+            api=async(kind,data)=>{
+                seen.push(kind);
+                if(kind==='peer_review')return {grant:control};
+                if(kind==='peer_forget'||kind==='peer_state')throw new BridgeFailure('timeout',11,'synthetic');
+                if(kind==='peer_record'&&data.confirmed)return snapshot({checked:true,paired:false,interfaces:[],mine:null,other:null});
+                throw new CheckFailure('pair-no-unplanned-operation');
+            };
+            await actions.peerForget($('#page [data-action="peerForget"]'));
+            await confirm().catch(()=>{});
+            check(!$('#page [data-action="peerForget"]')&&$('#page [data-action="peerRecord"]')&&
+                !reviewedPair(entry)&&dom.page.textContent.includes('移除结果未确认')&&
+                !/已配对|已恢复配对|同名/.test(dom.page.textContent),'pair-lost-removal-read-only');
+            await actions.peerRecord();
+            check(!peers.paired&&!cards.length&&state.preferences.boundary==='local'&&
+                seen.join(',')==='peer_review,peer_forget,peer_state,peer_record','pair-local-inspection-only');
+            state.preferences.boundary='lan';render();
+            check(!dom.page.textContent.includes('没有找到可用'),'pair-no-false-network-scan');
+            retiredRecord=null;
+        }
+        begin();
+        {
+            const refreshed=[],initial=snapshot({recordId:mark,recordForm:mark,pairUnconfirmed:false});
+            peers=initial;render();
+            api=async kind=>{
+                refreshed.push(kind);
+                if(refreshed.length<=2)throw new BridgeFailure('timeout',12,'synthetic');
+                return snapshot({recordId:refreshed.length===3?control:stamp,
+                    recordForm:refreshed.length===5?control:mark,pairUnconfirmed:false,interfaces:[local]});
+            };
+            await actions.peerPrepare();
+            check(!$('#page [data-action="peerForget"]')&&!$('#peerSetup')&&
+                !dom.page.textContent.includes('已配对')&&$('#page [data-action="peerRecord"]'),'pair-refresh-unknown');
+            await actions.peerRecord();
+            check($('#page [data-action="peerForget"]')?.dataset.record===control&&
+                !$('#peerSetup')&&!cards.length,'pair-recovered-local-only');
+            await actions.peerPrepare();
+            $('#peerAddress').value='10.1.2.7';$('#grantText').checked=true;
+            peerState(snapshot({recordId:stamp,recordForm:mark,pairUnconfirmed:false,interfaces:[local]}));
+            check($('#grantText').checked&&$('#peerAddress').value==='10.1.2.7','pair-refresh-same-content');
+            api=async kind=>{
+                refreshed.push(kind);
+                return snapshot({recordId:control,recordForm:control,other:{...base.other,name:'另一个短名'},local:null,remote:null,
+                    pairUnconfirmed:false,interfaces:[local]});
+            };
+            await actions.peerPrepare();
+            check(!$('#grantText').checked&&!$('#peerAddress').value&&refreshed.join(',')===
+                'peer_prepare,peer_state,peer_record,peer_prepare,peer_prepare','pair-refresh-replaced-content');
+        }
         for(const result of ['matched','wrong','unknown','failed-read']){
             begin();
             peers=snapshot({paired:false,offering:true,candidate:true});render();
@@ -1676,7 +1768,7 @@ async function checkPickupFlow(check){
             calls.join(',')==='peer_review,peer_collect,peer_state,peer_state','pickup-read-without-apply');
     }finally{
         resetTransferCheck();clearPickupRead();dismiss();peerReview='';
-        ({state,page,peers,cards,api,peerForeground,peerAway,lastPeerRead,rememberedRange,badSelection,peerStartPending}=saved);
+        ({state,page,peers,cards,api,peerForeground,peerAway,lastPeerRead,rememberedRange,badSelection,peerStartPending,retiredRecord}=saved);
         render();
     }
 }

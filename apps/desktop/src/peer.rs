@@ -4,6 +4,7 @@ mod letter;
 mod outgoing;
 mod pairing;
 mod pickup;
+mod record;
 use outgoing::Pending;
 mod roster;
 use crate::session::Session;
@@ -231,6 +232,7 @@ pub struct Peer {
     checked: bool,
     pair_unconfirmed: bool,
     pair: Option<Pair>,
+    record: Option<record::Record>,
     gate: Option<Switch>,
     config: u64,
     invitation: Option<Identity>,
@@ -441,6 +443,7 @@ impl Peer {
         self.page = None;
         self.received = None;
         if forget {
+            self.record = None;
             self.pair = None;
             self.checked = false;
             self.remote = None;
@@ -553,6 +556,7 @@ impl Peer {
         let seconds = |until: Instant| until.saturating_duration_since(Instant::now()).as_secs();
         json!({"type":"peer","observation":self.observation.get().to_string(),"checked":self.checked,"paired":self.pair.is_some(),
             "local":self.local,"remote":self.remote,"offering":self.invitation.is_some(),
+            "recordId":self.record_id(),"recordForm":self.record.as_ref().filter(|_|self.pair.is_some()).map(|r|&r.form),
             "pairUnconfirmed":self.pair_unconfirmed,"pairStart":self.pair_start,"pairMode":self.pair_mode,
             "mine":this.map(describe),"other":other.map(describe),"nearby":self.nearby,
             "connectionStart":self.connection_start,
@@ -828,10 +832,43 @@ impl Peer {
         if self.gate.is_some() {
             return Err("请先停止当前连接");
         }
+        self.refresh_record(
+            || s.call(json!({"type":"vaultGet","slot":Pair::slot()})),
+            || {
+                !s.private_context()
+                    && s.store.settings().is_ok_and(|(rev, _)| rev == s.revision)
+                    && s.call(json!({"type":"foreground"}))
+                        .is_ok_and(|v| v["active"] == true)
+            },
+        )
+    }
+
+    fn refresh_record(
+        &mut self,
+        read: impl FnOnce() -> Result<Value>,
+        eligible: impl FnOnce() -> bool,
+    ) -> Result<()> {
+        let previous = self.record.take();
+        let route = (self.local.take(), self.remote.take());
         self.pair = None;
+        self.review = None;
         self.checked = false;
         self.status = "尚未确认本机已有的配对，请重新检查";
-        self.restore_pair(s.call(json!({"type":"vaultGet","slot":Pair::slot()}))?)
+        let result = read().and_then(|item| self.restore_pair(item));
+        // Decoding can fail after a real value was returned. Even the
+        // damaged-record removal path needs the same foreground recheck.
+        if !eligible() || self.entered != self.cancel.epoch() {
+            self.stop(true);
+            return Err(CHANGED);
+        }
+        result?;
+        if let (Some(old), Some(new)) = (previous, self.record.as_mut())
+            && old.same_as(new)
+        {
+            new.form = old.form;
+            (self.local, self.remote) = route;
+        }
+        Ok(())
     }
 
     fn set_pair(&mut self, s: &Session, r: &Value, deadline: Instant) -> Result<()> {
@@ -856,9 +893,12 @@ impl Peer {
             return Err(CHANGED);
         }
         let (agreed, saved) = saved?;
-        self.pair_write(|| {
-            s.call(json!({"type":"vaultSet","slot":Pair::slot(),"value":saved.as_str()}))
-        })?;
+        self.change_record(
+            record::Change::Save(&saved),
+            deadline,
+            |request| s.call(request),
+            || s.store.settings().is_ok_and(|(rev, _)| rev == s.revision) && active(s),
+        )?;
         self.pair = Some(agreed);
         self.status = "本机已保存配对，对方也需确认。接收权限默认关闭。";
         Ok(())
@@ -978,6 +1018,11 @@ impl Peer {
         recording: bool,
     ) -> Result<Option<Value>> {
         let kind = r["type"].as_str().unwrap_or("");
+        if matches!(kind, "peer_record" | "peer_prepare")
+            && (!self.idle_for_record() || self.review.is_some())
+        {
+            return Err(BUSY);
+        }
         // A delayed removal must not enter the generic cleanup path and
         // cancel a newer connection or list. Only an idle pair can be removed.
         if (kind == "peer_forget" || (kind == "peer_review" && r["action"] == "peer_forget"))
@@ -1104,6 +1149,21 @@ impl Peer {
         if s.testing {
             return Err("自测模式不会打开局域网或系统凭据");
         }
+        if kind == "peer_record" {
+            // An explicit local inspection never enumerates interfaces or
+            // needs permission to process anything on the LAN.
+            confirm(r)?;
+            if r["revision"] != s.revision
+                || recording
+                || s.call(json!({"type":"foreground"}))?["active"] != true
+            {
+                return Err(CHANGED);
+            }
+            self.load(s)?;
+            let mut record = self.state();
+            record["interfaces"] = json!([]);
+            return Ok(Some(record));
+        }
         if kind.starts_with("peer_roster_") {
             self.refresh_allowed(s, r)?;
             if recording {
@@ -1120,7 +1180,7 @@ impl Peer {
             }
             if action != "peer_forget" {
                 self.refresh_allowed(s, r)?;
-            } else if self.pair_unconfirmed
+            } else if r["params"] != json!({"record":self.removal_review()?})
                 || s.call(json!({"type":"foreground"}))?["active"] != true
             {
                 return Err(CHANGED);
@@ -1192,18 +1252,17 @@ impl Peer {
             r
         };
         if kind == "peer_forget" {
-            if self.pair_unconfirmed || s.call(json!({"type":"foreground"}))?["active"] != true {
-                return Err(CHANGED);
-            }
             confirm(r)?;
-            if !self
-                .cancel
-                .commit_removal(self.entered, deadline.ok_or(CHANGED)?, Instant::now)
-            {
-                return Err(CHANGED);
-            }
-            self.stop(true);
-            self.pair_write(|| s.call(json!({"type":"vaultForget","slot":Pair::slot()})))?;
+            self.change_record(
+                record::Change::Remove(&r["record"]),
+                deadline.ok_or(CHANGED)?,
+                |request| s.call(request),
+                || {
+                    s.store.settings().is_ok_and(|(rev, _)| rev == s.revision)
+                        && s.call(json!({"type":"foreground"}))
+                            .is_ok_and(|v| v["active"] == true)
+                },
+            )?;
             self.status = "本机身份和信任关系已删除。下次须重新配对。";
             return Ok(Some(self.state()));
         }
@@ -1747,6 +1806,7 @@ mod tests {
         let mut p = Peer::default();
         for command in [
             "peer_prepare",
+            "peer_record",
             "peer_roster_begin",
             "peer_roster_preview",
             "peer_roster_start",

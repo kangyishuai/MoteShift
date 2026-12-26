@@ -6,7 +6,7 @@ function rememberRoute(){
     if(!form||page!=='peer'||state.private||state.locked)return null;
     const address=$('#peerAddress'),local=$('#peerLocal');
     if(!address||!local)return null;
-    return {pair:form.id==='pairSetup',alias:$('#peerAlias')?.value,source:form.dataset.source,mine:form.dataset.mine,view:form.dataset.view,revision:form.dataset.revision,
+    return {pair:form.id==='pairSetup',alias:$('#peerAlias')?.value,source:form.dataset.source,mine:form.dataset.mine,form:form.dataset.form,view:form.dataset.view,revision:form.dataset.revision,
         ip:address.value,start:address.selectionStart,end:address.selectionEnd,
         local:local.selectedOptions[0]?.textContent===local.value?local.value:'',
         text:$('#grantText')?.checked,pages:$('#grantPages')?.checked,
@@ -14,8 +14,8 @@ function rememberRoute(){
 }
 function restoreRoute(saved){
     const form=saved?.pair?$('#pairSetup'):$('#peerSetup');
-    if(!saved||!form||state.private||state.locked||!saved.pair&&(!saved.mine||!saved.source)||
-        ['view','revision','source','mine'].some(k=>form.dataset[k]!==saved[k]))return;
+    if(!saved||!form||state.private||state.locked||!saved.pair&&(!saved.mine||!saved.source||!windowToken(saved.form))||
+        ['view','revision','source','mine','form'].some(k=>form.dataset[k]!==saved[k]))return;
     const local=$('#peerLocal'),address=$('#peerAddress');
     if(saved.local&&![...local.options].some(o=>o.value===saved.local&&o.textContent===saved.local)){
         local.value='';address.value='';resetRouteGrants();
