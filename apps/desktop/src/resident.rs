@@ -323,6 +323,8 @@ pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
             let _ = power.send_event(Notice::Safety);
         }
     });
+    #[cfg(windows)]
+    crate::raw_input::configure(&event_loop, testing)?;
     let mut guard = lock;
     let mut policy = Policy::default();
     let mut tray = None;

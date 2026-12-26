@@ -29,6 +29,8 @@ mod peer;
 mod players;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod pointer;
+#[cfg(windows)]
+mod raw_input;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod resident;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]

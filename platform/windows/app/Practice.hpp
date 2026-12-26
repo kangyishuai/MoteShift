@@ -27,18 +27,64 @@ enum class Registration{Available,Own,Other,Unknown};
 static bool releaseUncertain=false;
 // Retain at most one clean expiry until the matching host stop is received.
 static std::wstring expiredEpoch;
-static Registration registered(HWND window){
-    UINT count=0;
-    if(GetRegisteredRawInputDevices(nullptr,&count,sizeof(RAWINPUTDEVICE))!=0||count>1024)return Registration::Unknown;
-    if(count==0)return Registration::Available;
-    std::vector<RAWINPUTDEVICE> items(count);
-    const UINT n=GetRegisteredRawInputDevices(items.data(),&count,sizeof(RAWINPUTDEVICE));
-    if(n==UINT(-1)||n>items.size())return Registration::Unknown;
-    for(UINT i=0;i<n;++i){
-        if(items[i].usUsagePage==1&&(items[i].usUsage==6||items[i].usUsage==0))
-            return window && window==items[i].hwndTarget && items[i].usUsage==6 ? Registration::Own:Registration::Other;
+// Registration is per process. Query into an actual bounded buffer:
+// a null buffer may report ERROR_INSUFFICIENT_BUFFER even on a size query.
+static Registration classify(const RAWINPUTDEVICE* items,UINT count,HWND window){
+    Registration result=Registration::Available;
+    for(UINT i=0;i<count;++i){
+        const auto& item=items[i];
+        if(item.usUsagePage!=1||(item.usUsage!=6&&item.usUsage!=0))continue;
+        if(result!=Registration::Available)return Registration::Unknown;
+        if(window && item.hwndTarget==window && item.usUsage==6){
+            if(item.dwFlags!=RIDEV_DEVNOTIFY)return Registration::Unknown;
+            result=Registration::Own;
+        }else result=Registration::Other;
     }
-    return Registration::Available;
+    return result;
+}
+static Registration registered(HWND window){
+    std::array<RAWINPUTDEVICE,1024> items;
+    UINT capacity=static_cast<UINT>(items.size());
+    const UINT got=GetRegisteredRawInputDevices(items.data(),&capacity,sizeof(RAWINPUTDEVICE));
+    if(got==UINT(-1)||got>items.size())return Registration::Unknown;
+    return classify(items.data(),got,window);
+}
+static JsonObject slot(){
+    const auto current=registered(nullptr);
+    if(current==Registration::Unknown)return error(L"无法确认当前程序的输入登记");
+    JsonObject data;
+    data.SetNamedValue(L"available",JsonValue::CreateBooleanValue(current==Registration::Available));
+    return data;
+}
+static bool registrationTest(){
+    // No real registration, device list or keyboard events in this check.
+    int own{},other{};
+    auto owner=reinterpret_cast<HWND>(&own);
+    auto peer=reinterpret_cast<HWND>(&other);
+    const RAWINPUTDEVICE mouse{1,2,RIDEV_DEVNOTIFY,peer};
+    const RAWINPUTDEVICE keyboard{1,6,RIDEV_DEVNOTIFY,owner};
+    const RAWINPUTDEVICE foreign{1,6,RIDEV_DEVNOTIFY,peer};
+    const RAWINPUTDEVICE noTarget{1,6,0,nullptr};
+    const RAWINPUTDEVICE entirePage{1,0,RIDEV_PAGEONLY,peer};
+    const RAWINPUTDEVICE wrongFlags{1,6,0,owner};
+    const RAWINPUTDEVICE forward[]={mouse,keyboard,foreign};
+    const RAWINPUTDEVICE reverse[]={entirePage,keyboard};
+    return classify(nullptr,0,nullptr)==Registration::Available&&
+        classify(&mouse,1,nullptr)==Registration::Available&&
+        classify(&keyboard,1,nullptr)==Registration::Other&&
+        classify(&foreign,1,owner)==Registration::Other&&
+        classify(&noTarget,1,nullptr)==Registration::Other&&
+        classify(&entirePage,1,owner)==Registration::Other&&
+        classify(&wrongFlags,1,owner)==Registration::Unknown&&
+        classify(forward,2,owner)==Registration::Own&&
+        classify(forward,3,owner)==Registration::Unknown&&
+        classify(reverse,2,owner)==Registration::Unknown;
+}
+static JsonObject refused(const wchar_t* reason){
+    JsonObject result;
+    result.SetNamedValue(L"ok",JsonValue::CreateBooleanValue(false));
+    put(result,L"reason",reason);
+    return result;
 }
 static bool stop(const wchar_t* reason=nullptr,bool timedOut=false) noexcept{
     State old=std::move(session);
@@ -131,18 +177,36 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM w,LPARAM l) noexcept{
 }
 static JsonObject start(std::wstring epoch,Emitter emit){
     HANDLE keyboard{};GUID container{};
-    if(!emit || !isFront() || epoch.empty() || session.window || releaseUncertain || registered(nullptr)!=Registration::Available
-       || !mote_ble::uniqueKeyboard(container,&keyboard))return error(L"无法识别唯一的前台遥控器");
+    if(!emit||!isFront()||epoch.empty()||session.window||releaseUncertain)return refused(L"front");
+    const HWND owner=GetForegroundWindow();
+    const auto slotState=registered(nullptr);
+    if(slotState==Registration::Unknown)return refused(L"unknown");
+    if(slotState!=Registration::Available)return refused(L"occupied");
+    if(!mote_ble::uniqueKeyboard(container,&keyboard))return refused(L"identity");
     WNDCLASSW wc{};wc.lpfnWndProc=proc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=className;
-    if(!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return error(L"无法初始化观察窗口");
-    HWND owner=GetForegroundWindow();
+    if(!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return refused(L"window");
     auto wnd=CreateWindowExW(0,className,L"",0,0,0,0,0,HWND_MESSAGE,nullptr,wc.hInstance,nullptr);
-    if(!wnd)return error(L"无法创建观察窗口");
+    if(!wnd)return refused(L"window");
+    // Device lookup and window creation can outlive the initial check.
+    // Never call stop() on a registration we have not made.
+    const auto current=registered(nullptr);
+    if(current!=Registration::Available||!isFront()||GetForegroundWindow()!=owner){
+        if(!DestroyWindow(wnd))releaseUncertain=true;
+        if(current==Registration::Unknown)return refused(L"unknown");
+        if(current!=Registration::Available)return refused(L"occupied");
+        return refused(L"front");
+    }
     expiredEpoch.clear();
     session=State{wnd,owner,keyboard,container,std::move(epoch),emit,GetTickCount64()+60000};
     RAWINPUTDEVICE device{1,6,RIDEV_DEVNOTIFY,wnd};
-    if(!RegisterRawInputDevices(&device,1,sizeof(device))||!SetTimer(wnd,1,700,nullptr)){
-        stop();return error(L"无法开始观察");
+    if(!RegisterRawInputDevices(&device,1,sizeof(device))||registered(wnd)!=Registration::Own){
+        stop();return refused(L"registration");
+    }
+    if(!isFront()||GetForegroundWindow()!=owner){
+        stop();return refused(L"front");
+    }
+    if(!SetTimer(wnd,1,700,nullptr)){
+        stop();return refused(L"timer");
     }
     return done();
 }

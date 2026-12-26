@@ -38,6 +38,12 @@
 
 在练习、停止结果、预览摘要和屏幕演练里，页面会阻止默认菜单。仅收到菜单请求时不生成按键，普通编辑区仍可使用右键。只有完整按放才计入次数。若三横线仍弹出 Reload，别点菜单项，停止本轮。Mac 返回键的[候选值](../verification/m0.md)只用于设备列，不会模拟 Esc、后退或关闭窗口。同一位置如果改用另一种设备报告，当前练习会中断。新一轮重新核对。
 
+## Windows 只读核对
+
+Windows [同一进程同一类原始输入只能登记一个接收窗口](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerrawinputdevices)。轻遥不用窗口框架的原始鼠标、键盘事件，启动时立即[关闭这一路事件](https://docs.rs/tao/latest/tao/event_loop/enum.DeviceEventFilter.html)。普通窗口键盘事件、系统快捷键和设备列表变化通知各自保留。
+
+只读核对开始前直接查询[当前程序的登记](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getregisteredrawinputdevices)，不通过空缓冲区推断可用。核对设备后，临近登记时再确认没有其他接收方且仍在原前台窗口。状态不明则不接管。开始后必须复核登记确实属于这次前台观察。关闭时也只撤回本轮登记。程序内仍有占用时只练习窗口按键，设备组未确认时先检查连接。未确认释放时从托盘退出。
+
 ## Mac 读键权限
 
 若只有窗口计数、设备列为横线，先看「练习按键」或「设置 → 通用」。只有窗口事件时，键盘和遥控器的按放都可能计入。「重新检查权限」只更新设备信息，不开始观察，不清空同一连接的计数。如果有多份同名应用，先在[当前开发包](desktop.md)核对编号。打开访达或系统设置会让练习失焦并结束，临时计数不会保留。
