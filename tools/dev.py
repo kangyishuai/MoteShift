@@ -13,6 +13,7 @@ import history
 import project_checks
 import release
 import replay
+import ui_syntax
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -95,8 +96,10 @@ def rust() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=["doctor", "verify", "staged", "test", "build", "fast", *LEAN_ACTIONS, "rust", "check", "m0",
-                                        "history-check", "pre-push", "source-check", "release-check"])
+    parser.add_argument("task", choices=[
+        "doctor", "verify", "staged", "test", "ui-check", "build", "fast", *LEAN_ACTIONS,
+        "rust", "check", "m0", "history-check", "pre-push", "source-check", "release-check",
+    ])
     parser.add_argument("--manifest", type=Path, help="local evidence manifest for release-check")
     parser.add_argument("--line-tables-only", action="store_true",
                         help="lean commands only: keep line numbers but omit detailed project debug information")
@@ -124,6 +127,9 @@ def main() -> int:
             run("cargo", "clippy", "--version")
         if task in {"verify", "staged", "check", "m0", "source-check", "release-check"}:
             verify(task == "staged")
+        if task in {"ui-check", "fast", "test", "check"}:
+            ui_syntax.check(ROOT, environment())
+            print("OK: desktop scripts parsed for normal and self-test pages", flush=True)
         if task == "build":
             # Use the same launcher and SDK environment as fast/check, with
             # normal dev symbols and no change to the user's Cargo directory.
