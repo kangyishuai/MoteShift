@@ -582,6 +582,125 @@ fn a_draft_only_sender_cannot_use_an_extra_page_grant_on_the_wire() -> Result<()
     Ok(())
 }
 
+#[test]
+fn foreground_lost_or_stop_during_final_check_cannot_store_a_draft() -> Result<()> {
+    for stop in [false, true] {
+        let (local, remote) = sample()?;
+        let sender = Sender::new()?.only_drafts();
+        let mut receiver = Receiver::new(Grants {
+            text: true,
+            pages: false,
+        })?;
+        let mut seen = Vec::new();
+        let choice = round(
+            (&local, &remote),
+            &sender,
+            &mut receiver,
+            None,
+            Command::Select {},
+            &mut seen,
+        )?
+        .selected;
+        let gate = Switch::window(Duration::from_secs(5));
+        let h = receiver.hello()?;
+        let order = sender.plan(
+            &choice.switch,
+            Some(&choice),
+            Command::Draft {
+                text: "合成".into(),
+            },
+        )?;
+        let p = sender.frame(&local.peer().fingerprint()?, &h, order)?;
+        let mut checks = 0;
+        let reply = receiver.accept(&h, p, &gate, gate.expires(), |request| {
+            assert!(!request.apply_if(
+                &gate,
+                || {
+                    checks += 1;
+                    if stop {
+                        gate.stop();
+                    }
+                    stop
+                },
+                |cmd| {
+                    seen.push(cmd);
+                    true
+                }
+            ));
+        });
+        if stop {
+            assert!(matches!(reply, Err(OFF)));
+        } else {
+            assert_eq!(reply?.status, Receipt::Refused);
+        }
+        assert_eq!(checks, 1);
+        assert_eq!(seen, [Command::Select {}]);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_inbox_commit_followed_by_a_lost_wire_receipt_is_not_sent_again() -> Result<()> {
+    use moteshift_core::draft::outbox::{Outbox, Outcome};
+    let (local, remote) = sample()?;
+    let sender = Sender::new()?.only_drafts();
+    let mut receiver = Receiver::new(Grants {
+        text: true,
+        pages: false,
+    })?;
+    let mut seen = Vec::new();
+    let selected = round(
+        (&local, &remote),
+        &sender,
+        &mut receiver,
+        None,
+        Command::Select {},
+        &mut seen,
+    )?
+    .selected;
+    let mut book = Outbox::default();
+    let turn = book.preview().ok_or(INVALID)?;
+    assert!(book.submit(turn, false));
+    let action = Command::Draft {
+        text: "合成草稿".into(),
+    };
+    let order = sender.plan(&selected.switch, Some(&selected), action.clone())?;
+    let (a, b) = sockets()?;
+    let inbox = Switch::window(Duration::from_secs(5));
+    std::thread::scope(|scope| -> Result<()> {
+        let server = scope.spawn(|| {
+            receive(
+                wire::synthetic(b, false, &inbox),
+                &remote,
+                &inbox,
+                &mut receiver,
+                |message| {
+                    assert!(message.apply(&inbox, |cmd| {
+                        seen.push(cmd);
+                        true
+                    }));
+                    // Lose the connection after the inbox commits, before the TLS reply.
+                    inbox.stop();
+                },
+            )
+        });
+        let result = wire::perform(a, &local, &sender, order);
+        assert_eq!(server.join().map_err(|_| IO)?, Err(OFF));
+        assert!(matches!(result, Err(UNKNOWN)));
+        Ok(())
+    })?;
+    assert!(selected.switch.check().is_ok());
+    assert!(book.settle(turn, Outcome::Unknown));
+    for checked in [false, true] {
+        assert!(!book.submit(turn, checked));
+    }
+    let next = book.preview().ok_or(INVALID)?;
+    assert!(!book.submit(next, false));
+    assert_eq!(book.last(), Some((turn, Outcome::Unknown)));
+    assert_eq!(seen, [Command::Select {}, action]);
+    Ok(())
+}
+
 // The synthetic inbox actually receives the text. Lose the observation
 // only at the sending application's boundary, after transport completed.
 #[test]

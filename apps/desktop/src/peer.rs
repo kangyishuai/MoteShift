@@ -566,6 +566,14 @@ impl Peer {
             && s.store.settings().is_ok_and(|(v, _)| v == self.config)
     }
 
+    // A full inbox may decline a second draft without discarding the first.
+    // Loss of foreground or of this lease must instead retire both immediately.
+    fn finish_inbound(&mut self, focused: bool, forget: bool) {
+        if !focused || self.gate().is_err() {
+            self.stop(forget);
+        }
+    }
+
     pub fn event(&mut self, s: &Session, Envelope(gate, event): Envelope) -> Option<Value> {
         if !self.gate.as_ref().is_some_and(|g| g.same(&gate)) {
             return None;
@@ -607,27 +615,37 @@ impl Peer {
                     return Some(json!({"type":"peerStep","token":id}));
                 }
                 let until = Instant::now() + request.remaining();
-                request.apply(&gate, |c| match c {
-                    Command::Focus { ticket } => self
-                        .shared
-                        .as_mut()
-                        .is_some_and(|list| list.reserve(ticket, until)),
-                    Command::Select {} => {
-                        self.status = "对方已连接，可在允许范围内操作";
-                        true
-                    }
-                    Command::Draft { text }
-                        if self.received.is_none() && self.receiver.is_some_and(|g| g.text) =>
-                    {
-                        let Ok(id) = token() else {
-                            return false;
-                        };
-                        self.received = Some(Parcel { token: id, text });
-                        self.status = "收到一份文字，尚未写入草稿";
-                        true
-                    }
-                    _ => false,
-                });
+                let next_id = token().ok();
+                let mut focused = true;
+                request.apply_if(
+                    &gate,
+                    || {
+                        focused = active(s);
+                        focused
+                    },
+                    |c| match c {
+                        Command::Focus { ticket } => self
+                            .shared
+                            .as_mut()
+                            .is_some_and(|list| list.reserve(ticket, until)),
+                        Command::Select {} => {
+                            self.status = "对方已连接，可在允许范围内操作";
+                            true
+                        }
+                        Command::Draft { text }
+                            if self.received.is_none() && self.receiver.is_some_and(|g| g.text) =>
+                        {
+                            let Some(id) = next_id else {
+                                return false;
+                            };
+                            self.received = Some(Parcel { token: id, text });
+                            self.status = "收到一份文字，尚未写入草稿";
+                            true
+                        }
+                        _ => false,
+                    },
+                );
+                self.finish_inbound(focused, s.private_context());
             }
             Event::Reserved => {
                 let set = self.shared.take()?;
@@ -1204,7 +1222,17 @@ impl Peer {
                 }
                 let direction = request.direction().ok_or(CHANGED)?;
                 let remaining = request.remaining().as_millis() as u64;
-                if !request.apply(self.gate()?, |op| matches!(op, Command::Page { .. })) {
+                let mut focused = true;
+                let accepted = request.apply_if(
+                    self.gate()?,
+                    || {
+                        focused = active(s);
+                        focused
+                    },
+                    |op| matches!(op, Command::Page { .. }),
+                );
+                self.finish_inbound(focused, s.private_context());
+                if !accepted || self.gate().is_err() {
                     return Err(CHANGED);
                 }
                 return Ok(Some(json!({"direction":direction,"remaining":remaining})));
@@ -1227,6 +1255,38 @@ mod tests {
             token: "once".into(),
         }
     }
+    #[test]
+    fn lost_focus_clears_an_older_inbox_but_a_full_inbox_can_keep_it() {
+        for (focused, stopped) in [(false, false), (true, true), (true, false)] {
+            let gate = Switch::window(Duration::from_secs(4));
+            let mut peer = Peer::default();
+            peer.gate = Some(gate.clone());
+            peer.receiver = Some(Grants {
+                text: true,
+                pages: false,
+            });
+            peer.received = Some(Parcel {
+                text: "first".into(),
+                token: "prior".into(),
+            });
+            if stopped {
+                gate.stop();
+            }
+            peer.finish_inbound(focused, false);
+            let retained = focused && !stopped;
+            let state = peer.state();
+            assert_eq!(gate.check().is_ok(), retained);
+            assert_eq!(peer.received.is_some(), retained);
+            assert_eq!(state["incoming"].is_object(), retained);
+            assert_eq!(state["receiving"].is_object(), retained);
+            if retained {
+                assert_eq!(state["incoming"]["text"], "first");
+            } else {
+                assert!(state["incoming"].is_null() && !state.to_string().contains("prior"));
+            }
+        }
+    }
+
     #[test]
     fn an_ingress_stop_retires_the_route_even_before_the_ui_sees_the_click() {
         let gate = Interlock::default();

@@ -21,7 +21,8 @@ pub enum Piece {
     Audio(Box<[u8; 480]>),
     /// Input has ended. No more payloads while native cleanup runs.
     Tail,
-    /// Confirm the final source count. No partial success on a missing end.
+    /// Confirm the final source count after exactly one Tail. Never infer
+    /// device cleanup from a socket close or a missing tail marker.
     End,
 }
 
@@ -132,6 +133,20 @@ fn write(s: &mut impl Write, data: &[u8]) -> Result<()> {
     s.write_all(data).and_then(|_| s.flush()).map_err(|_| IO)
 }
 
+// Both ends use the same order. Idle pulses never close or reopen a source.
+fn next_closing(kind: u8, count: u32, closing: bool) -> Result<bool> {
+    if count > MAX || (closing && count == 0) {
+        return Err(INVALID);
+    }
+    match kind {
+        IDLE => Ok(closing),
+        AUDIO if !closing && count < MAX => Ok(false),
+        TAIL if !closing && count > 0 => Ok(true),
+        END if closing => Ok(true),
+        _ => Err(INVALID),
+    }
+}
+
 fn send_socket(
     socket: TcpStream,
     pair: &Pair,
@@ -166,14 +181,11 @@ fn send_socket(
         let part = source.next(count)?;
         let kind = match &part {
             Piece::Idle => IDLE,
-            Piece::Audio(_) if !closing && count < MAX => AUDIO,
-            Piece::Tail if !closing && count > 0 => {
-                closing = true;
-                TAIL
-            }
-            Piece::End if count > 0 => END,
-            _ => return Err(INVALID),
+            Piece::Audio(_) => AUDIO,
+            Piece::Tail => TAIL,
+            Piece::End => END,
         };
+        closing = next_closing(kind, count, closing)?;
         gate.check()?;
         wire.sock.deadline =
             Instant::now() + Duration::from_millis(if kind == END { 1200 } else { 300 });
@@ -242,9 +254,10 @@ fn receive_socket(
         if received != tag(kind, epoch, count) || Instant::now() >= wire.sock.deadline {
             return Err(INVALID);
         }
+        closing = next_closing(kind, count, closing)?;
         match kind {
             IDLE => {}
-            AUDIO if !closing && count < MAX => {
+            AUDIO => {
                 let mut samples = [0; 480];
                 wire.read_exact(&mut samples).map_err(|_| IO)?;
                 gate.check()?;
@@ -256,13 +269,12 @@ fn receive_socket(
                 count += 1;
                 fresh = Instant::now() + Duration::from_millis(300);
             }
-            TAIL if !closing && count > 0 => {
+            TAIL => {
                 gate.check()?;
                 sink.tail(count)?;
-                closing = true;
                 fresh = Instant::now() + Duration::from_millis(16500);
             }
-            END if count > 0 => {
+            END => {
                 gate.check()?;
                 sink.drain(count)?;
                 wire.sock.deadline = Instant::now() + Duration::from_millis(600);
@@ -323,6 +335,8 @@ mod tests {
     #[derive(Default)]
     struct Virtual {
         values: Vec<u8>,
+        payloads: Vec<[u8; 480]>,
+        tails: Vec<u32>,
         ended: bool,
         lag: Duration,
         gate: Option<Switch>,
@@ -332,9 +346,10 @@ mod tests {
             Ok(())
         }
         fn block(&mut self, n: u32, mut packet: [u8; 480]) -> Result<()> {
-            if self.values.len() != n as usize || packet[0] != packet[479] {
+            if self.values.len() != n as usize || !self.tails.is_empty() || self.ended {
                 return Err(INVALID);
             }
+            self.payloads.push(packet);
             self.values.push(packet[0]);
             packet.fill(0);
             if let Some(signal) = &self.gate {
@@ -346,6 +361,7 @@ mod tests {
             if self.values.len() != n as usize {
                 return Err(INVALID);
             }
+            self.tails.push(n);
             Ok(())
         }
         fn drain(&mut self, n: u32) -> Result<()> {
@@ -409,9 +425,53 @@ mod tests {
         assert_eq!(source.acknowledged, 252);
         assert!(source.worst < 120);
         assert_eq!(sink.values, (0u8..252).collect::<Vec<_>>());
+        assert_eq!(
+            sink.payloads,
+            (0u8..252).map(|b| [b; 480]).collect::<Vec<_>>()
+        );
+        assert_eq!(sink.tails, [252]);
         assert!(sink.ended);
         Ok(())
     }
+    #[test]
+    fn the_last_block_does_not_imply_permission_to_drain() -> Result<()> {
+        assert!(next_closing(TAIL, 0, false).is_err());
+        assert!(next_closing(AUDIO, MAX, false).is_err());
+        assert!(next_closing(END, MAX + 1, true).is_err());
+        for count in [1, 3, 4, MAX] {
+            assert!(next_closing(END, count, false).is_err());
+            let closed = next_closing(TAIL, count, false)?;
+            assert!(closed && next_closing(IDLE, count, closed)?);
+            assert!(next_closing(END, count, closed)?);
+            for kind in [START, AUDIO, TAIL, 0, 255] {
+                assert!(next_closing(kind, count, closed).is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn every_byte_survives_the_final_partial_acknowledgement_window() -> Result<()> {
+        for n in 1..=9 {
+            let payloads: Vec<[u8; 480]> = (0..n)
+                .map(|seq| std::array::from_fn(|i| ((seq * 37 + i * 13 + i / 256) % 256) as u8))
+                .collect();
+            let mut pieces: Vec<_> = payloads
+                .iter()
+                .map(|p| Piece::Audio(Box::new(*p)))
+                .collect();
+            pieces.extend([Piece::Tail, Piece::Idle, Piece::End]);
+            let mut source = clip(pieces);
+            let mut sink = Virtual::default();
+            assert!(play(&mut source, &mut sink, false)?);
+            assert_eq!(source.acknowledged, n as u32);
+            assert!(source.frames.is_empty() && sink.ended);
+            assert_eq!(sink.tails, [n as u32]);
+            assert_eq!(sink.payloads, payloads);
+        }
+        Ok(())
+    }
+
     #[test]
     fn only_a_verified_receiver_can_start_the_source_or_confirm_playout() -> Result<()> {
         for wrong in [true, false] {
@@ -438,7 +498,7 @@ mod tests {
     }
     #[test]
     fn receiver_cancellation_bad_order_and_lost_tail_cannot_trigger_replay() -> Result<()> {
-        let mut out = clip(vec![block(1), block(2), Piece::End]);
+        let mut out = clip(vec![block(1), block(2), Piece::Tail, Piece::End]);
         let mut sink = Virtual {
             gate: Some(Switch::window(Duration::from_secs(5))),
             ..Default::default()
@@ -449,6 +509,9 @@ mod tests {
         for parts in [
             vec![Piece::End],
             vec![block(7)],
+            vec![block(7), Piece::End],
+            vec![block(7), Piece::Tail],
+            vec![block(7), Piece::Tail, Piece::Tail, Piece::End],
             vec![block(8), Piece::Tail, block(9), Piece::End],
         ] {
             let mut sink = Virtual::default();
