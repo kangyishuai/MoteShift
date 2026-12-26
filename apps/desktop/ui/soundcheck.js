@@ -47,6 +47,11 @@ function closeSound(){
     soundPanel=null;clearTimeout(c.timer);
     if(!c.closed)dropSound(c);
 }
+const radioOnly=c=>c?.permissionOnly===true||c?.permission===true;
+function soundTimeoutText(c){
+    if(radioOnly(c))return c.closed?'蓝牙申请提示已关闭。':'蓝牙申请已到期。本次未收音，请重新核对权限。';
+    return c.closed?'本次试音结果已清除。':'试音已到期。请松开语音键，没有自动重试。';
+}
 function soundDeadline(c,ms){
     clearTimeout(c.timer);
     c.until=performance.now()+ms;
@@ -55,12 +60,12 @@ function soundDeadline(c,ms){
         if(c!==soundPanel)return;
         const finished=c.closed;
         closeSound();if($('#soundPanel'))dismiss();
-        notify(finished?'本次试音结果已清除。':'试音已到期。请松开语音键，没有自动重试。',!finished);
+        notify(soundTimeoutText(c),!finished);
     },ms);
 }
 const soundInTime=c=>performance.now()<c.until&&Date.now()<c.wall;
 function soundDialog(body,accept=null,run=null){
-    confirmDialog('遥控器本地试音','<section id="soundPanel" class="stack" tabindex="-1" aria-labelledby="dialogTitle">'+
+    confirmDialog(radioOnly(soundPanel)?'申请蓝牙访问':'遥控器本地试音','<section id="soundPanel" class="stack" tabindex="-1" aria-labelledby="dialogTitle">'+
         body+'</section>',accept,run,false,'soundcheck');
     // The status is inert. A remote key must not land on Close or Confirm.
     // Tab, pointer controls and Escape remain available.
@@ -68,7 +73,7 @@ function soundDialog(body,accept=null,run=null){
 }
 function soundVoiceHint(down){
     const c=soundPanel,note=$('#earlyVoice');
-    if(!c||c.closed||c.permission)return;
+    if(!c||c.closed||radioOnly(c))return;
     if(!down){
         c.earlyPress=false;
         if(!note)return;
@@ -133,8 +138,11 @@ function soundStopped(c,reason){
     if(c!==soundPanel||c.closed)return;
     if(!c.closed)dropSound(c);
     c.closed=true;
-    soundDialog('<h3>本次没有可用结果</h3><p>'+h(reason)+'</p>'+
-        '<p class="small" id="soundStopStatus" role="alert">请松开语音键。不会自动重新开始，也不会改用电脑麦克风。</p>');
+    const heading=radioOnly(c)?'请核对蓝牙权限':'本次没有可用结果';
+    const note=radioOnly(c)?'本轮只核对蓝牙访问，未收音。请返回「使用前检查」重新查看。':
+        '请松开语音键。不会自动重新开始，也不会改用电脑麦克风。';
+    soundDialog('<h3>'+heading+'</h3><p>'+h(reason)+'</p>'+
+        '<p class="small" id="soundStopStatus" role="alert">'+note+'</p>');
     soundDeadline(c,60000);
 }
 function soundReading(r){
@@ -253,13 +261,16 @@ function showSoundProgress(c,lead){
     const stop=dom.dialog.querySelector('.dialog-body>.actions [data-action=dismiss]');
     stop.classList.add('danger');stop.textContent=c.permission?'取消':'停止并清除';
 }
-async function offerSound(){
+async function offerSound(mode){
+    const permissionOnly=mode==='permission';
+    if(permissionOnly&&!needsRadio(state,device))throw Error('蓝牙权限或设备已变化，请重新检查');
     if(soundPanel||!soundAllowed())throw Error('请在轻遥前台操作，先结束其他任务、确认休眠保护并退出隐私模式。');
     if(deviceKind(device)!=='single')throw Error('请先核对连接，只保留一只可确认的遥控器。');
     const c={turn:++soundSerial,ctx:contextVersion,page,view:activeView,editorView:state.editorView,revision:state.revision,
-        generation:inventoryVersion,sequence:0,confirmed:false,closed:false,token:null};
+        generation:inventoryVersion,sequence:0,confirmed:false,closed:false,token:null,permissionOnly};
     soundPanel=c;
-    soundDialog('<p role="status">正在检查本机条件，尚未开始试音。</p>');
+    soundDialog(permissionOnly?'<p role="status">正在核对蓝牙权限，不会收音。</p>':
+        '<p role="status">正在检查本机条件，尚未开始试音。</p>');
     soundDeadline(c,30000);
     if(state.platform==='macos'&&['denied','restricted'].includes(device.radioAccess)){
         // Query existing permission only. Returning from Settings does not
@@ -288,6 +299,9 @@ async function offerSound(){
         return;
     }
     c.token=v.token;c.permission=v.permission;
+    if(permissionOnly&&!c.permission){
+        soundStopped(c,'蓝牙权限已变化，请回到使用前检查重新核对。本次不会改为试音。');return;
+    }
     showSoundPreview(c);
 }
 function showSoundPreview(c){

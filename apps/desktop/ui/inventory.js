@@ -4,16 +4,22 @@ let inventoryVersion=0n,inventoryTurn=0n,inventoryFollow=null;
 function numberStamp(raw){
     return typeof raw==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(raw)?BigInt(raw):null;
 }
+function updateDeviceSnapshot(value){
+    device=value;
+    // The platform can return a newer count without a change notification.
+    const help=$('#pairingHelp');
+    if(help&&dom.dialog.open&&help.dataset.kind!==deviceKind(device))dismiss();
+}
 function acceptInventory(next){
     const generation=numberStamp(next?.generation),turn=numberStamp(next?.turn);
     if(generation==null||turn==null){
-        if(generation==null&&turn==null&&!next?.matched)device={};
+        if(generation==null&&turn==null&&!next?.matched)updateDeviceSnapshot({});
         return false;
     }
     if(generation<inventoryVersion||turn<=inventoryTurn)return false;
     if(generation>inventoryVersion)inventoryChanged(next,true);
     inventoryVersion=generation;inventoryTurn=turn;
-    device={...next,checkedAt:Date.now()};
+    updateDeviceSnapshot({...next,checkedAt:Date.now()});
     return true;
 }
 function connectionLabel(){
@@ -26,7 +32,8 @@ function inventoryPanel(){
     return '<div id="inventoryPanel" class="inset stack">'+
         '<div class="spread"><b>连接状态</b>'+btn('checkInventory','核对连接','refresh','chip')+'</div>'+
         '<small id="inventoryLabel" role="status">'+h(connectionLabel())+'</small>'+
-        '<div class="spread"><small id="followLabel"></small>'+btn('followInventory','临时复查','','chip')+'</div></div>';
+        '<div class="spread"><small id="followLabel"></small>'+btn('followInventory','临时复查','','chip')+'</div>'+
+        '<div class="actions" id="pairHelpOptions"></div></div>';
 }
 function paintInventory(){
     if(!state||state.locked)return;
@@ -37,6 +44,12 @@ function paintInventory(){
         $('#inventoryLabel').textContent=connectionLabel();
         $('#followLabel').textContent=inventoryFollow?'本页内 · 还可复查 '+inventoryFollow.left+' 次':
             '按键与收音需分别核对';
+    }
+    const help=$('#pairHelpOptions');
+    if(help){
+        const body=pairHelpButton();
+        if(help.querySelector('button')?.dataset.kind!==deviceKind(device)||!body)help.innerHTML=body;
+        help.hidden=!body;
     }
     if($('#remoteBadge'))$('#remoteBadge').innerHTML=hardwareBadge();
     if($('#pairStatus'))$('#pairStatus').textContent=guideLabels[deviceKind(device)];
@@ -112,7 +125,7 @@ async function checkInventory(){
 function inventoryChanged(change,ready=false){
     const generation=numberStamp(change.generation);
     if(generation==null||generation<=inventoryVersion)return;
-    inventoryVersion=generation;device={generation:change.generation,changed:true,watching:change.watching===true};
+    inventoryVersion=generation;updateDeviceSnapshot({generation:change.generation,changed:true,watching:change.watching===true});
     if(!state)return;
     if(!device.watching)endInventory();
     if(page==='windows')endWindowList('设备已变化，请重新读取本机窗口。');

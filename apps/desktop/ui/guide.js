@@ -15,9 +15,47 @@ const guideTips={
     absent:'先到系统蓝牙设置配对 RC003。也可以跳过配对，先试试草稿和窗口切换。',
     uncertain:'设备列表或身份不完整。请检查蓝牙连接并重新检查，暂时可以用键盘和鼠标。'
 };
+function pairHelpButton(){
+    const kind=deviceKind(device);
+    if(!state||state.locked||state.private||!['absent','multiple','uncertain'].includes(kind))return '';
+    return btn('pairingHelp',kind==='absent'?'配对图解':'连接帮助','','textbtn','data-kind="'+kind+'"');
+}
+function pairingHelp(button){
+    if(!button?.isConnected||state.locked||state.private||button.dataset.kind!==deviceKind(device)||
+        !['absent','multiple','uncertain'].includes(button.dataset.kind))return;
+    if(!button.closest(dom.dialog.open?'#guide':'#page'))return;
+    endInventory();
+    const mac=state.platform==='macos',kind=button.dataset.kind;
+    const settings=mac?'系统设置 → 蓝牙':'设置 → 蓝牙和设备';
+    const open=btn('help','打开系统蓝牙','bluetooth','primary','data-key="pairing"');
+    const next='<div class="actions">'+open+'</div><p class="small">连好后回到轻遥，点「核对连接」或「重新检查」。按键与语音需分别核对。</p>';
+    let content;
+    if(kind!=='absent'){
+        const info=kind==='multiple'?'检测到多只候选。请只保留要使用的遥控器连接，再重新检查。':'设备列表或身份尚未核实。请先在系统里确认连接，再回到轻遥检查。';
+        content='<p>'+info+'</p><p class="tip">不确定是哪一只时，请保留现有配对。仅凭设备名不能确认身份。</p>'+next;
+    }else{
+        const find=mac?'在「附近的设备」中找到小米遥控器，点「连接」。':'点「添加设备 → 蓝牙」，等小米遥控器出现，选择一次。';
+        const stale=mac?'<details class="pair-options"><summary>旧设备还在，却没有「连接」按钮</summary>'+
+            '<p>先把指针停在旧条目上。若没有新设备出现且仍无法连接，确认是这只小米遥控器，并且愿意重新配对，再点右侧的 ⓘ →「忽略此设备」。也可以按住 Control 点旧条目，选择「忽略」。</p>'+
+            '<p class="small">这会移除这只遥控器在 Mac 上的蓝牙记录。随后重新长按图示两键，再从附近设备连接。切回另一台电脑时也可能需要重配。</p></details>':
+            '<details class="pair-options"><summary>能搜到，但连接失败</summary>'+
+            '<p>把遥控器靠近电脑的蓝牙天线。关闭后重新打开「添加设备」，再次按住图示两键。只选这只遥控器，不要先卸载驱动。</p></details>';
+        content='<div class="pair-steps"><div class="pair-figure">'+handset(false,null,true)+'</div>'+
+            '<div class="stack"><h3>同时按住房子键和三横线键</h3><ol class="steps">'+
+            '<li>如果遥控器还连着另一台电脑，先只断开它。保留键鼠连接。</li>'+
+            '<li>打开「'+settings+'」。将遥控器靠近电脑，同时长按左侧的房子键和三横线键。</li>'+
+            '<li>'+find+'</li></ol>'+next+'</div></div>'+stale;
+    }
+    confirmDialog('连接小米遥控器','<div class="stack" id="pairingHelp" data-kind="'+kind+'">'+content+
+        '<small>重新连接遥控器，无需移除「双机互联」的电脑配对。</small></div>',null,null);
+}
 function deviceAccessLabel(d,key){
     const detail={microphone:d.microphoneAccess,read:d.eventAccess,bluetooth:d.radioAccess}[key];
     return detail?accessLabel(detail):d[key]===true?'可用':d[key]===false?'未获许可或暂不可用':'尚未核对';
+}
+function needsRadio(data,d){
+    return data.platform==='macos'&&data.monitored&&!data.private&&!data.locked&&
+        deviceKind(d)==='single'&&d.bluetooth===false&&d.radioAccess==='undecided';
 }
 function checklist(data,d){
     const p=data.preferences,mac=data.platform==='macos',single=deviceKind(d)==='single',pc=p.microphone==='computer';
@@ -39,12 +77,13 @@ function checklist(data,d){
             readMissing?'要核对按键来源，先在访达中找到正在运行的轻遥，再把它拖入「输入监控」列表，手动打开开关。':'练习时分开统计窗口和遥控器。能收到按键不代表可以拦截原动作。',
             readMissing?'打开输入监控':'去练习',readMissing?'read':'practice');
     }
+    const request=needsRadio(data,d);
     if(pc&&!mac)add('电脑麦克风','权限未检测',
         '在语音草稿中准备听写时再列出可选设备。没有合适的输入时，可在系统的麦克风隐私设置中核对。','去语音草稿','voice');
     else if(pc)add('电脑麦克风',d.microphone===true?'权限可用':accessLabel(d.microphoneAccess),
         '听写前选择具体的输入设备。未选定时不打开麦克风，不自动切换音源。',
         d.microphone===true?'查看音源':'麦克风设置',d.microphone===true?'general':'microphone',d.microphone===true);
-    else{
+    else if(!request){
         const permission=single&&mac&&d.bluetooth!==true;
         add('遥控器麦克风',!single?'等待连接':permission?'蓝牙 · '+accessLabel(d.radioAccess):'待试用',
             !single?'连接后再试，或在设置中手动改为电脑麦克风。':permission?
@@ -52,7 +91,9 @@ function checklist(data,d){
             '听写前请先核对识别服务。'+(data.monitored?'只想确认遥控器有没有声音，可以单独做本地试音。':''),
             permission?'蓝牙权限':'查看音源',permission?'bluetooth':'general');
     }
-    if(single&&data.monitored)add('只试遥控器','可选检查',
+    if(request)add('遥控器麦克风','蓝牙 · 尚未决定',
+        '系统已连接遥控器。当前轻遥还要单独申请蓝牙访问。下一步只核对申请，不会收音。','查看蓝牙申请','requestRadio');
+    else if(single&&data.monitored)add('只试遥控器','可选检查',
         '用一小段话检查按住收音和松键。无需配置识别服务，不会使用电脑麦克风。','本地试音','soundCheck');
     if(data.monitored)add('电脑音频设备','可选检查','单独确认后查看系统列出的输入和输出及默认格式。不打开录音或播放流。','核对设备','equipment');
     const service=p.services.find(v=>v.kind==='asr'&&v.id===p.selected.asr);
@@ -88,11 +129,12 @@ async function inspectGuide(button){
     updateGuideState(observations);
     showGuide();
 }
-const inputGuideLinks=new WeakMap();
+const inputGuideLinks=new WeakMap(),radioGuideLinks=new WeakMap();
 function guideCard(card){
     const lead='<div class="line"><b>'+h(card.title)+'</b>'+badge(card.flag,card.ready?'good':'')+
         '</div><small>'+h(card.explain)+'</small>';
     const open=btn('guideNext',card.button,'right','chip','data-key="'+h(card.action)+'"');
+    if(card.action==='pairing')return '<section class="check-item"><div>'+lead+'</div><div class="actions">'+open+pairHelpButton()+'</div></section>';
     if(card.action!=='read')return '<section class="check-item"><div>'+lead+'</div>'+open+'</section>';
     return '<section class="check-item" id="guideInput"><div>'+lead+runningBuild()+
         '<div class="actions">'+btn('guideNext','在访达中显示轻遥','folder','chip','data-key="show_app"')+open+'</div>'+
@@ -113,6 +155,9 @@ function showGuide(){
             showGuide();notify('已更新本机状态');
         }
     });
+    const radio=$('#guide [data-key=requestRadio]');
+    if(radio)radioGuideLinks.set(radio,{label:radio.textContent,view:activeView,ctx:contextVersion,
+        revision:state.revision,generation:inventoryVersion});
     for(const b of $$('#guideInput button')){
         inputGuideLinks.set(b,{key:b.dataset.key,label:b.textContent,view:activeView,ctx:contextVersion,
             revision:state.revision,device:inventoryVersion});
@@ -124,10 +169,20 @@ function validGuideInput(b){
         prior.view===activeView&&prior.ctx===contextVersion&&prior.revision===state.revision&&prior.device===inventoryVersion&&
         !state.locked&&!state.private&&state.platform==='macos'&&deviceKind(device)==='single'&&device.read!==true;
 }
+function validRadioGuide(b){
+    const record=radioGuideLinks.get(b);
+    return !!record&&b.isConnected&&$('#guide')?.contains(b)&&b.dataset.key==='requestRadio'&&record.label===b.textContent&&
+        record.view===activeView&&record.ctx===contextVersion&&record.generation===inventoryVersion&&
+        record.revision===state.revision&&needsRadio(state,device);
+}
 async function guideNext(b){
     if(!b.isConnected||b.disabled||state.locked||!$('#guide')?.contains(b)||!dom.dialog.open||
         !document.hasFocus()||document.hidden)return;
     const k=b.dataset.key;
+    if(radioGuideLinks.has(b)||k==='requestRadio'){
+        if(!validRadioGuide(b))throw Error('蓝牙权限或设备已变化，请重新检查');
+        await offerSound('permission');return;
+    }
     if(inputGuideLinks.has(b)||['windowPractice','show_app','read'].includes(k)){
         if(!validGuideInput(b))throw Error('条件已经变化，请重新检查');
         if(k==='windowPractice'){practice();return;}
