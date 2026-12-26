@@ -30,6 +30,19 @@ def fixture(light):
 
 
 class ReopenReport(unittest.TestCase):
+    def test_assembly_measurements_use_the_same_full_hidden_workload(self):
+        root = Path(__file__).resolve().parents[1] / "docs" / "verification"
+        for flavor in ("original", "assembled"):
+            attempts = report.load(root / f"page-{flavor}.jsonl")
+            self.assertEqual([r["trial"] for r in attempts], list(range(1, 8)))
+            for row in attempts:
+                self.assertEqual(set(row), {"trial", "samples"})
+                trial = report.reopen_trial(row["samples"], light=False, seconds=30)
+                self.assertEqual(trial["metric"], "physical-footprint")
+                self.assertEqual(set(trial["idle"]), {"5", "30"})
+                self.assertEqual(trial["reopen"]["total_closes"], 31)
+                self.assertEqual(trial["reopen"]["controls"], 29)
+
     def test_full_development_bundle_reports_both_ten_minute_trials(self):
         root = Path(__file__).resolve().parents[1] / "docs/verification"
         pair = report.compare_reopens(report.load(root / "reopen-package-regular.jsonl"),
