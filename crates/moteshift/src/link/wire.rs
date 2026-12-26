@@ -95,6 +95,19 @@ impl Listener {
             generation: stop.clone(),
         })
     }
+    /// Poll for a single selected private peer, including during the public
+    /// invitation. Drop other sockets before reading or sending any card.
+    /// Matching the address never replaces the subsequent identity checks.
+    pub fn poll_from(&self, stop: &Switch, peer: Ipv4Addr) -> Result<Option<Inbound>> {
+        if !private(peer) {
+            return Err(INVALID);
+        }
+        let required = (!self.invitation).then_some(peer);
+        Ok(self
+            .poll(stop, required)?
+            .filter(|request| request.ip == peer))
+    }
+
     /// Polling the non-blocking listener never delivers a command. Untrusted
     /// peers may request an invitation only while pairing is active.
     pub fn poll(&self, stop: &Switch, peer: Option<Ipv4Addr>) -> Result<Option<Inbound>> {
