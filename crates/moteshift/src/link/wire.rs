@@ -109,6 +109,13 @@ impl Switch {
     pub fn expires(&self) -> Instant {
         self.until
     }
+    /// Narrow one operation without creating a new cancellation source.
+    fn limited(&self, deadline: Instant) -> Self {
+        Self {
+            revoked: self.revoked.clone(),
+            until: self.until.min(deadline),
+        }
+    }
     /// Freshness check used at every boundary.
     pub fn check(&self) -> Result<()> {
         if self.revoked.load(Ordering::Acquire) || Instant::now() >= self.until {
@@ -553,11 +560,26 @@ fn send_command(
 ) -> Result<Acknowledgement> {
     let stop = order.stop.clone();
     stop.check()?;
-    let peer = pair.peer().fingerprint()?;
     let hello: Hello = read_msg(wire, 1024)?;
     if pickup_only && !sender.accepts_pickup(&hello) {
         return Err(INVALID);
     }
+    send_reviewed(wire, deadline, pair, sender, order, hello)
+}
+
+fn send_reviewed(
+    wire: &mut (impl Read + Write),
+    deadline: Instant,
+    pair: &Pair,
+    sender: &Sender,
+    order: Order,
+    hello: Hello,
+) -> Result<Acknowledgement> {
+    let stop = order.stop.clone();
+    if Instant::now() >= deadline {
+        return Err(OFF);
+    }
+    let peer = pair.peer().fingerprint()?;
     let frame = sender.frame(&peer, &hello, order)?;
     stop.check()?;
     write_msg(wire, &frame, MAX_ACTION).map_err(|_| UNKNOWN)?;

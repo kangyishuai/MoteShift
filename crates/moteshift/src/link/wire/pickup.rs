@@ -2,6 +2,10 @@
 //! The offering side must already have selected the peer and approved the
 //! exact operation. One new session per command. No general reverse channel.
 use super::*;
+
+mod one;
+pub use one::{DraftOffer, collect_one};
+
 #[cfg(test)]
 mod tests;
 

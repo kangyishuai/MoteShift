@@ -281,6 +281,21 @@ impl Sender {
     pub(super) fn accepts_pickup(&self, hello: &Hello) -> bool {
         self.drafts_only && hello.grants.text && !hello.grants.pages && hello.choices.is_empty()
     }
+    pub(super) fn verify_selection(&self, peer: &str, hello: &Hello, s: &Selection) -> Result<()> {
+        s.switch.check()?;
+        if hello.version != VERSION
+            || hello.challenge == 0
+            || s.peer != peer
+            || s.epoch != hello.epoch
+            || s.origin != self.origin
+            || s.grants != hello.grants
+            || s.choices != hello.choices
+            || s.expires <= Instant::now()
+        {
+            return Err("对方授权已变化，请重新选择目标");
+        }
+        Ok(())
+    }
     pub(super) fn frame(&self, peer: &str, hello: &Hello, order: Order) -> Result<Packet> {
         order.stop.check()?;
         self.check_scope(&order.command)?;
@@ -307,16 +322,7 @@ impl Sender {
             return Err("对方未开放这项功能");
         }
         if !matches!(command, Command::Select {}) {
-            let s = selected.ok_or(INVALID)?;
-            if s.peer != peer
-                || s.epoch != hello.epoch
-                || s.origin != self.origin
-                || s.grants != hello.grants
-                || s.choices != hello.choices
-                || s.expires <= Instant::now()
-            {
-                return Err("对方授权已变化，请重新选择目标");
-            }
+            self.verify_selection(peer, hello, &selected.ok_or(INVALID)?)?;
         } else if selected.is_some() {
             return Err(INVALID);
         }
@@ -553,6 +559,13 @@ impl Incoming {
         } else {
             None
         }
+    }
+    /// No action or draft contents are exposed before foreground admission.
+    pub(super) fn text_step(&self, expected: Receipt) -> bool {
+        matches!(
+            (&self.command, expected),
+            (Command::Select {}, Receipt::Ready) | (Command::Draft { .. }, Receipt::Stored)
+        )
     }
     /// Remaining conservative time budget for foreground acknowledgement.
     pub fn remaining(&self) -> Duration {
