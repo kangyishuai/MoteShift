@@ -369,6 +369,7 @@ async function checkLocalView(){
     check(JSON.stringify(simulated.window)===beforeMenu&&$('#practiceHint').textContent===lastHint&&
         !simulated.navigation.size,'practice-stopped-unchanged');
     simulated.hid=null;closePractice();dismiss();
+    await checkPracticeRecovery(check);
     confirmDialog('核对验键摘要','<section id="keyReportPreview"><pre>test</pre></section>',null,null);
     check(contextRequest($('#keyReportPreview pre'))&&dom.dialog.open&&!checkRun,'practice-summary-menu');
     noMenuClick(dom.dialog.querySelector('[data-action=dismiss]'));
@@ -1252,6 +1253,76 @@ function checkHandset(check,root,action){
         !pad.querySelector('.signal')&&!pad.querySelector('img'),'handset-controls');
 }
 
+// Replay the real pending-start and discard UI without native input or
+// quit IPC. Each scenario has an isolated view and a synthetic outcome.
+async function checkPracticeRecovery(check){
+    const saved=device,blocked=releaseBlocked;
+    check(!blocked,'practice-boot-available');
+    const start=()=>{
+        device={...saved,matched:true,read:true};
+        practice();
+        const run=checkRun;
+        run.window.up={press:1,pairs:1,held:false};
+        const button=$('#practiceAction');
+        button.focus();
+        check(document.activeElement===button&&!button.hidden&&!button.disabled&&$('#practiceQuit').hidden,
+            'practice-start-focus');
+        run.waiting={kind:'start',run:++checkSerial,generation:inventoryVersion,since:performance.now()};
+        refreshPractice();
+        check(button.disabled&&document.activeElement===$('#practice'),'practice-busy-focus');
+        return run;
+    };
+    const pending=start();
+    const original=pending.waiting.run;
+    let calls=0;
+    await endFailedPractice(pending,pending.waiting,async(type,request)=>{
+        calls++;
+        check(type==='practice_stop'&&request.discard&&request.run===original,'practice-same-discard');
+        return {uncertain:false};
+    });
+    check(calls===1&&!releaseBlocked&&!pending.waiting&&!pending.hid&&pending.window.up.pairs===1&&
+        !$('#practiceAction').disabled&&$('#practiceQuit').hidden,'practice-clean-refusal');
+    closePractice();dismiss();
+    for(const [reply,why] of [[{uncertain:true},'系统未确认释放'],[{},'回执不完整'],[null,'超时']]){
+        const run=start();
+        let finish,expire,timeout;
+        const stopping=endFailedPractice(run,run.waiting,()=>new Promise(resolve=>{finish=resolve;}),
+            (callback,ms)=>{expire=callback;timeout=ms;});
+        check(timeout===3500&&run.waiting.kind==='discard','practice-discard-wait');
+        if(!reply)expire();
+        finish(reply||{uncertain:false});
+        await stopping;
+        const exit=$('#practiceQuit');
+        check(releaseBlocked&&run.hid.uncertain&&!run.hid.rows&&!run.waiting&&
+            $('#practiceAction').hidden&&$('#practiceReport').hidden&&!exit.hidden&&!exit.disabled&&
+            $('#keyOverview').textContent.includes(why)&&document.activeElement===$('#practice'),
+            'practice-blocked-exit');
+        for(const code of ['ArrowUp','Enter']){
+            for(const name of ['keydown','keyup']){
+                const e=new KeyboardEvent(name,{key:code,code,bubbles:true,cancelable:true});
+                $('#practice').dispatchEvent(e);
+                check(e.defaultPrevented&&!pressed&&document.activeElement===$('#practice'),'practice-blocked-pad');
+            }
+        }
+        await actions.observeKeys();
+        check(!run.waiting&&releaseBlocked,'practice-no-restart');
+        actions.quitPractice(exit);
+        check(!checkRun&&dom.dialog.open&&$('#dialogTitle').textContent==='退出轻遥'&&
+            document.activeElement?.dataset.action==='dismiss'&&releaseBlocked,'practice-quit-confirm-only');
+        dismiss();practice();
+        const reopened=checkRun;
+        const quit=$('#practiceQuit');
+        quit.focus();
+        check(releaseBlocked&&!reopened.hid&&document.activeElement===quit,'practice-block-survives-reopen');
+        for(const down of [true,false]){
+            const key=new KeyboardEvent(down?'keydown':'keyup',{key:'Enter',code:'Enter',cancelable:true});
+            check(!observePractice(key,down)&&!key.defaultPrevented&&!reopened.window.ok,'practice-exit-by-tab');
+        }
+        check(!reopened.navigation.size,'practice-exit-release');
+        closePractice();dismiss();releaseBlocked=blocked;
+    }
+    device=saved;
+}
 function checkPracticeDisplay(check){
     const five=['up','down','left','right','ok'];
     // Independent subsets in the two columns. Repeat counts, other positions

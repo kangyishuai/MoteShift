@@ -121,7 +121,8 @@ function checkRows(highlight){
 }
 function practiceOverview(){
     const hid=checkRun.hid,t=hid?.summary;
-    if(releaseBlocked||hid?.uncertain)return '<p class="badtext">未确认停止，请退出轻遥再检查。此轮不可导出。</p>';
+    if(releaseBlocked||hid?.uncertain)return '<p class="badtext" role="alert">未确认停止。'+
+        h(checkRun.issue||'未能核实设备已释放。')+'此轮不可导出。</p>';
     if(hid&&!hid.active&&hid.reviewable===false)
         return '<p class="small">本轮已中断，保留的计数仅供参考。请重新核对前台、连接与读键权限。</p>';
     if(!t){
@@ -147,16 +148,22 @@ function needsKeyAccess(){
 }
 function practiceAvailability(run){
     const hint=$('#practiceAccess'),action=$('#practiceAction');
-    const limited=needsKeyAccess()&&!run.hid?.active&&!releaseBlocked;
+    const blocked=releaseBlocked||!!run.hid?.uncertain;
+    const limited=needsKeyAccess()&&!run.hid?.active&&!blocked;
     const busy=!!run.waiting||!!practiceRelease;
     hint.hidden=!limited;
     if(limited)$('#practiceAccessTitle').textContent=run.hid?
         '上一轮设备计数已停止，本轮未开始':'仅窗口计数，普通键盘也会计入';
     $('#keyOverview').hidden=limited&&!run.hid;
     for(const b of hint.querySelectorAll('button'))b.disabled=busy;
-    action.textContent=releaseBlocked?'请先退出轻遥':practiceRelease?'正在确认停止':run.hid?.active?'停止并查看':
+    // Move focus before disabling the clicked button. WebView2 may
+    // otherwise select the adjacent dismiss action during a pending start.
+    if((busy||blocked)&&document.activeElement===action)$('#practice').focus({preventScroll:true});
+    action.hidden=blocked;
+    $('#practiceQuit').hidden=!blocked;
+    action.textContent=practiceRelease?'正在确认停止':run.hid?.active?'停止并查看':
         limited?'重新检查权限':run.hid?'重新验键':'只读核对遥控器';
-    action.disabled=releaseBlocked||busy||!!run.hid?.uncertain||(!run.hid?.active&&(!device.matched||state.private||state.locked));
+    action.disabled=blocked||busy||(!run.hid?.active&&(!device.matched||state.private||state.locked));
     const preview=$('#practiceReport');
     preview.hidden=limited||releaseBlocked||!run.hid?.reviewable||run.hid.active||!!run.hid.uncertain||run.generation!==inventoryVersion;
     preview.disabled=busy;
@@ -217,6 +224,10 @@ function refreshPractice(){
     const raw=hid?.rows?.find(v=>v.key===key);
     $('#practiceHint').textContent=checkRun.hint||(links.length?
         '已停止。点表中位置可查看键位设置，离开后清空本轮计数。':'已停止计数。两列只比较完整按放。');
+    if(releaseBlocked||hid?.uncertain){
+        $('#practiceHint').textContent='请先松开按键，再点「退出轻遥…」确认退出。';
+        $('#practiceFooter').textContent='关闭练习只会离开本页。也可以通过菜单栏或托盘退出轻遥。';
+    }
     const gap=$('#practiceGap'),interval=shortPressGap(checkRun,key);
     gap.hidden=!interval;gap.textContent=interval;
     const complete=raw?.duration!=null&&!raw.held&&raw.pairs===raw.press;
@@ -255,7 +266,8 @@ function observePractice(e,down){
     const key=e.key==='Enter'?'ok':menuOnly?'menu':keyMap[e.code];
     if(!key)return false;
     const held=checkRun.ignore??=new Set();
-    if(held.has(key)||['start','stop','ending','discard'].includes(checkRun.waiting?.kind)){
+    if(held.has(key)||['start','stop','ending','discard'].includes(checkRun.waiting?.kind)||
+        (releaseBlocked||checkRun.hid?.uncertain)&&document.activeElement===$('#practice')){
         e.preventDefault();e.stopPropagation();
         if(down)held.add(key);
         else{
@@ -266,7 +278,7 @@ function observePractice(e,down){
         }
         return true;
     }
-    if(checkRun.hid&&!checkRun.hid.active||checkRun.navigation?.has(key)){
+    if(releaseBlocked||checkRun.hid&&!checkRun.hid.active||checkRun.navigation?.has(key)){
         // The stopped table remains navigable, but the held press belongs
         // to navigation until its release. Do not attach it to a new trial.
         const held=checkRun.navigation??=new Set();
@@ -355,7 +367,7 @@ function closePractice(){
             refreshPractice();
         });
     }
-    if(run.hid&&!run.hid.active)api('practice_forget',{run:run.id,epoch:run.hid.epoch}).catch(()=>{});
+    if(run.hid?.epoch&&!run.hid.active)api('practice_forget',{run:run.id,epoch:run.hid.epoch}).catch(()=>{});
 }
 async function reviewKeys(){
     const run=checkRun,hid=run?.hid,view=activeView,ctx=contextVersion,revision=state.revision;
@@ -417,11 +429,14 @@ function practice(){
         btn('help','打开输入监控','right','chip','data-key="read"')+'</div></div>'+
         '<div id="keyOverview" class="tip"></div><div id="keyCounts"></div>'+
         '<p id="practiceFooter" class="small"></p></div></div>',null,null);
-    dom.dialog.querySelector('.dialog-body>.actions').insertAdjacentHTML('afterbegin',
-        btn('observeKeys','只读核对遥控器','','primary','id="practiceAction"'));
+    const footer=dom.dialog.querySelector('.dialog-body>.actions');
+    footer.querySelector('[data-action=dismiss]').textContent='关闭练习';
+    footer.insertAdjacentHTML('afterbegin',
+        btn('observeKeys','只读核对遥控器','','primary','id="practiceAction"')+
+        btn('quitPractice','退出轻遥…','','danger','id="practiceQuit" hidden'));
     refreshPractice();$('#practice').focus({preventScroll:true});
 }
-async function endFailedPractice(run,request){
+async function endFailedPractice(run,request,send=api,schedule=setTimeout){
     if(checkRun!==run||run.waiting!==request)return;
     clearTimeout(run.timeout);
     const previous=request.kind==='start'?run.hid:null;
@@ -430,32 +445,34 @@ async function endFailedPractice(run,request){
     run.waiting=abort;
     run.hint='核对中断，正在确认已停止…';refreshPractice();
     const now=()=>checkRun===run&&run.waiting===abort;
-    const uncertain=()=>{
+    const uncertain=issue=>{
         if(!now())return;
-        run.waiting=null;run.generation=null;releaseBlocked=true;
+        run.waiting=null;run.generation=null;releaseBlocked=true;run.issue=issue;
         run.hid={active:false,uncertain:true,reviewable:false,label:'未确认停止，请退出轻遥'};
-        run.hint='请从菜单栏或托盘退出轻遥，再核对遥控器状态。';
+        $('#practice').focus({preventScroll:true});
         refreshPractice();
     };
-    run.timeout=setTimeout(uncertain,3500);
+    run.timeout=schedule(()=>uncertain('等待停止确认超时。'),3500);
     try{
         // A lost Stop reply is different from closing a pending start.
         // Request only the same run. The host returns the finished summary
         // if already stopped, or ends that observation if it is still active.
-        const end=await api('practice_stop',{run:request.run,epoch:request.epoch,discard:!stopping});
+        const end=await send('practice_stop',{run:request.run,epoch:request.epoch,discard:!stopping});
         if(!now())return;
         if(stopping&&end?.type==='practice'&&end.active===false){
             practiceEvent(end);
             if(!now())return;
         }
-        if(end?.uncertain!==false){uncertain();return;}
+        if(end?.uncertain!==false){
+            uncertain(end?.uncertain===true?'系统未确认释放。':'停止回执不完整。');return;
+        }
         clearTimeout(run.timeout);
         if(request.kind==='start'){
             // If a start succeeded but its reply was lost, the host has
             // already retired the prior report. Never extend its deadline.
             if(previous&&run.hid===previous){
                 abort.kind='verify';
-                const retained=await api('practice_summary',{run:run.id,epoch:previous.epoch}).catch(()=>null);
+                const retained=await send('practice_summary',{run:run.id,epoch:previous.epoch}).catch(()=>null);
                 if(!now())return;
                 if(run.hid===previous){
                     previous.reviewable=previous.reviewable===true&&retained?.reviewable===true&&
@@ -471,7 +488,7 @@ async function endFailedPractice(run,request){
             run.hint='已确认停止，未取得完整设备结果。仅保留窗口计数。';
         }
         run.waiting=null;refreshPractice();
-    }catch{uncertain();}
+    }catch{uncertain('未收到可用的停止回执。');}
     finally{if(checkRun===run&&run.waiting==null)clearTimeout(run.timeout);}
 }
 async function recheckKeyAccess(run,afterFailure=false){
@@ -493,6 +510,11 @@ async function recheckKeyAccess(run,afterFailure=false){
 }
 function keyActions(){return {
     practice,keyReport:reviewKeys,measuredKey:openRecordedKey,
+    quitPractice:b=>{
+        if(!checkRun||!releaseBlocked||!dom.dialog.open||b!==$('#practiceQuit')||b.hidden)return;
+        closePractice();
+        actions.quitDesktop();
+    },
     observeKeys:async()=>{
         const run=checkRun;
         if(!run||releaseBlocked||practiceRelease||run.waiting||run.hid?.uncertain)return;

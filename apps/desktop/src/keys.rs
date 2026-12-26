@@ -21,6 +21,30 @@ mod observation;
 pub(crate) use observation::ObservationGate;
 use observation::{ObservationEvent, completion, observation_event, stop_matches};
 
+// Only fixed states from the native adapter can select a user-facing
+// reason. A partial reply must never admit a trial or expose device text.
+fn practice_ready(reply: Result<Value>) -> Result<()> {
+    const FAILED: &str = "未确认本次验键，已停止观察";
+    let value = reply.map_err(|_| FAILED)?;
+    if value == json!({"ok":true}) {
+        return Ok(());
+    }
+    if value["ok"] != false || value.as_object().is_none_or(|fields| fields.len() != 2) {
+        return Err(FAILED);
+    }
+    Err(match value["reason"].as_str() {
+        Some("occupied") => "轻遥内已有组件登记键盘输入。未替换原登记，可继续练习窗口按键。",
+        Some("unknown") => "无法核实程序内的键盘登记。请退出轻遥后重新检查。",
+        Some("front") => "当前窗口还不能开始观察。请回到轻遥并确认上一轮已停止。",
+        Some("identity") => "无法核实遥控器的键盘和蓝牙设备组。请核对连接后再试。",
+        Some("watch") => "设备变化通知不可用。请退出轻遥后重新检查。",
+        Some("window") => "未能创建前台验键窗口。请退出轻遥后重新检查。",
+        Some("registration") => "未能确认本轮的键盘登记。只保留窗口练习。",
+        Some("timer") => "验键计时器不可用，未开始观察。",
+        _ => FAILED,
+    })
+}
+
 struct Counter {
     run: u64,
     id: u64,
@@ -464,14 +488,14 @@ impl Keys {
         &mut self,
         s: &Session,
         observer: Counter,
-        ready: bool,
+        ready: Result<()>,
         gate: Option<&ObservationGate>,
         release: impl FnOnce() -> bool,
     ) -> Result<Value> {
         let data = Self::snapshot(&observer, "60 秒只读核对中", true, None);
         // Admission and publication must agree. A discard during native
         // startup releases the observer before the host can reply "active".
-        if !ready || !gate.is_some_and(|g| g.publish(&data)) {
+        if ready.is_err() || !gate.is_some_and(|g| g.publish(&data)) {
             self.press = None;
             self.release_uncertain |= !release();
             if self.release_uncertain {
@@ -479,7 +503,8 @@ impl Keys {
                 return Err("未确认停止，请退出轻遥");
             }
             self.expire_counts(s);
-            return Err("未确认本次验键，已停止观察");
+            ready?;
+            return Err("本次验键被取消，已停止观察");
         }
         self.purge_counts();
         self.observer = Some(observer);
@@ -689,9 +714,14 @@ impl Keys {
                     return Err("设备或前台已变化，未开始验键");
                 }
                 let started = Instant::now();
-                let accepted = s
-                    .call(json!({"type":"practiceStart","epoch":format!("{id:016x}")}))
-                    .is_ok_and(|v| v["ok"] == true);
+                let accepted = practice_ready(
+                    s.call(json!({"type":"practiceStart","epoch":format!("{id:016x}")})),
+                )
+                .and_then(|()| {
+                    permitted()
+                        .then_some(())
+                        .ok_or("设备或前台已变化，已停止观察")
+                });
                 let observer = Counter {
                     run,
                     id,
@@ -700,7 +730,7 @@ impl Keys {
                     double_ms: s.preferences.double_ms,
                     practice,
                 };
-                self.start_result(s, observer, accepted && permitted(), gate, || {
+                self.start_result(s, observer, accepted, gate, || {
                     s.call(json!({"type":"practiceStop"}))
                         .is_ok_and(|v| v["ok"] == true)
                 })?
@@ -785,6 +815,58 @@ mod tests {
     use super::*;
     use moteshift::storage::Store;
     #[test]
+    fn only_an_explicit_start_admits_practice_and_failure_text_is_fixed() {
+        assert_eq!(practice_ready(Ok(json!({"ok":true}))), Ok(()));
+        for (reason, kind) in [
+            ("occupied", "未替换"),
+            ("unknown", "无法核实"),
+            ("front", "窗口"),
+            ("identity", "设备组"),
+            ("watch", "设备变化通知"),
+            ("window", "创建"),
+            ("registration", "本轮"),
+            ("timer", "计时器"),
+        ] {
+            assert!(
+                practice_ready(Ok(json!({"ok":false,"reason":reason})))
+                    .is_err_and(|s| s.contains(kind))
+            );
+        }
+        for reply in [
+            Err("private"),
+            Ok(json!({"ok":true,"reason":"occupied"})),
+            Ok(json!({"ok":"true"})),
+            Ok(json!({"ok":false,"reason":"private"})),
+            Ok(json!({"ok":false,"reason":"occupied","details":"private"})),
+        ] {
+            assert_eq!(practice_ready(reply), Err("未确认本次验键，已停止观察"));
+        }
+    }
+
+    #[test]
+    fn a_refusal_never_hides_a_failed_release() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("mote-slot-{}", local_ref()?));
+        let s = Session::new(Store::open(&dir)?, true)?;
+        for released in [true, false] {
+            let mut keys = Keys::default();
+            let why = practice_ready(Ok(json!({"ok":false,"reason":"occupied"})));
+            let result = keys.start_result(&s, sample_counter(&s)?, why, None, || released);
+            assert_eq!(
+                result,
+                Err(if released {
+                    why.err().ok_or("fixture")?
+                } else {
+                    "未确认停止，请退出轻遥"
+                })
+            );
+            assert_eq!(keys.release_uncertain, !released);
+            assert!(keys.observer.is_none() && keys.last.is_none());
+        }
+        drop(s);
+        std::fs::remove_dir_all(dir).map_err(|_| "fixture")
+    }
+
+    #[test]
     fn native_success_followed_by_discard_must_release_before_reply() -> Result<()> {
         let path = std::env::temp_dir().join(format!("mote-cancel-start-{}", local_ref()?));
         let s = Session::new(Store::open(&path)?, true)?;
@@ -801,10 +883,16 @@ mod tests {
                 false
             ));
             let mut calls = 0;
-            let result = keys.start_result(&s, sample_counter(&s)?, ready, Some(&gate), || {
-                calls += 1;
-                released
-            });
+            let result = keys.start_result(
+                &s,
+                sample_counter(&s)?,
+                ready.then_some(()).ok_or("fixture"),
+                Some(&gate),
+                || {
+                    calls += 1;
+                    released
+                },
+            );
             assert!(result.is_err());
             assert_eq!(calls, 1);
             assert_eq!(keys.release_uncertain, !released);
@@ -1024,7 +1112,7 @@ mod tests {
         keys.finish(&s, sample_counter(&s)?, "sample", Completion::Verified);
         let deadline = keys.counts_deadline();
         assert!(
-            keys.start_result(&s, another(&s)?, false, None, || true)
+            keys.start_result(&s, another(&s)?, Err("fixture"), None, || true)
                 .is_err()
         );
         assert!(keys.observer.is_none() && !keys.release_uncertain);
@@ -1036,7 +1124,7 @@ mod tests {
         assert!(keys.report(&s, &request).is_ok());
         s.end_view();
         assert!(
-            keys.start_result(&s, another(&s)?, false, None, || true)
+            keys.start_result(&s, another(&s)?, Err("fixture"), None, || true)
                 .is_err()
         );
         assert!(keys.last.is_none());
@@ -1044,7 +1132,7 @@ mod tests {
         keys.finish(&s, sample_counter(&s)?, "sample", Completion::Verified);
         keys.last.as_mut().ok_or("fixture")?.expires = Instant::now();
         assert!(
-            keys.start_result(&s, another(&s)?, false, None, || true)
+            keys.start_result(&s, another(&s)?, Err("fixture"), None, || true)
                 .is_err()
         );
         assert!(keys.last.is_none());
@@ -1055,7 +1143,7 @@ mod tests {
             json!({"type":"practice_start","run":43,"confirmed":true,"inventory":"1","seq":1});
         gate.incoming(&start, true);
         assert!(gate.admit(&start, true));
-        let next = keys.start_result(&s, another(&s)?, true, Some(&gate), || {
+        let next = keys.start_result(&s, another(&s)?, Ok(()), Some(&gate), || {
             panic!("unexpected release")
         })?;
         assert!(keys.last.is_none() && keys.matches(43));
@@ -1064,7 +1152,7 @@ mod tests {
         let current = keys.observer.take().ok_or("practice")?;
         keys.finish(&s, current, "sample", Completion::Verified);
         assert!(
-            keys.start_result(&s, another(&s)?, false, None, || false)
+            keys.start_result(&s, another(&s)?, Err("fixture"), None, || false)
                 .is_err()
         );
         assert!(keys.last.is_none() && keys.release_uncertain && keys.observer.is_none());

@@ -727,7 +727,6 @@ fn verify_bridge() -> Result<()> {
             return Err("未开始的验键不应产生可复查结果");
         }
     }
-    #[cfg(target_os = "macos")]
     if crate::session::native(json!({"type":"practiceIdentityTest"}))?["ok"] != true {
         return Err("验键身份自测未通过");
     }
@@ -1004,6 +1003,8 @@ pub fn launch() -> Result<()> {
         }
         let _ = native.send_event(Message::Native(event, received));
     });
+    #[cfg(windows)]
+    crate::raw_input::configure(&event_loop, testing)?;
     if testing {
         verify_bridge()?;
         if !crate::session::native(json!({"type":"foreground"}))?["active"].is_boolean() {
@@ -1527,6 +1528,11 @@ pub fn launch() -> Result<()> {
                 trace.note(Phase::IpcDispatched);
                 let ready=testing&&request["type"]=="mounted"&&request["ready"]==true;
                 if ready {
+                    #[cfg(windows)]
+                    if crate::raw_input::verify_idle().is_err(){
+                        eprintln!("Raw Input self-test: keyboard slot unavailable after view initialization");
+                        *flow=ControlFlow::ExitWithCode(1);return;
+                    }
                     // The event itself may have taken us past the original cutoff.
                     if expired(){*flow=ControlFlow::ExitWithCode(1);return;}
                     trace.note(Phase::Mounted);

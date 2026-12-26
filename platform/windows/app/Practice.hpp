@@ -9,6 +9,7 @@ struct State {
     std::wstring epoch;
     Emitter emit{};
     ULONGLONG deadline{};
+    bool installed{};
 };
 static State session{};
 static const wchar_t* candidate(USHORT vk){
@@ -23,37 +24,118 @@ static const wchar_t* candidate(USHORT vk){
         default:return nullptr;
     }
 }
-enum class Registration{Available,Own,Other,Unknown};
+enum class Registration{Available,Own,OwnUnexpected,Other,Unknown};
 static bool releaseUncertain=false;
 // Retain at most one clean expiry until the matching host stop is received.
 static std::wstring expiredEpoch;
-static Registration registered(HWND window){
-    UINT count=0;
-    if(GetRegisteredRawInputDevices(nullptr,&count,sizeof(RAWINPUTDEVICE))!=0||count>1024)return Registration::Unknown;
-    if(count==0)return Registration::Available;
-    std::vector<RAWINPUTDEVICE> items(count);
-    const UINT n=GetRegisteredRawInputDevices(items.data(),&count,sizeof(RAWINPUTDEVICE));
-    if(n==UINT(-1)||n>items.size())return Registration::Unknown;
-    for(UINT i=0;i<n;++i){
-        if(items[i].usUsagePage==1&&(items[i].usUsage==6||items[i].usUsage==0))
-            return window && window==items[i].hwndTarget && items[i].usUsage==6 ? Registration::Own:Registration::Other;
+// Registration is per process. Query into an actual bounded buffer:
+// a null buffer may report ERROR_INSUFFICIENT_BUFFER even on a size query.
+static Registration classify(const RAWINPUTDEVICE* items,UINT count,HWND window){
+    Registration result=Registration::Available;
+    for(UINT i=0;i<count;++i){
+        const auto& item=items[i];
+        if(item.usUsagePage!=1||(item.usUsage!=6&&item.usUsage!=0))continue;
+        if(result!=Registration::Available)return Registration::Unknown;
+        if(window && item.hwndTarget==window && item.usUsage==6){
+            // This Windows build can omit DEVNOTIFY on readback. Both
+            // forms are foreground only. No other flag is acceptable.
+            result=(item.dwFlags==0||item.dwFlags==RIDEV_DEVNOTIFY)
+                ?Registration::Own:Registration::OwnUnexpected;
+        }else result=Registration::Other;
     }
-    return Registration::Available;
+    return result;
 }
-static bool stop(const wchar_t* reason=nullptr,bool timedOut=false) noexcept{
+static Registration registered(HWND window){
+    std::array<RAWINPUTDEVICE,1024> items;
+    UINT capacity=static_cast<UINT>(items.size());
+    const UINT got=GetRegisteredRawInputDevices(items.data(),&capacity,sizeof(RAWINPUTDEVICE));
+    if(got==UINT(-1)||got>items.size())return Registration::Unknown;
+    return classify(items.data(),got,window);
+}
+// A usable observation and the duty to clean up are different questions.
+// Remove only an entry we installed on this exact private window. Never
+// issue REMOVE on an ambiguous table or another component's registration.
+template<class Remove,class Read>
+static bool retire(bool installed,Registration before,Remove remove,Read read){
+    if(!installed)return true;
+    if(before==Registration::Unknown)return false;
+    if(before==Registration::Available||before==Registration::Other)return true;
+    return remove() && read()==Registration::Available;
+}
+static JsonObject slot(){
+    const auto current=registered(nullptr);
+    if(current==Registration::Unknown)return error(L"无法确认当前程序的输入登记");
+    JsonObject data;
+    data.SetNamedValue(L"available",JsonValue::CreateBooleanValue(current==Registration::Available));
+    return data;
+}
+static bool registrationTest(){
+    // No real registration, device list or keyboard events in this check.
+    int own{},other{};
+    auto owner=reinterpret_cast<HWND>(&own);
+    auto peer=reinterpret_cast<HWND>(&other);
+    const RAWINPUTDEVICE mouse{1,2,RIDEV_DEVNOTIFY,peer};
+    const RAWINPUTDEVICE keyboard{1,6,RIDEV_DEVNOTIFY,owner};
+    const RAWINPUTDEVICE foreign{1,6,RIDEV_DEVNOTIFY,peer};
+    const RAWINPUTDEVICE noTarget{1,6,0,nullptr};
+    const RAWINPUTDEVICE entirePage{1,0,RIDEV_PAGEONLY,peer};
+    const RAWINPUTDEVICE plain{1,6,0,owner};
+    const RAWINPUTDEVICE wrongFlags{1,6,RIDEV_INPUTSINK,owner};
+    const RAWINPUTDEVICE noLegacy{1,6,RIDEV_NOLEGACY|RIDEV_DEVNOTIFY,owner};
+    const RAWINPUTDEVICE forward[]={mouse,keyboard,foreign};
+    const RAWINPUTDEVICE reverse[]={entirePage,keyboard};
+    const RAWINPUTDEVICE duplicate[]={plain,keyboard};
+    int removals=0,reads=0;
+    const auto remove=[&]{++removals;return true;};
+    const auto empty=[&]{++reads;return Registration::Available;};
+    return classify(nullptr,0,nullptr)==Registration::Available&&
+        classify(&mouse,1,nullptr)==Registration::Available&&
+        classify(&keyboard,1,nullptr)==Registration::Other&&
+        classify(&foreign,1,owner)==Registration::Other&&
+        classify(&noTarget,1,nullptr)==Registration::Other&&
+        classify(&entirePage,1,owner)==Registration::Other&&
+        classify(&plain,1,owner)==Registration::Own&&
+        classify(&plain,1,peer)==Registration::Other&&
+        classify(&wrongFlags,1,owner)==Registration::OwnUnexpected&&
+        classify(&noLegacy,1,owner)==Registration::OwnUnexpected&&
+        classify(duplicate,2,owner)==Registration::Unknown&&
+        classify(forward,2,owner)==Registration::Own&&
+        classify(forward,3,owner)==Registration::Unknown&&
+        classify(reverse,2,owner)==Registration::Unknown&&
+        retire(false,Registration::Own,remove,empty)&&
+        retire(true,Registration::Other,remove,empty)&&
+        retire(true,Registration::Available,remove,empty)&&
+        !retire(true,Registration::Unknown,remove,empty)&&
+        removals==0&&reads==0&&
+        retire(true,classify(&plain,1,owner),remove,empty)&&
+        retire(true,Registration::OwnUnexpected,remove,empty)&&
+        !retire(true,Registration::Own,[]{return false;},empty)&&
+        removals==2&&reads==2&&
+        !retire(true,Registration::Own,remove,[]{return Registration::Own;})&&
+        !retire(true,Registration::Own,remove,[]{return Registration::Unknown;})&&
+        removals==4;
+}
+static JsonObject refused(const wchar_t* reason){
+    JsonObject result;
+    result.SetNamedValue(L"ok",JsonValue::CreateBooleanValue(false));
+    put(result,L"reason",reason);
+    return result;
+}
+static bool stop(const wchar_t* reason=nullptr,bool timedOut=false,bool* continuous=nullptr) noexcept{
     State old=std::move(session);
     session=State{};
     if(!old.window)return !releaseUncertain;
     KillTimer(old.window,1);
     try{
-        const auto ownership=registered(old.window);
-        if(ownership==Registration::Own){
-            RAWINPUTDEVICE remove{1,6,RIDEV_REMOVE,nullptr};
-            if(!RegisterRawInputDevices(&remove,1,sizeof(remove)))releaseUncertain=true;
-        }else{
+        const auto ownership=old.installed?registered(old.window):Registration::Available;
+        if(ownership!=Registration::Own){
             timedOut=false;
-            if(ownership==Registration::Unknown)releaseUncertain=true;
+            if(continuous)*continuous=false;
         }
+        if(!retire(old.installed,ownership,[]{
+            RAWINPUTDEVICE remove{1,6,RIDEV_REMOVE,nullptr};
+            return RegisterRawInputDevices(&remove,1,sizeof(remove))!=FALSE;
+        },[&]{return registered(old.window);}))releaseUncertain=true;
     }catch(...){releaseUncertain=true;}
     if(!DestroyWindow(old.window))releaseUncertain=true;
     if(releaseUncertain)reason=L"未确认释放，请退出轻遥";
@@ -70,7 +152,8 @@ static bool stop(const wchar_t* reason=nullptr,bool timedOut=false) noexcept{
     return !releaseUncertain;
 }
 static bool same(){
-    if(!session.window||GetForegroundWindow()!=session.owner||!isFront())
+    if(!session.window||!session.installed||!ms_compact::inventoryReady(session.emit)||
+       GetForegroundWindow()!=session.owner||!isFront())
         return false;
     GUID current{};HANDLE found{};
     return mote_ble::uniqueKeyboard(current,&found) && found==session.device &&
@@ -83,7 +166,7 @@ static JsonObject finishObservation(std::wstring_view epoch){
             valid=session.window ? epoch==session.epoch && same() : epoch==expiredEpoch && isFront();
         }
     }catch(...){valid=false;}
-    const bool released=stop();
+    const bool released=stop(nullptr,false,&valid);
     expiredEpoch.clear();
     if(!released)return error(L"未确认释放，请退出轻遥");
     auto reply=done();
@@ -131,18 +214,40 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM w,LPARAM l) noexcept{
 }
 static JsonObject start(std::wstring epoch,Emitter emit){
     HANDLE keyboard{};GUID container{};
-    if(!emit || !isFront() || epoch.empty() || session.window || releaseUncertain || registered(nullptr)!=Registration::Available
-       || !mote_ble::uniqueKeyboard(container,&keyboard))return error(L"无法识别唯一的前台遥控器");
+    if(!emit||!isFront()||epoch.empty()||session.window||releaseUncertain)return refused(L"front");
+    // A successful DEVNOTIFY request is mandatory. Never infer delivery
+    // of device changes from the flags echoed by a query.
+    if(!ms_compact::inventoryReady(emit))return refused(L"watch");
+    const HWND owner=GetForegroundWindow();
+    const auto slotState=registered(nullptr);
+    if(slotState==Registration::Unknown)return refused(L"unknown");
+    if(slotState!=Registration::Available)return refused(L"occupied");
+    if(!mote_ble::uniqueKeyboard(container,&keyboard))return refused(L"identity");
     WNDCLASSW wc{};wc.lpfnWndProc=proc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=className;
-    if(!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return error(L"无法初始化观察窗口");
-    HWND owner=GetForegroundWindow();
+    if(!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return refused(L"window");
     auto wnd=CreateWindowExW(0,className,L"",0,0,0,0,0,HWND_MESSAGE,nullptr,wc.hInstance,nullptr);
-    if(!wnd)return error(L"无法创建观察窗口");
+    if(!wnd)return refused(L"window");
+    // Device lookup and window creation can outlive the initial check.
+    // Never call stop() on a registration we have not made.
+    const auto current=registered(nullptr);
+    if(current!=Registration::Available||!isFront()||GetForegroundWindow()!=owner){
+        if(!DestroyWindow(wnd))releaseUncertain=true;
+        if(current==Registration::Unknown)return refused(L"unknown");
+        if(current!=Registration::Available)return refused(L"occupied");
+        return refused(L"front");
+    }
     expiredEpoch.clear();
     session=State{wnd,owner,keyboard,container,std::move(epoch),emit,GetTickCount64()+60000};
     RAWINPUTDEVICE device{1,6,RIDEV_DEVNOTIFY,wnd};
-    if(!RegisterRawInputDevices(&device,1,sizeof(device))||!SetTimer(wnd,1,700,nullptr)){
-        stop();return error(L"无法开始观察");
+    session.installed=RegisterRawInputDevices(&device,1,sizeof(device))!=FALSE;
+    if(!session.installed||registered(wnd)!=Registration::Own){
+        stop();return refused(L"registration");
+    }
+    if(!isFront()||GetForegroundWindow()!=owner){
+        stop();return refused(L"front");
+    }
+    if(!SetTimer(wnd,1,700,nullptr)){
+        stop();return refused(L"timer");
     }
     return done();
 }

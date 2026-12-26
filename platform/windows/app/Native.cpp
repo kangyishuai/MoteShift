@@ -319,13 +319,13 @@ JsonObject devices() {
 }
 
 #include "Voice.hpp"
-#include "Practice.hpp"
 #include "Launcher.hpp"
 #include "Players.hpp"
 #include "WindowShare.hpp"
 #include "Pointer.hpp"
 #include "WindowLife.hpp"
 #include "Compact.hpp"
+#include "Practice.hpp"
 #include "Switcher.hpp"
 
 namespace {
@@ -383,6 +383,8 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
     if(kind==L"chooseApp"||kind==L"openLocalApp"||kind==L"openSite")return launchers::run(request);
     if(kind==L"playerList"||kind==L"playerCommand"||kind==L"playerStop")return ms_players::handle(request,callback);
     if(kind==L"pointer")return ms_point::action(request,callback);
+    if(kind==L"practiceSlot")return mote_practice::slot();
+    if(kind==L"practiceIdentityTest")return mote_practice::registrationTest()?done():error(L"验键登记自测未通过");
     if(kind==L"practiceStart")return mote_practice::start(std::wstring(request.GetNamedString(L"epoch")),callback);
     if(kind==L"practiceStop")return mote_practice::finishObservation(request.GetNamedString(L"epoch",L""));
     if(kind==L"ping") return signalTest()?done():error(L"解码检查失败");
