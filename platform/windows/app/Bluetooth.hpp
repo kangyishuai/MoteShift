@@ -77,7 +77,8 @@ struct StreamState {
     Stage stage=Stage::Negotiating;
     std::mutex guard;
     std::condition_variable wake;
-    Clock::time_point readyUntil{};
+    Clock::time_point readyUntil{},queryAt{};
+    MSVoiceFormat format=MSFormatIdle;
     std::shared_ptr<Recording> recording;
     Signal decoder{};
     MSLevelMeter meter{};
@@ -98,10 +99,10 @@ struct StreamState {
             if(!valid()){recording->revoke();return;}
             auto now=Clock::now();
             if(control) {
-                if (b[0]==11 && stage==Stage::Negotiating) {
-                    if(b.size()<9 || b[1]!=1 || b[2]!=0 || (b[3]!=2&&b[3]!=3) || b[4]!=3 || b[5] || b[6]!=120){
-                        reject();return;
-                    }
+                if(b[0]==11 && (stage==Stage::Negotiating||stage==Stage::Offer)){
+                    const auto action=ms_format_receive(&format,b.data(),b.size(),received>=queryAt);
+                    if(action==MSFormatDuplicate)return;
+                    if(action!=MSFormatEnableAudio){reject();return;}
                     stage=Stage::Offer;
                 }else if (b[0]==4){
                     if(stage!=Stage::Ready || now>=readyUntil || b.size()<4 || b[1]!=3 || b[2]!=2 || !b[3] || b[3]>128){
@@ -259,6 +260,7 @@ struct Teardown {
     mote_check::Cleanup cleanup;
     std::shared_ptr<StreamState> report;
     mote_check::Checkpoint checkpoint=mote_check::Checkpoint::Group;
+    MSVoiceFormat format=MSFormatIdle;
 };
 
 inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID container,Teardown& end) {
@@ -366,9 +368,24 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
         const std::array<uint8_t,6> offer{10,1,0,0,3,3};
         auto packet=CryptographicBuffer::CreateFromByteArray(offer);
         GattCommunicationStatus sent;
-        try{sent=bounded(tx.WriteValueAsync(packet,GattWriteOption::WriteWithoutResponse));}
-        catch(...){end.cleanup.fail();throw;}
-        if(sent!=GattCommunicationStatus::Success)throw std::runtime_error("offer");
+        // Only admit responses that arrived after WinRT returned the
+        // operation. A synchronous early reply is ambiguous. Always await
+        // this one write outside the lock, including after cancellation.
+        check();
+        try{
+            auto write=tx.WriteValueAsync(packet,GattWriteOption::WriteWithoutResponse);
+            const auto issued=Clock::now();
+            {
+                std::lock_guard<std::mutex> lock(state->guard);
+                state->queryAt=issued;
+                if(state->valid()&&!ms_format_begin(&state->format,true))state->reject();
+            }
+            sent=bounded(write);
+        }catch(...){end.cleanup.fail();throw;}
+        if(sent!=GattCommunicationStatus::Success){
+            end.format=MSFormatWrite;
+            throw std::runtime_error("offer");
+        }
         auto deadline=Clock::now()+seconds(10);
         while(op->active() && !op->cancelled &&
               device.ConnectionStatus()==BluetoothConnectionStatus::Connected) {
@@ -382,20 +399,23 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
                     if(now-state->stopped>=milliseconds(80)){ok=op->checking||state->decoder.peak>0;break;}
                 }else if(state->stage==StreamState::Stage::Active){
                     if(now-state->started>=seconds(op->checking?6:65))break;
-                }else if(now>=deadline)break;
+                }else if(now>=deadline){
+                    if(state->stage==StreamState::Stage::Negotiating)ms_format_expire(&state->format);
+                    break;
+                }
                 if(state->stage==StreamState::Stage::Offer) enable=true;
             }
             if(enable){
-                if(!same())break;
+                if(!same()||Clock::now()>=deadline)break;
                 end.checkpoint=mote_check::Checkpoint::Audio;
                 frames=audio.ValueChanged([state](const GattCharacteristic&,const GattValueChangedEventArgs& a){
                     auto received=Clock::now();
                     state->notification(false,a.CharacteristicValue(),received);
                 });
                 audioHook=true;
-                if(!subscribe(audio)||!same())break;
+                if(op->cancelled||!subscribe(audio)||!same())break;
                 std::lock_guard<std::mutex> lock(state->guard);
-                if(!state->valid())break;
+                if(!state->valid()||!ms_format_accepted(state->format))break;
                 state->stage=StreamState::Stage::Ready;
                 deadline=(op->holdSeconds>45?op->armedAt:Clock::now())+seconds(op->holdSeconds);
                 if(Clock::now()>=deadline)break;
@@ -419,6 +439,13 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
         std::lock_guard<std::mutex> lock(state->guard);
         ok=ok && state->valid();
         stream=state->serial;
+        if(end.format==MSFormatIdle&&ms_format_issue(state->format)){
+            end.format=state->format;
+            if((end.checkpoint==mote_check::Checkpoint::Control&&state->format==MSFormatEarly)||
+               (end.checkpoint==mote_check::Checkpoint::Audio&&
+                (state->format==MSFormatConflict||state->format==MSFormatEarly)))
+                end.checkpoint=mote_check::Checkpoint::Format;
+        }
         if(state->stage==StreamState::Stage::Active||state->stage==StreamState::Stage::Ending)
             end.checkpoint=mote_check::Checkpoint::Stream;
         state->stage=StreamState::Stage::Closed;
@@ -539,7 +566,7 @@ inline fire_and_forget start(std::shared_ptr<Recording> op){
                 op->abort(L"无法确认试音停止，请退出轻遥");
             }else if(end.report&&returned){
                 finishCheck(*end.report);
-            }else op->abort(L"已取消或未确认遥控器状态",end.checkpoint);
+            }else op->abort(L"已取消或未确认遥控器状态",end.checkpoint,end.format);
         }else if(!returned)op->abort(L"未能核对同一台遥控器，未启动语音");
     }catch(...){
         op->revoke();op->erase();op->finished=true;

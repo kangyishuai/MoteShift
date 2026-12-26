@@ -367,7 +367,7 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
         JsonObject profile;profile.SetNamedValue(L"activeRender",JsonValue::CreateBooleanValue(true));
         return profile;
     }
-    if(kind==L"soundcheckTest")return ms_meter_test() && mote_check::releaseTest()?done():error(L"试音检查失败");
+    if(kind==L"soundcheckTest")return ms_meter_test() && ms_format_test() && mote_check::releaseTest()?done():error(L"试音检查失败");
     if(kind==L"batteryTest")return ms_battery_test()?done():error(L"电量自测失败");
     if(kind==L"reportTest")return reportTest(request,check);
     if(kind==L"guardTest"){
