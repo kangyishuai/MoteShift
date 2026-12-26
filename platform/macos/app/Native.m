@@ -394,6 +394,7 @@ static NSDictionary *fileSheet(NSDictionary *request,BOOL save,PermitCheck check
 
 static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     NSString *cmd=r[@"type"];
+    if([cmd isEqual:@"ordinaryCheckHost"])return @{@"ordinary":msFlag(getuid()!=0 && geteuid()==getuid())};
     if([cmd isEqual:@"pickUpdate"]){
         NSOpenPanel *picker=[NSOpenPanel openPanel];
         picker.canChooseFiles=YES;

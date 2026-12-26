@@ -768,6 +768,9 @@ fn verify_bridge() -> Result<()> {
             return Err("未开始的验键不应产生可复查结果");
         }
     }
+    if !crate::session::native(json!({"type":"ordinaryCheckHost"}))?["ordinary"].is_boolean() {
+        return Err("普通权限检查未返回明确结果");
+    }
     if crate::session::native(json!({"type":"practiceIdentityTest"}))?["ok"] != true {
         return Err("验键身份自测未通过");
     }

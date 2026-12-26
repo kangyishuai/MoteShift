@@ -331,6 +331,14 @@ JsonObject devices() {
 namespace {
 JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check) {
     auto kind=request.GetNamedString(L"type");
+    if(kind==L"ordinaryCheckHost"){
+        DWORD session=0;
+        const bool allowed=ProcessIdToSessionId(GetCurrentProcessId(),&session)&&session!=0&&
+                           ordinaryProcess(GetCurrentProcess());
+        JsonObject reply;
+        reply.SetNamedValue(L"ordinary",JsonValue::CreateBooleanValue(allowed));
+        return reply;
+    }
     if(kind==L"pickUpdate"){
         std::array<wchar_t,32768> name{};
         OPENFILENAMEW dialog{};
