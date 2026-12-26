@@ -26,7 +26,7 @@ def workspace_environment(root: Path) -> dict[str, str]:
 
 
 def remove_launch_root(root: Path, original: os.stat_result) -> None:
-    """Wait only for a Windows sharing violation in our retired workspace."""
+    """Only the temporary directory gets retries, never the self-test."""
     delays = (0.05, 0.1, 0.2, 0.4, 0.8, 1.0, 1.5)
     for attempt in range(len(delays) + 1):
         try:
@@ -40,7 +40,13 @@ def remove_launch_root(root: Path, original: os.stat_result) -> None:
             shutil.rmtree(root)
             return
         except OSError as error:
-            if getattr(error, "winerror", None) != 32 or attempt == len(delays):
+            code = getattr(error, "winerror", None)
+            # WebView2 can still rotate its temporary files while exiting.
+            # Before Python 3.13 rmtree also propagates missing descendants.
+            path = Path(os.fsdecode(error.filename)) if error.filename else None
+            rotation = (code in (2, 3, 145) and path is not None and ".." not in path.parts
+                        and path.is_relative_to(root / "temporary"))
+            if attempt == len(delays) or (code != 32 and not rotation):
                 raise
             time.sleep(delays[attempt])
 

@@ -97,6 +97,50 @@ class DesktopBuildTests(unittest.TestCase):
                 self.assertEqual(delay.called, number == 32)
                 self.assertLessEqual(sum(c.args[0] for c in delay.call_args_list), 5)
 
+    def test_windows_runtime_can_retire_or_replace_its_own_temporary_files(self):
+        for number in (2, 3, 145):
+            with self.subTest(number=number), tempfile.TemporaryDirectory() as raw:
+                root = Path(raw) / "trial"
+                runtime = root / "temporary/WebView2"
+                runtime.mkdir(parents=True)
+                stamp = root.lstat()
+                changed = runtime / "rolling.tmp"
+                changed.write_bytes(b"synthetic")
+                calls = []
+                remove = build_desktop.dev_env.shutil.rmtree
+                def late_exit(path):
+                    calls.append(path)
+                    if len(calls) == 1:
+                        changed.unlink()
+                        if number == 145:
+                            (runtime / "new.tmp").touch()
+                            error = OSError(39, "not empty", str(runtime))
+                        else:
+                            error = FileNotFoundError(2, "already removed", str(changed))
+                        error.winerror = number
+                        raise error
+                    return remove(path)
+                with patch.object(build_desktop.dev_env.shutil, "rmtree", side_effect=late_exit), \
+                        patch.object(build_desktop.dev_env.time, "sleep") as wait:
+                    build_desktop.dev_env.remove_launch_root(root, stamp)
+                self.assertEqual(calls, [root, root])
+                wait.assert_called_once()
+                self.assertFalse(root.exists())
+
+    def test_missing_unrelated_file_or_missing_working_file_does_not_trigger_retry(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw) / "trial"
+            root.mkdir()
+            for missing in (root / "working/missing.tmp", root / "temporary/../other.tmp", root.parent / "other.tmp"):
+                error = FileNotFoundError(2, "unexpected missing file", str(missing))
+                error.winerror = 2
+                with self.subTest(missing=missing), \
+                        patch.object(build_desktop.dev_env.shutil, "rmtree", side_effect=error) as remove, \
+                        patch.object(build_desktop.dev_env.time, "sleep") as delay, self.assertRaises(FileNotFoundError):
+                    build_desktop.dev_env.remove_launch_root(root, root.lstat())
+                remove.assert_called_once()
+                delay.assert_not_called()
+
     def test_changed_launch_root_is_never_removed(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw) / "session"
