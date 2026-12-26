@@ -332,6 +332,21 @@ fn browser_directory(workspace: &std::path::Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+// Assemble directly into the one owned document that the WebView needs.
+// Do not make a second owned copy of the script or an intermediate page.
+fn content_from(template: &str, testing: bool) -> Result<String> {
+    let (head, body) = template
+        .split_once("/*MOTE_STYLE*/")
+        .ok_or("页面样式缺失")?;
+    let (middle, tail) = body.split_once("/*MOTE_APP*/").ok_or("页面代码缺失")?;
+    let self_test = if testing {
+        concat!("\n", include_str!("../ui/selftest.js"))
+    } else {
+        ""
+    };
+    Ok([head, CSS, middle, SCRIPT, self_test, tail].concat())
+}
+
 fn open_view(
     target: &EventLoopWindowTarget<Message>,
     proxy: Arc<EventLoopProxy<Message>>,
@@ -374,14 +389,7 @@ fn open_view(
             p.y + (m.height.saturating_sub(w.height) / 2) as i32,
         ));
     }
-    let mut script = SCRIPT.to_string();
-    if testing {
-        script.push('\n');
-        script.push_str(include_str!("../ui/selftest.js"));
-    }
-    let content = HTML
-        .replace("/*MOTE_STYLE*/", CSS)
-        .replace("/*MOTE_APP*/", &script);
+    let content = content_from(HTML, testing)?;
     let observations = Arc::new(crate::keys::ObservationGate::default());
     let stop_run = observations.clone();
     let draft_ingress = Arc::new(crate::media::DraftIngress::default());
@@ -2402,6 +2410,34 @@ pub fn launch() -> Result<()> {
 #[cfg(test)]
 mod local_settings_tests {
     use super::*;
+    #[test]
+    fn the_embedded_page_is_byte_identical_in_both_modes() -> Result<()> {
+        assert_eq!(HTML.matches("/*MOTE_STYLE*/").count(), 1);
+        assert_eq!(HTML.matches("/*MOTE_APP*/").count(), 1);
+        for testing in [false, true] {
+            let mut script = SCRIPT.to_string();
+            if testing {
+                script.push('\n');
+                script.push_str(include_str!("../ui/selftest.js"));
+            }
+            let expected = HTML
+                .replace("/*MOTE_STYLE*/", CSS)
+                .replace("/*MOTE_APP*/", &script);
+            let page = content_from(HTML, testing)?;
+            assert!(page == expected);
+            assert_eq!(page.contains("async function checkLocalView()"), testing);
+        }
+        for broken in [
+            "",
+            "/*MOTE_STYLE*/",
+            "/*MOTE_APP*/",
+            "/*MOTE_APP*//*MOTE_STYLE*/",
+        ] {
+            assert!(content_from(broken, false).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn windows_document_is_bound_to_one_view_even_after_a_reload() {
         const APP: &str = "https://moteshift.localhost/index.html";
