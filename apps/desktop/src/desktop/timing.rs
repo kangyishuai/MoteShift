@@ -30,6 +30,12 @@ pub(super) enum Phase {
     LoadFinished,
     IpcReceived,
     IpcDispatched,
+    FirstSave,
+    SaveAccepted,
+    SaveRefused,
+    ReplyQueued,
+    QueueFailed,
+    DictionarySample,
     Mounted,
     OpeningFailed,
     TimedOut,
@@ -64,10 +70,20 @@ impl Trace {
     }
 
     pub(super) fn note(&self, phase: Phase) {
-        if let Some(start) = self.first(phase) {
-            let elapsed_ms = start.elapsed().as_millis();
-            eprintln!("Hidden view timing stage={phase:?} elapsed_ms={elapsed_ms}");
-        }
+        self.record(phase);
+    }
+
+    fn record(&self, phase: Phase) -> bool {
+        let Some(start) = self.first(phase) else {
+            return false;
+        };
+        let elapsed_ms = start.elapsed().as_millis();
+        eprintln!("Hidden view timing stage={phase:?} elapsed_ms={elapsed_ms}");
+        true
+    }
+
+    pub(super) fn begin_save(&self) -> bool {
+        self.record(Phase::FirstSave)
     }
 }
 
@@ -116,6 +132,25 @@ mod tests {
         assert_eq!(trace.first(Phase::IpcDispatched), Some(at));
         assert_eq!(callback.first(Phase::IpcDispatched), None);
         assert_eq!(callback.first(Phase::OpeningFailed), Some(at));
+    }
+
+    #[test]
+    fn only_one_synthetic_save_can_own_the_reply_timing() {
+        let now = Instant::now();
+        for mode in [
+            None,
+            Some("--window-test"),
+            Some("--resident-test"),
+            Some("--cycle-test"),
+        ] {
+            assert!(!Trace::new(mode, now).begin_save());
+        }
+        let trace = Trace::new(Some("--self-test"), now);
+        assert!(trace.begin_save());
+        assert!(!trace.clone().begin_save());
+        assert_eq!(trace.first(Phase::SaveAccepted), Some(now));
+        assert_eq!(trace.first(Phase::ReplyQueued), Some(now));
+        assert_eq!(trace.first(Phase::ReplyQueued), None);
     }
 
     #[test]

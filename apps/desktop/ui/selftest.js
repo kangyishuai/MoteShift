@@ -1,10 +1,36 @@
 // Loaded only by --self-test, in an isolated database and invisible WebView.
 // Use the real IPC, DOM renderer and callback path with synthetic text.
+class CheckFailure extends Error {}
+function offlineReason(issue){
+    if(issue instanceof BridgeFailure){
+        if(!['timeout','refused'].includes(issue.kind)||!Number.isSafeInteger(issue.id)||issue.id<=0)return 'ipc';
+        return 'ipc-'+issue.kind+'-'+issue.id;
+    }
+    return issue instanceof CheckFailure&&/^[a-zA-Z0-9_-]{1,63}$/.test(issue.message)?issue.message:'ipc';
+}
 async function checkLocalView(){
-    const check=(ok,step)=>{if(!ok)throw Error(step);};
-    async function denied(method,params={}){
-        try{await api(method,params);}catch{return;}
-        throw Error('unexpected-'+method);
+    const check=(ok,step)=>{if(!ok)throw new CheckFailure(step);};
+    async function denied(method,params={},request=api){
+        try{await request(method,params);}catch(e){
+            if(e instanceof BridgeFailure&&e.kind==='refused')return;
+            throw e;
+        }
+        throw new CheckFailure('unexpected-'+method);
+    }
+    // A rejected Promise alone is not a verified refusal. No IPC is sent
+    // by these fixtures and the normal sequence numbers remain unchanged.
+    const timeout=new BridgeFailure('timeout',18,'fixture');
+    const rejected=new BridgeFailure('refused',15,'fixture');
+    await denied('fake',{},async()=>{throw rejected;});
+    check(offlineReason(timeout)==='ipc-timeout-18'&&offlineReason(rejected)==='ipc-refused-15',
+        'fixed-ipc-labels');
+    check(offlineReason(Error('private'))==='ipc'&&offlineReason(new CheckFailure('invalid detail'))==='ipc'&&
+        offlineReason(new CheckFailure('dictionary-json'))==='dictionary-json'&&
+        offlineReason(new BridgeFailure('detail',19,'hidden'))==='ipc','fixed-error-labels');
+    for(const issue of [timeout,Error('local transport')]){
+        let caught;
+        try{await denied('fake',{},async()=>{throw issue;});}catch(e){caught=e;}
+        check(caught===issue,'no-false-refusal');
     }
     check(!state.capture&&state.draft===''&&state.preferences.boundary==='local','initial');
     for(const key of Object.keys(pages)){
