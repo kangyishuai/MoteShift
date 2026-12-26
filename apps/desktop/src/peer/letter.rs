@@ -237,6 +237,11 @@ impl Peer {
         })();
         self.cancel.dismiss_letter(&choice.token);
         decision?;
+        if matches!(self.pickup, pickup::State::Inbox) {
+            let status = self.status;
+            self.stop(false);
+            self.status = status;
+        }
         Ok(
             json!({"approval":choice.token,"token":choice.item,"take":choice.take,"peer":self.state()}),
         )

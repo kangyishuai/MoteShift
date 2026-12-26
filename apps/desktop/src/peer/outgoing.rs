@@ -28,7 +28,7 @@ impl Interlock {
         &self,
         epoch: u64,
         gate: &Switch,
-        action: impl FnOnce(&mut Option<String>) -> Result<T>,
+        action: impl FnOnce(&mut Live) -> Result<T>,
     ) -> Result<T> {
         let mut live = self.0.lock().map_err(|_| CHANGED)?;
         if live.epoch != epoch
@@ -39,7 +39,7 @@ impl Interlock {
             return Err(CHANGED);
         }
         gate.check()?;
-        action(&mut live.outgoing)
+        action(&mut live)
     }
     pub(super) fn drop_outgoing(&self, token: &str) {
         let mut live = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -62,6 +62,18 @@ impl Peer {
     }
 
     fn destination(&self) -> Result<Destination> {
+        if matches!(self.pickup, pickup::State::Choosing) {
+            if self.scope != Scope::Text || self.selected.is_some() || self.channel.is_some() {
+                return Err(CHANGED);
+            }
+            let mut peer = self.contact()?;
+            peer["pickup"] = json!(true);
+            return Ok(Destination {
+                peer,
+                grants: pickup::TEXT,
+                until: self.gate()?.expires(),
+            });
+        }
         let target = self.selected.as_ref().ok_or(CHANGED)?;
         Ok(Destination {
             peer: self.contact()?,
@@ -86,6 +98,7 @@ impl Peer {
             || s.preferences.boundary < Boundary::Lan
             || r["control"] != self.control
             || r["target"] != d.peer
+            || matches!(self.pickup, pickup::State::Choosing) != (d.peer["pickup"] == true)
             || r["textOnly"] != (self.scope == Scope::Text)
             || !s.inventory.unchanged(s.inventory.stamp())
             || r["inventory"].as_str().and_then(|v| v.parse().ok()) != Some(s.inventory.stamp())
@@ -139,9 +152,9 @@ impl Peer {
             return Err(CHANGED);
         }
         self.clear_outbound();
-        let turn = self.cancel.outbound(self.entered, &generation, |id| {
+        let turn = self.cancel.outbound(self.entered, &generation, |live| {
             let turn = self.outbox.preview().ok_or(BUSY)?;
-            *id = Some(token.clone());
+            live.outgoing = Some(token.clone());
             Ok(turn)
         })?;
         let result = json!({"token":token,"turn":turn.to_string(),"text":text,"proof":proof,
@@ -178,18 +191,20 @@ impl Peer {
             if proof != held.proof || text != held.text || r["reviewed"] != held.text || !active() {
                 return Err(CHANGED);
             }
-            self.cancel.outbound(self.entered, &held.generation, |id| {
-                if id.take_if(|v| v == &held.token).is_none()
-                    || held.expires <= Instant::now()
-                    || !s.inventory.unchanged(s.inventory.stamp())
-                {
-                    return Err(CHANGED);
-                }
-                if !self.outbox.submit(held.turn, r["checkedPrevious"] == true) {
-                    return Err(NEEDS_CHECK);
-                }
-                Ok((held.turn, Command::Draft { text }))
-            })
+            self.cancel
+                .outbound(self.entered, &held.generation, |live| {
+                    if live.outgoing.take_if(|v| v == &held.token).is_none()
+                        || held.expires <= Instant::now()
+                        || !s.inventory.unchanged(s.inventory.stamp())
+                    {
+                        return Err(CHANGED);
+                    }
+                    if !self.outbox.submit(held.turn, r["checkedPrevious"] == true) {
+                        return Err(NEEDS_CHECK);
+                    }
+                    live.holding = matches!(self.pickup, pickup::State::Choosing);
+                    Ok((held.turn, Command::Draft { text }))
+                })
         })();
         self.cancel.drop_outgoing(&held.token);
         self.outbox.decline(held.turn);
@@ -200,9 +215,24 @@ impl Peer {
         if r["type"] == "peer_preview" {
             return self.show_transfer(s, r, &d, || active(s));
         }
+        let pickup = if matches!(self.pickup, pickup::State::Choosing) {
+            let held = self
+                .pending
+                .as_ref()
+                .filter(|v| r["token"] == v.token)
+                .ok_or(CHANGED)?;
+            Some((TextRange::local(s, &r["span"])?, held.expires))
+        } else {
+            None
+        };
         let (turn, cmd) = self.redeem_transfer(s, r, &d, || active(s))?;
         self.same_receiving_route = true;
-        if let Err(e) = self.dispatch(cmd, post, Some(turn)) {
+        let start = if let Some((range, until)) = pickup {
+            self.hold_for_pickup(s, post, turn, cmd, range, until)
+        } else {
+            self.dispatch(cmd, post, Some(turn))
+        };
+        if let Err(e) = start {
             self.outbox.settle(turn, Outcome::NotStarted);
             self.stop(false);
             self.status = "未启动这次传送，请重新核对连接";

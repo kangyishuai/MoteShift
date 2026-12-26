@@ -53,6 +53,118 @@ fn review(p: &mut Peer, s: &Session, d: &Destination, mut r: Value) -> Result<Va
     r["checkedPrevious"] = json!(false);
     Ok(r)
 }
+
+#[test]
+fn pickup_binds_the_precise_range_and_never_releases_it_twice() -> Result<()> {
+    use super::super::pickup::{Notice, State};
+    use std::sync::mpsc;
+    for fault in 0..13 {
+        fixture(|p, s, d| {
+            p.pickup = State::Choosing;
+            d.grants = pickup::TEXT;
+            d.peer["pickup"] = json!(true);
+            assert!(p.show_transfer(s, &request(p, s), d, || true).is_err());
+            let mut req = request(p, s);
+            req["target"] = d.peer.clone();
+            let r = review(p, s, d, req)?;
+            let until = if fault == 7 {
+                Instant::now()
+            } else {
+                p.pending.as_ref().ok_or(CHANGED)?.expires
+            };
+            let range = TextRange::local(s, &r["span"])?;
+            let (turn, cmd) = p.redeem_transfer(s, &r, d, || true)?;
+            let Command::Draft { text } = cmd else {
+                return Err(CHANGED);
+            };
+            p.pickup = State::hold(turn, until, range, s.inventory.stamp(), text);
+            p.sending = true;
+            let (tx, rx) = mpsc::sync_channel(1);
+            let old = Switch::window(Duration::from_secs(20));
+            let (outdated, refused) = mpsc::sync_channel(1);
+            for note in [
+                Notice::Opened(turn),
+                Notice::Provide(turn, outdated),
+                Notice::Collected(Err("late")),
+                Notice::Sent(turn, Ok(Receipt::Stored)),
+            ] {
+                assert!(
+                    p.event(s, Envelope(old.clone(), Event::Pickup(note)))
+                        .is_none()
+                );
+            }
+            assert!(refused.try_recv().is_err() && p.gate().is_ok());
+            p.pickup_notice(s, Notice::Opened(turn + 1));
+            assert_eq!(p.state()["pickup"], "opening");
+            p.pickup_notice(s, Notice::Opened(turn));
+            assert_eq!(p.state()["pickup"], "waiting");
+            assert!(!p.state().to_string().contains("同词"));
+            match fault {
+                0 | 1 => {}
+                2 => {
+                    let old = s.scratch.clone();
+                    s.replace_draft("其他".into(), false)?;
+                    s.replace_draft(old, false)?;
+                }
+                3 => {
+                    s.inventory.changes.announce();
+                }
+                4 => p.cancel.incoming(&json!({"type":"draft"})),
+                5 => p.cancel.incoming(&json!({"type":"peer_stop"})),
+                6 => {
+                    s.store.save(s.revision, &s.preferences)?;
+                }
+                7 => {}
+                8 => s.locked = true,
+                9 => s.view += 1,
+                11 => {
+                    drop(rx);
+                    assert!(p.provide(s, turn, tx, || true).is_err());
+                    p.pickup_notice(s, Notice::Sent(turn, Ok(Receipt::Stored)));
+                    assert!(p.gate.is_none() && !p.outbox.submit(turn, true));
+                    assert_eq!(p.transfer_status()["phase"], "notStarted");
+                    return Ok(());
+                }
+                12 => p.cancel.editor_changed(),
+                _ => {}
+            }
+            let result = p.provide(s, turn, tx, || fault != 10);
+            assert_eq!(result.is_ok(), fault < 2, "fault {fault}");
+            let (late, duplicate) = mpsc::sync_channel(1);
+            assert!(
+                p.provide(s, turn, late, || true).is_err() && duplicate.try_recv().is_err(),
+                "repeat after fault {fault}"
+            );
+            if fault < 2 {
+                assert_eq!(rx.try_recv().map_err(|_| CHANGED)?, "同词");
+                assert!(rx.try_recv().is_err());
+                p.pickup_notice(s, Notice::Sent(turn + 1, Ok(Receipt::Stored)));
+                assert_eq!(p.transfer_status()["phase"], "waiting");
+                if fault == 0 {
+                    p.pickup_notice(s, Notice::Sent(turn, Ok(Receipt::Stored)));
+                } else {
+                    p.stop(false);
+                }
+                assert_eq!(
+                    p.transfer_status()["phase"],
+                    if fault == 0 { "inbox" } else { "unknown" }
+                );
+            } else {
+                assert!(rx.try_recv().is_err());
+                p.stop(false);
+                assert_eq!(p.transfer_status()["phase"], "notStarted");
+            }
+            let final_state = p.transfer_status();
+            p.pickup_notice(s, Notice::Sent(turn, Ok(Receipt::Stored)));
+            assert_eq!(p.transfer_status(), final_state);
+            assert!(!p.outbox.submit(turn, true));
+            assert!(p.gate.is_none() && !p.sending && p.control.is_empty());
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 #[test]
 fn duplicate_words_and_line_endings_leave_neighbors_out_of_the_only_command() -> Result<()> {
     fixture(|p, s, d| {

@@ -10,12 +10,18 @@ function sentSummary(p=peers){
     if(!validTransfer(msg))return '';
     const warn=msg.phase==='unknown';
     const where=msg.here===true?'本次连接':'此前的传送，收件电脑可能不同';
-    const caption=msg.phase==='waiting'?'正在传送文字':where+' · 上次文字传送';
-    return '<div class="spread '+(warn?'alert':'tip')+'" role="status"><span>'+caption+' · '+h(sendPhases[msg.phase])+'</span>'+
+    const pending=msg.phase==='waiting'&&['opening','waiting'].includes(p.pickup);
+    const caption=pending?'上次核对时仍在等待取件':msg.phase==='waiting'?'正在传送文字':where+' · 上次文字传送';
+    return '<div class="spread '+(warn?'alert':'tip')+'" role="status"><span>'+caption+' · '+h(pending?'请以收件结果为准。':sendPhases[msg.phase])+'</span>'+
         (checkingSend||msg.phase==='waiting'?btn('checkSend','重新核对','refresh','chip',checkingSend?.busy?'disabled':''):'')+'</div>';
 }
+function outgoingTarget(p){
+    const target=letterSource(p);
+    return target&&p.pickup==='choose'?{...target,pickup:true}:target;
+}
 function maySend(p=peers){
-    return !!(p.selected?.text&&p.control&&letterSource(p)&&!p.sending&&!checkingSend&&p.transfer?.phase!=='waiting');
+    const allowed=p.pickup?p.pickup==='choose'&&p.textOnly===true&&!p.selected&&!p.receiving:p.selected?.text;
+    return !!(allowed&&p.control&&letterSource(p)&&!p.sending&&!checkingSend&&p.transfer?.phase!=='waiting');
 }
 function reviewedSpan(origin){
     draftReady();
@@ -50,10 +56,10 @@ function draftToPeer(p){
         note+'<div class="actions">'+send+(span?.selected?sendButton(p,'另选全文','all',false):'')+'</div>';
 }
 function mayReview(c,p=peers){
-    if(c!==outgoingView||!maySend(p)||!peerReady()||!document.hasFocus()||document.hidden||
+    if(c!==outgoingView||!maySend(p)||!peerReady()||!peerForeground()||
         !dom.dialog.open||!$('#sendReview')||c.page!==page||c.view!==activeView||c.context!==contextVersion||
         c.devices!==inventoryVersion||c.args.editorView!==state.editorView||p.control!==c.args.control||
-        c.args.textOnly!==p.textOnly||c.until<=performance.now()||!sameOpening(letterSource(p),c.args.target)||
+        c.args.textOnly!==p.textOnly||c.until<=performance.now()||!sameOpening(outgoingTarget(p),c.args.target)||
         !sameOpening(p.transfer??null,c.previous))return false;
     try{return sameOpening(c.args.span,reviewedSpan(c.origin));}catch{return false;}
 }
@@ -74,19 +80,35 @@ function stopTransferReview(c,message){
     if(message&&document.hasFocus()&&!document.hidden)notify(message,true);
 }
 function resetTransferCheck(){
-    clearTimeout(transferPoll?.timer);transferPoll=null;
+    clearTransferTimers();
     cancelTransfer();checkingSend=null;unverifiedSend=null;
+}
+function clearTransferTimers(){
+    for(const timer of transferPoll?.timers||[])clearTimeout(timer);
+    transferPoll=null;
+}
+function transferReads(info){
+    const v=info.transfer;
+    if(!validTransfer(v)||v.phase!=='waiting')return [];
+    if(!['opening','waiting','delivering'].includes(info.pickup))return [7000];
+    // The host rounds remaining seconds down. Read again only after the
+    // latest possible end of the original preview. Never extend on refresh.
+    const seconds=Number.isInteger(info.remaining)&&info.remaining>=0&&info.remaining<=45?info.remaining:45;
+    const finalRead=seconds*1000+1100;
+    return finalRead>8000?[7000,finalRead]:[finalRead];
 }
 function watchTransfer(info){
     const v=info.transfer;
     if(transferPoll&&v?.phase==='waiting'&&v.turn===transferPoll.turn)return;
-    clearTimeout(transferPoll?.timer);transferPoll=null;
-    if(!validTransfer(v)||v.phase!=='waiting')return;
-    const mark=transferPoll={turn:v.turn};
-    mark.timer=setTimeout(()=>{
-        if(transferPoll===mark&&peerReady()&&!document.hidden&&document.hasFocus()&&
-           ['peer','voice'].includes(page)&&!dom.dialog.open)void checkSend();
-    },7000);
+    clearTransferTimers();
+    const times=transferReads(info);
+    if(!times.length)return;
+    const mark=transferPoll={turn:v.turn,timers:[]};
+    const read=()=>{
+        if(transferPoll===mark&&peers.transfer?.turn===mark.turn&&peers.transfer.phase==='waiting'&&
+           peerReady()&&peerForeground()&&['peer','voice'].includes(page)&&!dom.dialog.open)void checkSend();
+    };
+    mark.timers=times.map(delay=>setTimeout(read,delay));
 }
 function paintSendStatus(){
     if(!peerReady()||dom.dialog.open)return;
@@ -115,7 +137,7 @@ function sendDecision(c,offer){
         editorView:c.args.editorView,textOnly:c.args.textOnly,control:c.args.control});
 }
 async function checkSend(){
-    if(!peerReady()||document.hidden||!document.hasFocus())return;
+    if(!peerReady()||!peerForeground())return;
     if(!checkingSend&&peers.transfer?.phase==='waiting')checkingSend={...peers.transfer};
     const op=checkingSend;
     if(!op||op.busy)return;
@@ -134,11 +156,11 @@ async function checkSend(){
     if(document.hasFocus()&&!document.hidden&&!dom.dialog.open)notify('未核实传送结果。请在收件电脑核对，不会自动重发。',true);
 }
 async function sendFromDraft(b){
-    if(outgoingView||dom.dialog.open||!b.isConnected||!maySend()||!peerReady()||document.hidden||!document.hasFocus()||
+    if(outgoingView||dom.dialog.open||!b.isConnected||!maySend()||!peerReady()||!peerForeground()||
         b.dataset.control!==peers.control)return;
     const origin=b.dataset.origin,span=reviewedSpan(origin);
     if(new TextEncoder().encode(span.text).length>16384)throw Error('每次最多 16 KiB，请回语音页选中需要的段落');
-    const args={control:peers.control,textOnly:peers.textOnly,target:letterSource(),span,editorView:state.editorView};
+    const args={control:peers.control,textOnly:peers.textOnly,target:outgoingTarget(peers),span,editorView:state.editorView};
     const start=performance.now();
     const c={origin,args,page,view:activeView,context:contextVersion,devices:inventoryVersion,previous:peers.transfer??null,until:start+45000};
     outgoingView=c;
@@ -156,10 +178,12 @@ async function sendFromDraft(b){
             '<p class="small">'+h(args.target.local)+' → '+h(args.target.remote)+' · '+(args.textOnly?'仅传草稿':'已允许传文字')+'</p>'+
             '<section class="panel inset"><div class="spread"><b>'+name+' · '+[...offer.text].length+' 字</b><small>'+
             offer.proof.bytes+' / 16,384 字节</small></div><p tabindex="0" class="limit" dir="auto">'+markedText(offer.text)+'</p></section>'+
-            '<p>只发送这里显示的文字。收件人自行决定是否采用。最多 45 秒，过期后要重新核对。</p>'+
+            (args.target.pickup?'<p>确认后只允许对方取走这里显示的文字。等待从这张预览打开时算起，最长 45 秒。请保持轻遥在前台。</p>':
+            '<p>只发送这里显示的文字。收件人自行决定是否采用。最多 45 秒，过期后要重新核对。</p>')+
             (unsure?'<p class="alert">上次传送没有明确回执，收件电脑可能与这次不同。再次传送可能造成重复。</p>':'')+'</div>'+
             (unsure?peerGrant('lastChecked','我已核对上次的收件电脑，仍需要这次传送。'):'');
-        confirmDialog(span.selected?'确认传送选中文字':'确认传送全文',body,span.selected?'只传选区':'传送全文',async()=>{
+        const accept=args.target.pickup?(span.selected?'只开放选区取件':'开放全文取件'):(span.selected?'只传选区':'传送全文');
+        confirmDialog(span.selected?'确认传送选中文字':'确认传送全文',body,accept,async()=>{
             if(c.sent)return;
             if(!mayReview(c)||$('#sendReview')?.innerHTML!==c.shown||unsure&&
                 (!$('#lastChecked')?.checked||$('#lastChecked').parentElement.textContent!==c.warning)){

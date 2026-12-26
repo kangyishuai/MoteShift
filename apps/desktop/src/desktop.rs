@@ -503,7 +503,9 @@ fn open_view(
                     return;
                 };
                 if r["type"] == "draft_guard" {
-                    ingress.mark(&r);
+                    if ingress.mark(&r) {
+                        peer_stop.editor_changed();
+                    }
                     return;
                 }
                 if ingress.allows(&r) {
@@ -1785,7 +1787,7 @@ pub fn launch() -> Result<()> {
                 if media.speech_active() && matches!(cmd,"live_prepare"|"live_confirm"|"voice_start"|"voice_begin"|"voice_retake"|"speak"|"peer_stop"|"ime_begin"|"cable_start"|"cable_link"
                     |"draft"|"undo_draft"|"clear_draft"|"voice_adopt"|"voice_group_adopt"|"correct_apply"|"voice_leave"|"compact_open"
                     |"standby_open"|"vault_remove"|"vault_save"|"destination_list"|"voice_group"|"peer_select"|"peer_receive"|"peer_preview"
-                    |"peer_invite"|"peer_pair"|"rewrite"|"service_probe"|"task_confirm"){
+                    |"peer_invite"|"peer_pair"|"peer_offer"|"peer_collect"|"rewrite"|"service_probe"|"task_confirm"){
                     speech_stop=media.stop_reading(session);
                     if !session.private_context(){tell(&view,media.state());}
                 }
@@ -2106,6 +2108,15 @@ pub fn launch() -> Result<()> {
                     if (cmd.starts_with("task_command_")||cmd=="task_confirm"&&request.get("owner").is_some())
                         && (cancelled||service_epoch!=service_gate.epoch()||before||!media.command_ready()||keys.deadline().is_some()){
                         return Err("请先结束双机连接、听写、连续口述、返回窗口或按键观察");
+                    }
+                    if matches!(cmd,"peer_offer"|"peer_collect")&&(!media.command_ready()||inbox.busy()||
+                        keys.deadline().is_some()||cable.deadline().is_some()||pointer.deadline().is_some()||
+                        players.deadline().is_some()||actions.deadline().is_some()||cancelled||service_epoch!=service_gate.epoch()){
+                        return Err("请先结束其他操作，再核对取件");
+                    }
+                    if matches!(cmd,"peer_offer"|"peer_preview"|"peer_confirm")&&
+                        view.as_ref().is_none_or(|v|v.draft_ingress.pending(session.view)){
+                        return Err("仍有输入待核对，请先回语音草稿处理");
                     }
                     if cmd.starts_with("peer_roster_")&&(inbox.busy()||media.needs_foreground()||keys.deadline().is_some()||
                         media.destination_active()||cancelled||service_epoch!=service_gate.epoch()){

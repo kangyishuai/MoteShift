@@ -63,19 +63,23 @@ impl DraftIngress {
             }
         }
     }
-    pub fn mark(&self, r: &Value) {
+    /// Report only a fresh, active edit from the current editor. A stale
+    /// marker or end-of-edit must not cancel a later outbound review.
+    pub fn mark(&self, r: &Value) -> bool {
         let (Ok(view), Ok(marker), Some(active)) = (
             decimal(&r["editorView"]),
             decimal(&r["marker"]),
             r["active"].as_bool(),
         ) else {
-            return;
+            return false;
         };
         let mut frame = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if frame.view == view && marker > frame.marker {
             frame.marker = marker;
             frame.pending = active;
+            return active;
         }
+        false
     }
     pub fn pending(&self, view: u64) -> bool {
         let frame = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -622,14 +626,14 @@ mod tests {
             assert!(incoming.allows(&query(&fresh)));
             assert!(incoming.allows(&json!({"type":"lock"})));
             let mark = json!({"editorView":s.view.to_string(),"marker":"1","active":true});
-            incoming.mark(&mark);
+            assert!(incoming.mark(&mark));
             assert!(incoming.pending(s.view));
             let stale = json!({"editorView":s.view.to_string(),"marker":"1","active":false});
-            incoming.mark(&stale);
+            assert!(!incoming.mark(&stale));
             assert!(incoming.pending(s.view));
             let mut retired = stale.clone();
             retired["marker"] = json!("2");
-            incoming.mark(&retired);
+            assert!(!incoming.mark(&retired));
             assert!(!incoming.pending(s.view));
             let old_input = envelope(s, "draft", 3);
             assert!(incoming.allows(&old_input));
@@ -639,7 +643,7 @@ mod tests {
             incoming.published(&json!({"data":s.snapshot()?}));
             assert!(!incoming.allows(&old_input) && !s.draft_origin(&old_input));
             assert!(incoming.allows(&envelope(s, "draft", 1)));
-            incoming.mark(&mark);
+            assert!(!incoming.mark(&mark));
             assert!(!incoming.pending(s.view));
             another.published(&json!({"data":s.snapshot()?}));
             assert!(!another.allows(&fresh));
