@@ -792,8 +792,9 @@ fn verify_bridge() -> Result<()> {
     if crate::session::native(json!({"type":"practiceIdentityTest"}))?["ok"] != true {
         return Err("验键身份自测未通过");
     }
-    if crate::session::native(json!({"type":"soundcheckTest"}))?["ok"] != true {
-        return Err("遥控器试音计量检查未通过");
+    let probe = crate::session::native(json!({"type":"soundcheckTest"}))?;
+    if !crate::media::packet_probe(&probe) {
+        return Err("遥控器试音计量或听写收包计时检查未通过");
     }
     if crate::session::native(json!({"type":"batteryTest"}))?["ok"] != true {
         return Err("电量与设备标识解码自测未通过");

@@ -83,6 +83,17 @@ JsonObject microphoneList(){
     JsonObject result;result.SetNamedValue(L"items",list);return result;
 }
 
+JsonObject packetTimes(MSLevelMeter m,uint64_t held) {
+    JsonObject result;
+    result.SetNamedValue(L"packets",JsonValue::CreateNumberValue(m.packets));
+    result.SetNamedValue(L"first_us",JsonValue::CreateNumberValue(static_cast<double>(m.first_us)));
+    result.SetNamedValue(L"last_us",JsonValue::CreateNumberValue(static_cast<double>(m.last_us)));
+    result.SetNamedValue(L"held_us",JsonValue::CreateNumberValue(static_cast<double>(held)));
+    result.SetNamedValue(L"max_gap_us",m.packets>1?
+        JsonValue::CreateNumberValue(static_cast<double>(m.max_gap_us)):JsonValue::CreateNullValue());
+    return result;
+}
+
 struct Recording {
     HWND origin=GetForegroundWindow();
     MoteWaveInput endpoint{};
@@ -92,7 +103,7 @@ struct Recording {
         pcm.clear();
     }
 
-    bool feedOnly=false,batteryOnly=false,checking=false;
+    bool feedOnly=false,batteryOnly=false,checking=false,trackArrivals=false;
     MSCheckDecision checkDecision;
     std::shared_ptr<mote_check::Receipt> receipt;
     int holdSeconds=45;
@@ -158,7 +169,7 @@ struct Recording {
         put(event,L"data",CryptographicBuffer::EncodeToBase64String(bytes));
         erase();if(!cancelled&&active())send(event);else revoke();
     }
-    void deliver(){
+    void deliver(const MSLevelMeter *arrivals=nullptr,uint64_t held=0){
         if(checking){abort(L"试音不交付音频");return;}
         if(feedOnly){
             if(cancelled||!active()||!sequence){abort(L"转接已取消");return;}
@@ -172,6 +183,8 @@ struct Recording {
         auto bytes=CryptographicBuffer::CreateFromByteArray(array_view<const uint8_t>(pcm));
         JsonObject event;
         put(event,L"type",L"pcm");put(event,L"job",job);
+        if(trackArrivals&&arrivals&&arrivals->packets*480u==pcm.size())
+            event.SetNamedValue(L"arrivals",packetTimes(*arrivals,held));
         put(event,L"data",CryptographicBuffer::EncodeToBase64String(bytes));
         erase();
         if(!cancelled && !finished.exchange(true))send(event);
@@ -388,6 +401,7 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
     if(request.GetNamedString(L"source")==L"remote"){
         capture=op;
         op->feedOnly=request.GetNamedBoolean(L"feed",false);
+        op->trackArrivals=!op->feedOnly&&!request.HasKey(L"wait")&&request.GetNamedBoolean(L"trackArrivals",false);
         const double hold=request.GetNamedNumber(L"wait",45);
         if(!op->feedOnly&&(hold==900||hold==3600||hold==90000))op->holdSeconds=static_cast<int>(hold);
         mote_ble::start(op);

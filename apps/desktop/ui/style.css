@@ -423,6 +423,8 @@ dialog:has(#pairingHelp){max-width:min(94vw,39rem)}
 .measure dt,.time-info summary{color:var(--muted);font-size:.86rem}
 .measure dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums}
 .time-info summary{cursor:pointer}
+.packet-times{margin-top:.9rem;padding-top:.9rem;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.packet-times .measure{grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr))}
 .batch-head{border-left:3px solid var(--accent);padding:.2rem .85rem}
 
 .keyCounts{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:.92rem}

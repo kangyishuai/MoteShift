@@ -1,12 +1,32 @@
 // Segment actions always refer to the immutable take ID. Display order is
 // independent of which provider response completed first.
-function timeInfo(t={}){
+function packetTimesInfo(s){
+    const r=s.time?.arrivals;
+    if(!r||s.readingSource!==true||s.kind!=='asr'||s.attempt!==1||s.capturing!==false||
+        s.adopted||s.moved||s.retaking||s.realtime||s.group||s.error||s.original||
+        typeof s.text!=='string'||!s.text.trim()||Object.keys(r).length!==5||
+        !Number.isSafeInteger(r.packets)||r.packets<1||r.packets>4333||
+        s.time.audio!==r.packets*15||!packetTimeline(r,65000000))return '';
+    const row=(label,value)=>'<div><dt>'+label+'</dt><dd>'+h(value)+'</dd></div>';
+    return '<div class="packet-times"><strong>遥控器收包</strong><dl class="measure">'+
+        row('起流到首包',soundMillis(r.first_us))+row('最后一包',lastPacket(r))+
+        row('最长收包间隔',r.max_gap_us===null?'仅一包':soundMillis(r.max_gap_us))+
+        row('完整包数',r.packets+' 包')+row('起流到松键',soundMillis(r.held_us))+
+        row('解码时长',soundMillis(r.packets*15000))+'</dl>'+
+        '<p class="small">'+h(soundDurations(r))+'解码时长按每包 15 毫秒折算。首包、末包和松键按本机收到蓝牙通知的时刻计，时长差不能说明丢包或漏字。</p></div>';
+}
+function timeInfo(s){
+    const t=s.time||{};
     const entries=[['ready','准备就绪'],['first','准备至收音通知'],['pressFrame','起流至收音通知'],['audio','录音长度'],['connect','建立连接'],['response','等到响应头'],['body','接收响应正文'],['total','请求全程'],['model','服务自报模型用时']];
     if(!entries.some(([key])=>t[key]!=null))return '';
     const fmt=n=>n==null?'未提供':n>=1000?(n/1000).toFixed(2)+' 秒':n+' 毫秒';
-    return '<details class="time-info"><summary>查看用时</summary><dl class="measure">'+entries.map(([key,label])=>
+    const packets=packetTimesInfo(s);
+    const label=packets?' · 首包等待 '+h(soundMillis(t.arrivals.first_us)):'';
+    return '<details class="time-info"><summary>查看用时'+label+'</summary><dl class="measure">'+
+        entries.filter(([key])=>!packets||key!=='audio').map(([key,label])=>
         '<div><dt>'+h(label)+'</dt><dd>'+h(fmt(t[key]))+'</dd></div>').join('')+
-        '</dl><p class="small">收音按原生通知到达时间计，可能包含等待按键。请求全程包含网络和服务处理，不能与其他项相加。</p></details>';
+        '</dl><p class="small">收音通知按到达程序的时刻计，准备时间可能包含等待按键。请求全程包含网络和服务处理，不能与其他项相加。</p>'+
+        packets+'</details>';
 }
 function grouping(){
     if(state.private)return '';

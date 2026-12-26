@@ -224,6 +224,13 @@ mod tests {
                 let job = request["job"].as_str().ok_or(CHANGED)?;
                 let segment = &mut m.slots[0];
                 segment.timing.duration = Some(1500);
+                segment.timing.arrivals = Some(PacketTimes {
+                    packets: 100,
+                    first_us: 25,
+                    last_us: 1_485_025,
+                    held_us: 1_500_000,
+                    max_gap_us: Some(15_000),
+                });
                 match change {
                     "locality" => segment.service.boundary = Boundary::Lan,
                     "edited" => m.revise(
@@ -247,6 +254,11 @@ mod tests {
                     "wait" => segment.wait = Some(standby::Wait::new(900, Instant::now())?),
                     _ => {}
                 }
+                assert_eq!(
+                    m.state()["rows"][0]["time"]["arrivals"].is_object(),
+                    change == "original",
+                    "{change}"
+                );
                 assert_eq!(
                     m.state()["rows"][0]["readingSource"],
                     change == "original",

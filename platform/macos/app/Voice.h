@@ -44,7 +44,14 @@ static NSDictionary *inputInventory(void) {
 }
 
 
+static NSDictionary *packetTimes(MSLevelMeter m,uint64_t held){
+    return @{@"packets":@(m.packets),@"held_us":@(held),
+             @"first_us":@(m.first_us),@"last_us":@(m.last_us),
+             @"max_gap_us":m.packets>1?@(m.max_gap_us):NSNull.null};
+}
+
 @interface MSRecorder : NSObject<CBCentralManagerDelegate,CBPeripheralDelegate,AVCaptureAudioDataOutputSampleBufferDelegate>
+@property(nonatomic) BOOL trackArrivals;
 - (void)begin:(NSString*)source job:(NSString*)token input:(NSString*)choice feed:(BOOL)passthrough wait:(int)seconds;
 - (BOOL)owns:(NSString*)token;
 - (BOOL)ownsBattery:(NSString*)token;
@@ -588,6 +595,7 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     if(window<0 || !ms_remote_frame(&decoder,b,n,decoded)){
         [self discard:@"音频超时或包长变化，本段已停止"];return;
     }
+    if(self.trackArrivals)ms_packet_arrived(&meter,(uint64_t)((received-started)*1000000.0));
     [self append:decoded count:240];
 }
 - (void)finishCheck {
@@ -613,7 +621,14 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
         (computer?(!stopping||stopAt-started>=90||now-stopAt>=8):now-started>=90)){
         [self discard:@"没有收到有效声音"];return;
     }
-    NSDictionary *reply=feedOnly?@{@"type":@"feedFinish",@"job":job,@"sequence":@(frameCount)}:@{@"type":@"pcm",@"job":job,@"data":[pcm base64EncodedStringWithOptions:0]};
+    NSDictionary *reply;
+    if(feedOnly)reply=@{@"type":@"feedFinish",@"job":job,@"sequence":@(frameCount)};
+    else {
+        NSMutableDictionary *message=[@{@"type":@"pcm",@"job":job,@"data":[pcm base64EncodedStringWithOptions:0]} mutableCopy];
+        if(self.trackArrivals&&!computer&&draining&&!streamID&&stopAt>=started&&meter.packets==frameCount)
+            message[@"arrivals"]=packetTimes(meter,(uint64_t)((stopAt-started)*1000000.0));
+        reply=message;
+    }
     [self close];
     emitEvent(reply);
 }
@@ -732,6 +747,8 @@ static NSDictionary *voiceAction(NSDictionary *r) {
         if(currentRecording||!NSApp.active||!NSApp.keyWindow)return fail(@"请先回到轻遥并结束上一段");
         if(!stopReading())return fail(@"请确认系统已停读");
         currentRecording=[MSRecorder new];
+        currentRecording.trackArrivals=[r[@"source"] isEqual:@"remote"]&&[r[@"trackArrivals"] isEqual:@YES]&&
+            ![r[@"feed"] boolValue]&&!r[@"wait"];
         [currentRecording begin:r[@"source"] job:r[@"job"] input:r[@"input"] feed:[r[@"feed"] boolValue] wait:[r[@"wait"] intValue]];
         return ok();
     }

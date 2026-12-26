@@ -158,6 +158,8 @@ struct StreamState {
             int16_t decoded[240];
             if(window<0 || !ms_remote_frame(&decoder,b.data(),b.size(),decoded)){reject();return;}
             lastPacket=received;
+            if(recording->trackArrivals)
+                ms_packet_arrived(&meter,static_cast<uint64_t>(duration_cast<microseconds>(received-started).count()));
             unsigned peak=0;
             for(int sample:decoded){
                 peak=std::max(peak,static_cast<unsigned>(std::abs(sample)));
@@ -483,7 +485,10 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
     try{
         if(ok && cleanup.clean() && same()){
             if(op->checking)end.report=state;
-            else op->deliver();
+            else if(op->trackArrivals&&!stream&&state->stopped>=state->started){
+                using namespace std::chrono;
+                op->deliver(&state->meter,static_cast<uint64_t>(duration_cast<microseconds>(state->stopped-state->started).count()));
+            }else op->deliver();
         }else if(!op->checking)op->abort(L"已取消或未确认遥控器的身份、权限和音频格式");
     }catch(...){
         if(!op->checking)op->abort(L"无法确认蓝牙收尾，未提交");

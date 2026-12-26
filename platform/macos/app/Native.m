@@ -413,7 +413,8 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
             return fail(@"请先将文件下载至本机的普通目录");
         return @{@"path":item.path};
     }
-    if([cmd isEqual:@"soundcheckTest"])return @{@"ok":msFlag(ms_meter_test() && ms_remote_audio_test() && ms_format_test())};
+    if([cmd isEqual:@"soundcheckTest"])return @{@"ok":msFlag(ms_meter_test() && ms_remote_audio_test() && ms_format_test()),
+        @"arrivals":packetTimes(ms_packet_fixture(),100000)};
     if([cmd isEqual:@"batteryTest"])return @{@"ok":msFlag(ms_battery_test())};
     if([cmd isEqual:@"reportTest"])return reportTest(r,check);
     if([cmd isEqual:@"guardTest"]){

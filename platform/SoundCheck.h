@@ -11,6 +11,26 @@ typedef struct {
     uint64_t first_us,last_us,max_gap_us;
 } MSLevelMeter;
 
+// Single-pass arrival bookkeeping for a decoded block. The sound check and
+// ordinary take use distinct instances, deadlines and completion decisions.
+static inline void ms_packet_arrived(MSLevelMeter *m,uint64_t us){
+    // If an ordinary callback is out of order its summary will no longer
+    // match the separately counted PCM. Nothing here controls delivery.
+    if(us<m->last_us)return;
+    if(!m->packets)m->first_us=us;
+    else if(us-m->last_us>m->max_gap_us)m->max_gap_us=us-m->last_us;
+    m->last_us=us;
+    m->packets++;
+}
+
+static inline MSLevelMeter ms_packet_fixture(void){
+    MSLevelMeter m={0,0,0,0};
+    ms_packet_arrived(&m,0);
+    ms_packet_arrived(&m,89999);
+    ms_packet_arrived(&m,179999);
+    return m;
+}
+
 static inline int ms_meter_packet(MSLevelMeter *m,Signal *d,const uint8_t *bytes,size_t n,uint64_t us){
     if(!m||!d||!bytes||n!=120||us>=6000000||m->packets>=400||
        d->samples!=m->packets*240||us<m->last_us)return -1;
@@ -21,10 +41,7 @@ static inline int ms_meter_packet(MSLevelMeter *m,Signal *d,const uint8_t *bytes
         if(a>peak)peak=a;
         if(b>peak)peak=b;
     }
-    if(!m->packets)m->first_us=us;
-    else if(us-m->last_us>m->max_gap_us)m->max_gap_us=us-m->last_us;
-    m->last_us=us;
-    m->packets++;
+    ms_packet_arrived(m,us);
     return peak>=11000?100:(int)(peak/110);
 }
 
@@ -109,6 +126,9 @@ static inline bool ms_meter_test(void){
     d.peak=0;
     if(ms_meter_before_tail(120000,40000)||!ms_meter_before_tail(119999,40000)||
        ms_meter_before_tail(119999,UINT64_MAX))return false;
+    MSLevelMeter sample=ms_packet_fixture();
+    ms_packet_arrived(&sample,179998);
+    if(sample.packets!=3||sample.first_us||sample.last_us!=179999||sample.max_gap_us!=90000)return false;
     // A zero timestamp, a single packet and tied callbacks are all valid.
     MSLevelMeter burst={0,0,0,0};
     Signal silence={0,0,0,0,0,0};
