@@ -42,6 +42,13 @@ async function checkLocalView(){
     }
     check(state.asrStatus==='configured','guide-config');
     testRecognizerPoint(check);
+    {
+        const link=$('a.skip'),start=location.href;
+        const click=new MouseEvent('click',{bubbles:true,cancelable:true});
+        link.focus();link.dispatchEvent(click);
+        check(click.defaultPrevented&&document.activeElement===dom.page&&location.href===start&&
+            dom.page.scrollTop===0,'main-content-without-reload');
+    }
     checkVoiceOffers(check);
     await checkReadingTrial(check);
     checkSwitchChoices(check);
@@ -254,8 +261,8 @@ async function checkLocalView(){
     await denied('shortcut_save',{value:'M',confirmed:true});
     await denied('practice_start',{confirmed:true});
     await denied('practice_report',{run:3,epoch:'other',revision:state.revision});
-    const contextRequest=(node,button=2)=>{
-        const e=new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button});
+    const contextRequest=(node,button=2,position={})=>{
+        const e=new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button,...position});
         node.dispatchEvent(e);
         return e.defaultPrevented;
     };
@@ -433,7 +440,26 @@ async function checkLocalView(){
     const editable=document.createElement('textarea');
     document.body.append(editable);
     check(!contextRequest(editable),'editor-regular-context-menu');
-    editable.remove();
+    const menuText=document.createElement('span');
+    menuText.textContent='示例';menuText.tabIndex=0;
+    dom.page.prepend(menuText);
+    check(contextRequest(menuText,0)&&contextRequest(menuText)&&contextRequest(dom.page),'workspace-no-default-menu');
+    menuText.focus({preventScroll:true});
+    const selectText=document.createRange(),selection=window.getSelection();
+    selectText.selectNodeContents(menuText.firstChild);
+    selection.removeAllRanges();selection.addRange(selectText);
+    const textRect=selectText.getBoundingClientRect();
+    const inside={clientX:textRect.left+textRect.width/2,clientY:textRect.top+textRect.height/2};
+    const emptyArea={...inside,clientX:textRect.right+12};
+    check(textRect.width>1&&textRect.height>1&&!contextRequest(menuText,2,inside)&&
+        contextRequest(dom.page,2,emptyArea)&&contextRequest(menuText,2,emptyArea)&&
+        contextRequest(dom.page,0)&&!contextRequest(menuText,0),'workspace-text-selection-only');
+    const oldPrivacy=state.private;
+    state.private=true;
+    check(contextRequest(menuText,2,inside)&&contextRequest(editable),'workspace-private-menu');
+    state.private=oldPrivacy;
+    selection.removeAllRanges();
+    menuText.remove();editable.remove();
     const noClientReport=await api('practice_summary',{run:3,epoch:'synthetic'});
     check(noClientReport==null,'window-cannot-export');
     for(const type of ['inventory_follow','inventory_refresh'])await denied(type,{confirmed:true,revision:state.revision});

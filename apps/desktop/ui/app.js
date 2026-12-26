@@ -672,12 +672,39 @@ function rejectMenuConflict(e){
     cancelGestures();
     return true;
 }
+function menuOnSelectedText(target,e){
+    const selection=window.getSelection();
+    if(!selection||selection.isCollapsed||!selection.containsNode(target,true))return false;
+    if(!e.button&&!e.clientX&&!e.clientY){
+        // A keyboard request has no pointer hit. A page containing the
+        // selection is not itself a focused block of selected text.
+        const anchor=selection.focusNode;
+        const owner=anchor?.nodeType===Node.TEXT_NODE?anchor.parentElement:anchor;
+        return target!==dom.page&&target===document.activeElement&&target===owner;
+    }
+    for(let i=0;i<selection.rangeCount;i++){
+        const rects=selection.getRangeAt(i).getClientRects();
+        for(const rect of rects)
+            if(e.clientX>=rect.left&&e.clientX<rect.right&&e.clientY>=rect.top&&e.clientY<rect.bottom)return true;
+    }
+    return false;
+}
 document.addEventListener('contextmenu',e=>{
     if(state?.private||state?.locked){e.preventDefault();return;}
     if(keyTestDialog()){
         e.preventDefault();
         explainPracticeMenu();
+        return;
     }
+    // The remote's menu key may arrive solely as a context-menu request.
+    // Preserve editing and selected text. An empty workspace menu can only
+    // offer browser actions, including reload, not a remote command.
+    const target=e.target;
+    if(target instanceof Element){
+        if(target.closest('textarea,input:not([type="checkbox"]),select,[contenteditable]'))return;
+        if(menuOnSelectedText(target,e))return;
+    }
+    e.preventDefault();
 },true);
 document.addEventListener('keydown',e=>{
     if(!state)return;
@@ -687,7 +714,7 @@ document.addEventListener('keydown',e=>{
         e.preventDefault();cancelGestures();return;
     }
     if(voiceKey(e,true)||lockEdge(e,true)||computerKey(e,true)||composingEdge(e))return;
-    if(e.key==='Enter'&&!e.isComposing&&e.target.matches('button[data-action],input[type="checkbox"],summary')&&(e.shiftKey||e.ctrlKey||e.metaKey||e.altKey)){
+    if(e.key==='Enter'&&!e.isComposing&&e.target.matches('button[data-action],input[type="checkbox"],summary,a.skip')&&(e.shiftKey||e.ctrlKey||e.metaKey||e.altKey)){
         e.preventDefault();cancelGestures();return;
     }
     if(pickerKey(e))return;
@@ -733,7 +760,7 @@ document.addEventListener('keyup',e=>{
         if(pressCode(e)!==pressed.code||pageKey(e)!==pressed.key){cancelGestures();return;}
         const saved=pressed;pressed=null;e.preventDefault();
         if(!sameFocus(saved))return;
-        if(!dom.dialog.open&&!state.locked&&saved.key==='ok'&&saved.button.matches('button[data-action=cancelAudio]'))releaseControl(saved);
+        if(!dom.dialog.open&&!state.locked&&saved.key==='ok'&&saved.button.matches('button[data-action=cancelAudio],a.skip'))releaseControl(saved);
         else if(!dom.dialog.open&&!state.locked&&!saved.button.matches('select,input[type="checkbox"],summary')&&!saved.button.closest('#rail')&&mapped(saved.key))resolveGesture(saved);
         else releaseControl(saved);
         return;
