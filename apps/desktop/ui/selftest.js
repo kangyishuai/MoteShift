@@ -732,6 +732,8 @@ async function checkLocalView(){
     await denied('task_watch_start',attempt);
     await denied('cable_network',{confirmed:true,sending:true,revision:state.revision});
     await denied('cable_list',{confirmed:true,revision:state.revision});
+    await denied('cable_link',{confirmed:true,revision:state.revision,token:'invalid'});
+    await checkNetworkSound(check);
     await denied('pointer_list',{confirmed:true});
     await denied('player_command',{action:'list',confirmed:true});
     await denied('peer_windows',{confirmed:true,revision:state.revision});
@@ -1044,6 +1046,129 @@ function testRecognizerPoint(check){
     state.private=true;
     check(!savePointButton(row)&&!servicePoint(),'recognizer-private');
     state=saved;
+}
+
+// Simulate only the foreground boundary and IPC replies. Exercise the
+// production picker, confirmation, readback and cancellation handlers.
+async function checkNetworkSound(check){
+    const old={state,page,patch,api,cableFront,cableAction,cableUncertain,cableStopping,lastCableRead,linkConfirmation,patchConfirmation};
+    const alias='同名',token='a'.repeat(16),grant='b'.repeat(16),fingerprint='7C'.repeat(32);
+    const local='10.1.2.3',remote='10.1.2.4',output='合成虚拟设备',id='c'.repeat(16);
+    let seen=0;
+    const status=props=>({type:'cable',observation:String(++seen),active:false,items:[],...props});
+    const show=(sending,initiator)=>{
+        cableEvent(status({token,items:sending?[]:[{id,name:output}],network:{name:alias,localName:alias,
+            interfaces:[local],sending,stamp:fingerprint}}));
+        $('#remoteAudioNet').value=remote;
+        $('#audioInitiator').value=initiator;
+        return soundProof();
+    };
+    try{
+        page='cable';cableAction=null;cableUncertain=false;cableFront=()=>true;lastCableRead=0n;
+        state={...old.state,preferences:{...old.state.preferences,boundary:'lan'}};
+        for(const sending of [true,false])for(const initiator of ['sender','receiver']){
+            const proof=show(sending,initiator),events=[];
+            check(proof?.sending===sending&&proof.initiator===initiator&&proof.remote===remote&&
+                proof.output===(sending?null:output)&&proof.id===(sending?null:id)&&
+                proof.source===(sending?inventoryVersion.toString():null),'sound-path-proof');
+            const turn=lastCableRead;
+            api=async(kind,data)=>{
+                events.push(kind);
+                if(kind==='cable_plan'){
+                    check(sameOpening(data.proof,proof)&&data.token===token,'sound-freeze-route');
+                    return {grant,proof,remaining:32000};
+                }
+                if(kind==='cable_link'){
+                    check(sameOpening(data.proof,proof)&&data.token===token&&data.grant===grant&&data.confirmed,'sound-confirm-exact');
+                    throw new BridgeFailure('timeout',1,'synthetic');
+                }
+                if(kind==='cable_state')return status({active:true,role:soundRole(proof),status:'已就绪',target:alias,job:'active'});
+                throw new CheckFailure('sound-lost-no-effects');
+            };
+            await actions.planVoiceLink();
+            check(dom.dialog.open&&$('#voiceLinkReview')?.textContent.includes(soundRole(proof))&&
+                $('#voiceLinkReview').textContent.includes(sending?'准备遥控器':output),'sound-visible-path');
+            const submit=dialogCommit;
+            const refused=async()=>{
+                let failed=false;
+                try{await submit();}catch{failed=true;}
+                check(failed&&events.length===1,'sound-review-rejected');
+            };
+            await refused();$('#cableConsent').checked=true;
+            $('#audioInitiator').value=initiator==='sender'?'receiver':'sender';
+            await refused();$('#audioInitiator').value=initiator;
+            $('#remoteAudioNet').value='10.1.2.6';
+            await refused();$('#remoteAudioNet').value=remote;
+            if(!sending){
+                const selected=$('#remoteAudioOutput').selectedOptions[0];
+                selected.textContent='改名';
+                await refused();selected.textContent=output;
+            }
+            const label=$('#voiceLinkReview .tip'),before=label.textContent;
+            label.textContent='换方向';await refused();label.textContent=before;
+            await submit();
+            check(patch.active&&events.join(',')==='cable_plan,cable_link,cable_state'&&$('#cableStatus')&&
+                !cableEvent({type:'cable',observation:String(turn),active:false})&&patch.active,'sound-read-after-lost');
+        }
+        const start=show(false,'receiver'),pending=[];
+        let fail;
+        api=async(kind)=>{
+            pending.push(kind);
+            if(kind==='cable_plan')return {grant,proof:start,remaining:32000};
+            if(kind==='cable_link')return new Promise((_,reject)=>{fail=reject;});
+            if(kind==='cable_stop')return status({status:'已停止'});
+            throw new CheckFailure('sound-stale-request');
+        };
+        await actions.planVoiceLink();
+        $('#cableConsent').checked=true;
+        const launched=dialogCommit();
+        check(!!$('#page [data-action="stopCable"]'),'sound-stop-before-reply');
+        await actions.stopCable();
+        const next=status({active:true,target:'新目标',role:'本机主动接收',status:'新任务',job:'other'});
+        cableEvent(next);
+        fail(new BridgeFailure('timeout',2,'old'));await launched;
+        check(patch.job==='other'&&pending.join(',')==='cable_plan,cable_link,cable_stop','sound-old-catch-keeps-next');
+        let stops=0,reads=0;
+        api=async kind=>{
+            if(kind==='cable_stop'){stops++;throw new BridgeFailure('timeout',3,'lost stop');}
+            if(kind==='cable_state'){reads++;return status({active:true,job:'other',status:'不要采纳'});}
+            throw new CheckFailure('sound-unexpected-stop-retry');
+        };
+        await actions.stopCable();
+        check(cableUncertain&&stops===1&&reads===1&&$('#page [data-action="checkCable"]')&&
+            !$('#cableStatus'),'sound-stop-still-active');
+        cableEvent(status({active:true,job:'other',status:'迟到'}));
+        check(!$('#cableStatus')&&cableUncertain,'sound-old-status-stays-uncertain');
+        api=async kind=>{check(kind==='cable_state','sound-only-status');return status({status:'已停止'});};
+        await actions.checkCable();
+        check(!patch.active&&!cableUncertain&&cableStopping===null,'sound-stop-now-known');
+        cableEvent(status({active:true,job:'finished',target:alias}));
+        const oldUpdate=status({active:true,job:'finished',target:alias});
+        api=async kind=>{check(kind==='cable_stop','sound-leave-stop');return status({status:'已停止'});};
+        await leaveCable();
+        check(!cableEvent(oldUpdate)&&!patch.active&&!cableUncertain,'sound-no-resurrection-after-leave');
+        show(false,'receiver');
+        const waiting={...patch,grant};
+        const actionsSeen=[];
+        api=async(kind,data)=>{
+            actionsSeen.push(kind);
+            if(kind==='cable_plan')throw new BridgeFailure('timeout',4,'lost');
+            if(kind==='cable_state')return {...waiting,observation:String(++seen)};
+            if(kind==='cable_dismiss'&&data.grant===grant)throw new BridgeFailure('timeout',5,'lost');
+            throw new CheckFailure('sound-plan-no-restart');
+        };
+        await actions.planVoiceLink().catch(()=>{});
+        check(!!$('#page [data-action="dismissCablePlan"]')&&!dom.dialog.open,'sound-close-invisible-grant');
+        await actions.dismissCablePlan().catch(()=>{});
+        check(!!$('#page [data-action="dismissCablePlan"]')&&actionsSeen.join(',')===
+            'cable_plan,cable_state,cable_dismiss,cable_state','sound-dismiss-missing-reply');
+        cableEvent(status({token:null,items:[{id,name:output}],status:'本机通道未开启'}));
+        check(!$('#page [data-action="chooseCable"]')&&$('#page [data-action="scanCable"]'),'sound-fresh-local-list-needed');
+    }finally{
+        linkConfirmation=null;patchConfirmation=false;dismiss();
+        ({state,page,patch,api,cableFront,cableAction,cableUncertain,cableStopping,lastCableRead,linkConfirmation,patchConfirmation}=old);
+        render();
+    }
 }
 
 // Run the real review, submit and readback handlers. No IPC, addresses or

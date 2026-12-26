@@ -287,6 +287,7 @@ struct Live {
 }
 #[derive(Default)]
 pub struct Cable {
+    observation: std::cell::Cell<u64>,
     pub feed: Feed,
     choices: Vec<(String, output::OutputChoice)>,
     nonce: Option<String>,
@@ -319,16 +320,20 @@ impl Cable {
             .min()
     }
     pub fn state(&self) -> Value {
+        self.observation
+            .set(self.observation.get().saturating_add(1));
         let items = self
             .choices
             .iter()
+            .filter(|_| self.nonce.is_some())
             .map(|(id, item)| json!({"id":id,"name":item.label}))
             .collect::<Vec<_>>();
         let current = self.current.as_ref();
         let sent = current
             .map(|v| v.pipe.0.consumed.load(Ordering::Acquire))
             .unwrap_or(self.delivered);
-        json!({"type":"cable","items":items,"token":self.nonce,"network":self.network.as_ref().map(network::Offer::describe),"grant":self.network.as_ref().and_then(network::Offer::grant),"status":self.status,"active":self.active(),
+        json!({"type":"cable","observation":self.observation.get().to_string(),
+            "role":current.and_then(|v|v.remote.as_ref()).map(network::Remote::role),"items":items,"token":self.nonce,"network":self.network.as_ref().map(network::Offer::describe),"grant":self.network.as_ref().and_then(network::Offer::grant),"status":self.status,"active":self.active(),
             "job":current.map(|v|&v.job),"target":current.map(|v|&v.target),"phase":current.map(|v|&v.phase),
             "level":current.map(|v|v.volume),"ms":sent*15})
     }
@@ -360,9 +365,9 @@ impl Cable {
         let Some(current) = &mut self.current else {
             return self.stop(s, "设备列表已过期，请重新核对");
         };
-        if !front(s)
-            || current.revision != s.revision
+        if current.revision != s.revision
             || !s.store.settings().is_ok_and(|(v, _)| v == s.revision)
+            || !front(s)
             || current.until <= Instant::now()
             || current.output.as_ref().is_some_and(|v| !v.present())
             || !current.pipe.alive()
@@ -409,6 +414,12 @@ impl Cable {
     pub fn handle(&mut self, s: &Session, r: &Value, busy: bool) -> Result<Option<Value>> {
         let generation = self.feed.1.load(Ordering::Acquire);
         let kind = r["type"].as_str().unwrap_or("");
+        if kind == "cable_state" {
+            if s.private_context() || !front(s) {
+                return Err(OFF);
+            }
+            return Ok(Some(self.state()));
+        }
         if kind == "cable_dismiss" {
             if let Some(offer) = &mut self.network {
                 offer.dismiss(r["grant"].as_str());
@@ -427,10 +438,10 @@ impl Cable {
         }
         if busy
             || self.active()
-            || !front(s)
             || r["confirmed"] != true
             || r["revision"] != s.revision
             || s.store.settings()?.0 != s.revision
+            || !front(s)
         {
             return Err(OFF);
         }
@@ -461,11 +472,10 @@ impl Cable {
             return Err("设备列表已变化");
         }
         self.nonce = None;
-        let (_, choice) = self
-            .choices
-            .iter()
-            .find(|(id, _)| r["id"] == *id)
-            .ok_or(BAD)?;
+        let choices = std::mem::take(&mut self.choices);
+        let expires = self.armed_until.take().ok_or(OFF)?;
+        self.status = "本机通道未开启，请重新检查虚拟设备。".into();
+        let (_, choice) = choices.iter().find(|(id, _)| r["id"] == *id).ok_or(BAD)?;
         let job = token()?;
         let pipe = Pipe::new();
         self.feed.set(Some((job.clone(), pipe.clone())))?;
@@ -478,7 +488,7 @@ impl Cable {
             || !output.present()
             || !pipe.present()
             || generation != self.feed.1.load(Ordering::Acquire)
-            || self.armed_until.is_none_or(|t| t <= Instant::now())
+            || expires <= Instant::now()
         {
             self.feed.set(None)?;
             return Err(BAD);
@@ -499,12 +509,11 @@ impl Cable {
             phase: "connecting".into(),
             volume: 0,
         });
-        self.choices.clear();
-        self.armed_until = None;
         self.status = "准备连接遥控器。请等待提示再按下语音键。".into();
-        if self.feed.1.load(Ordering::Acquire) != generation
+        if !s.store.settings().is_ok_and(|(v, _)| v == s.revision)
             || !front(s)
-            || !s.store.settings().is_ok_and(|(v, _)| v == s.revision)
+            || !s.inventory.current(r)
+            || self.feed.1.load(Ordering::Acquire) != generation
             || s.call(json!({"type":"voice_start","source":"remote","job":job,"feed":true}))
                 .is_err()
         {
