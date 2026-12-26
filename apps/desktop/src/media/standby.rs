@@ -99,9 +99,7 @@ impl Media {
             || session.private_context()
             || !session.store.settings().is_ok_and(|(v, _)| v == s.revision)
             || s.wait.as_mut().is_none_or(|w| !w.seal(Instant::now()))
-            || bytes.is_empty()
-            || bytes.len() > 65 * 32000
-            || !bytes.len().is_multiple_of(2)
+            || !complete_remote_pcm(&bytes)
             || s.seal_input(session).is_err()
             || !self.gate.finish_take(&s.token)
         {
@@ -136,6 +134,44 @@ mod tests {
     }
     fn packet(job: &str) -> Value {
         json!({"type":"pcm","job":job,"data":STANDARD.encode([2u8;480])})
+    }
+
+    #[test]
+    fn a_partial_or_oversize_remote_packet_is_never_reviewable() -> Result<()> {
+        for length in [478, 482, 958, 4334 * 480] {
+            fixture(|m, s| {
+                let id = arm(m, s)?;
+                for phase in ["ready", "starting", "listening"] {
+                    report(m, s, &id, phase)?;
+                }
+                let data = json!({"type":"pcm","job":id,"data":STANDARD.encode(vec![1u8;length])});
+                let result = m.native_event(s, &data, |_| panic!("no upload"));
+                assert!(result.is_err(), "accepted {length} bytes");
+                assert_eq!(m.standby_state(&id), Stage::Ended);
+                assert!(!m.capturing() && m.workers.is_empty() && m.slots.is_empty());
+                assert!(!m.native_event(s, &packet(&id), |_| panic!("late"))?);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_complete_take_keeps_the_first_and_last_samples_in_order() -> Result<()> {
+        fixture(|m, s| {
+            let id = arm(m, s)?;
+            for phase in ["ready", "starting", "listening"] {
+                report(m, s, &id, phase)?;
+            }
+            let pcm: Vec<u8> = (-240i16..240).flat_map(i16::to_le_bytes).collect();
+            let data = json!({"type":"pcm","job":id,"data":STANDARD.encode(&pcm)});
+            assert!(m.native_event(s, &data, |_| panic!("no upload"))?);
+            assert_eq!(m.standby_state(&id), Stage::Review);
+            assert_eq!(m.slots[0].sample.as_deref(), Some(&pcm));
+            assert_eq!(m.state()["rows"][0]["time"]["audio"], 30);
+            assert!(m.workers.is_empty());
+            Ok(())
+        })
     }
 
     #[test]

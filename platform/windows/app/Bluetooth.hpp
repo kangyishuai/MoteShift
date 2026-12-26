@@ -10,7 +10,7 @@ extern "C" const DEVPROPKEY* ms_container_key() noexcept;
 #include <winrt/Windows.Devices.Bluetooth.h>
 #include <winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h>
 #include <winrt/Windows.Devices.Enumeration.h>
-#include "../../macos/m0/Signal.h"
+#include "../../RemoteAudio.h"
 #include "../../Battery.h"
 
 namespace mote_ble {
@@ -83,7 +83,7 @@ struct StreamState {
     Signal decoder{};
     MSLevelMeter meter{};
     unsigned serial=0;
-    Clock::time_point started{},stopped{},lastMeterPacket{};
+    Clock::time_point started{},stopped{},lastPacket{};
     bool failed=false;
     explicit StreamState(std::shared_ptr<Recording> session):recording(std::move(session)){}
     void reject() noexcept{failed=true;recording->revoke();}
@@ -108,31 +108,35 @@ struct StreamState {
                     if(stage!=Stage::Ready || now>=readyUntil || b.size()<4 || b[1]!=3 || b[2]!=2 || !b[3] || b[3]>128){
                         reject();return;
                     }
-                    serial=b[3];started=recording->checking?received:now;stage=Stage::Active;
+                    if(received>now){reject();return;}
+                    serial=b[3];started=received;stage=Stage::Active;
                     wake.notify_one();
                     recording->state(L"starting",L"按键已收到，等待首帧");
                 }else if(b[0]==10 && (stage==Stage::Active||stage==Stage::Ending)) {
                     if(b.size()<7 || b[1]!=2 || b[2]*256u+b[3]!=decoder.samples/240 ||
                        !syncSignal(&decoder,static_cast<int16_t>(b[4]*256+b[5]),b[6]))reject();
-                }else if(b[0]==0 && (stage==Stage::Active||(recording->checking&&stage==Stage::Ending))){
-                    if(recording->checking){
-                        using namespace std::chrono;
-                        if(!ms_meter_ordered(started,received,now)){reject();return;}
-                        int edge=ms_meter_release(b.data(),b.size(),stage==Stage::Ending,
-                            static_cast<uint64_t>(duration_cast<microseconds>(received-started).count()),
-                            static_cast<uint64_t>(duration_cast<microseconds>(now-started).count()));
-                        if(edge<0){reject();return;}
-                        if(!edge)return;
-                    }else if(b.size()!=2 || b[1]!=2){reject();return;}
-                    serial=0;stopped=recording->checking?received:now;stage=Stage::Ending;
+                }else if(b[0]==0 && (stage==Stage::Active||stage==Stage::Ending)){
+                    using namespace std::chrono;
+                    const bool draining=stage==Stage::Ending;
+                    if(!ms_meter_ordered(draining?stopped:started,received,now)||
+                       (!draining&&decoder.samples&&!ms_remote_release_covers(lastPacket,received))){
+                        reject();return;
+                    }
+                    const auto at=static_cast<uint64_t>(duration_cast<microseconds>(received-started).count());
+                    const auto handled=static_cast<uint64_t>(duration_cast<microseconds>(now-started).count());
+                    int edge=recording->checking?ms_meter_release(b.data(),b.size(),draining,at,handled)
+                                                :ms_remote_release(b.data(),b.size(),draining,at,handled);
+                    if(edge<0){reject();return;}
+                    if(!edge)return;
+                    serial=0;stopped=received;stage=Stage::Ending;
                 }else if(b[0]==12)reject();
                 return;
             }
             if(stage!=Stage::Active && stage!=Stage::Ending)return;
             if(stage==Stage::Ending && now-stopped>=std::chrono::milliseconds(80))return;
+            using namespace std::chrono;
+            if(!ms_meter_ordered(decoder.samples?lastPacket:started,received,now)){reject();return;}
             if(recording->checking){
-                using namespace std::chrono;
-                if(!ms_meter_ordered(meter.packets?lastMeterPacket:started,received,now)){reject();return;}
                 if(now-started>=seconds(6)){
                     if(stage!=Stage::Ending)reject();
                     return;
@@ -142,22 +146,24 @@ struct StreamState {
                     static_cast<uint64_t>(duration_cast<microseconds>(stopped-started).count())))return;
                 int level=ms_meter_packet(&meter,&decoder,b.data(),b.size(),elapsed);
                 if(level<0){reject();return;}
-                lastMeterPacket=received;
+                lastPacket=received;
                 if(meter.packets%6==1)recording->state(L"listening",L"",level);
                 return;
             }
-            if(b.size()!=120 || decoder.samples+240>65*16000 || now-started>=std::chrono::seconds(65)){
-                reject();return;
-            }
+            const bool draining=stage==Stage::Ending;
+            const auto release=draining?static_cast<uint64_t>(duration_cast<microseconds>(stopped-started).count()):0;
+            const auto handled=static_cast<uint64_t>(duration_cast<microseconds>(now-started).count());
+            int window=ms_remote_window(draining,release,handled);
+            if(!window)return;
+            int16_t decoded[240];
+            if(window<0 || !ms_remote_frame(&decoder,b.data(),b.size(),decoded)){reject();return;}
+            lastPacket=received;
             unsigned peak=0;
-            for(auto octet:b){
-                for(unsigned shift:{4u,0u}){
-                    int sample=decodeCode(&decoder,(octet>>shift)&15);
-                    peak=std::max(peak,static_cast<unsigned>(std::abs(sample)));
-                    auto u=static_cast<uint16_t>(sample);
-                    recording->pcm.push_back(static_cast<uint8_t>(u&255));
-                    recording->pcm.push_back(static_cast<uint8_t>(u>>8));
-                }
+            for(int sample:decoded){
+                peak=std::max(peak,static_cast<unsigned>(std::abs(sample)));
+                auto u=static_cast<uint16_t>(sample);
+                recording->pcm.push_back(static_cast<uint8_t>(u&255));
+                recording->pcm.push_back(static_cast<uint8_t>(u>>8));
             }
             recording->emitBlock();
             if((decoder.samples/240)%6==1)recording->state(L"listening",L"正在听 · 松开结束",int(std::min(100u,peak/110)));
