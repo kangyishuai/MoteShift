@@ -249,6 +249,8 @@ fn soundcheck(events: &[&str]) -> Result<Counts> {
         peak: 401,
         clipped: 0,
         first_us: Some(140000),
+        last_us: Some(185000),
+        max_gap_us: Some(15000),
         held_us: 220000,
         released: true,
     };

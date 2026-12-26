@@ -121,26 +121,48 @@ function soundStopped(c,reason){
     soundDeadline(c,60000);
 }
 function soundReading(r){
-    if(!r||r.released!==true||Object.keys(r).length!==7)return false;
+    if(!r||r.released!==true||Object.keys(r).length!==9)return false;
     const n=v=>Number.isSafeInteger(v)&&v>=0;
-    return n(r.packets)&&r.packets<=400&&r.samples===240*r.packets&&
-        n(r.peak)&&r.peak<=32768&&n(r.clipped)&&r.clipped<=r.samples&&
-        (r.clipped>0)===(r.peak>=32767)&&n(r.held_us)&&r.held_us<6000000&&
-        (r.packets?n(r.first_us)&&r.first_us<Math.min(6000000,r.held_us+80000):
-            r.first_us===null&&!r.peak);
+    if(!n(r.packets)||r.packets>400||r.samples!==240*r.packets||
+        !n(r.peak)||r.peak>32768||!n(r.clipped)||r.clipped>r.samples||
+        (r.clipped>0)!==(r.peak>=32767)||!n(r.held_us)||r.held_us>=6000000)return false;
+    if(!r.packets)return !r.peak&&r.first_us===null&&r.last_us===null&&r.max_gap_us===null;
+    if(!n(r.first_us)||!n(r.last_us)||r.first_us>r.last_us||
+        r.last_us>=Math.min(6000000,r.held_us+80000))return false;
+    const span=r.last_us-r.first_us;
+    if(r.packets===1)return span===0&&r.max_gap_us===null;
+    return n(r.max_gap_us)&&r.max_gap_us<=span&&span<=r.max_gap_us*(r.packets-1);
+}
+function soundMillis(us){
+    // Keep the reported microsecond boundary: 79.999 must not display as 80.
+    return (us/1000).toFixed(3).replace(/0{1,2}$/,'')+' 毫秒';
+}
+function lastPacket(r){
+    if(r.last_us===null)return '未收到';
+    const delta=r.last_us-r.held_us;
+    if(!delta)return '与松键通知同一微秒';
+    return (delta>0?'松键通知后 ':'松键通知前 ')+soundMillis(Math.abs(delta));
+}
+function soundDurations(r){
+    if(!r.packets)return '';
+    const delta=r.held_us-r.packets*15000;
+    if(!delta)return '两段时长相同。';
+    return '控制时长比解码时长'+(delta>0?'多 ':'少 ')+soundMillis(Math.abs(delta))+'。';
 }
 function soundResult(r){
     const label=!r.packets?'未收到音频包':!r.peak?'收到了静音信号':'收到遥控器声音';
     const advice=!r.packets?'确认遥控器仍连接，再单独试一次。':!r.peak?
         '遥控器回传了音频包，但没有测到非零信号。':r.clipped?
-        '有采样达到满幅。若多次出现，可稍微离远一些再说话。':'已收到非零信号。';
+        '有采样达到满幅。若多次出现，可稍微离远一些再说话。':'';
     const row=(name,value)=>'<div><dt>'+name+'</dt><dd>'+h(value)+'</dd></div>';
     return '<div class="spread"><h3>'+label+'</h3>'+badge('已确认松键','good')+'</div><dl class="sound-numbers">'+
-        row('有效音频', (r.samples/16000).toFixed(3)+' 秒')+
-        row('起流到首包',r.first_us==null?'未收到':(r.first_us/1000).toFixed(1)+' 毫秒')+
-        row('按住时长（控制通知）',(r.held_us/1000000).toFixed(3)+' 秒')+
+        row('解码时长',(r.samples/16000).toFixed(3)+' 秒')+
+        row('按住时长（控制通知）',(r.held_us/1000000).toFixed(6).replace(/0{1,3}$/,'')+' 秒')+
+        row('起流到首包',r.first_us===null?'未收到':soundMillis(r.first_us))+
+        row('最后一包',lastPacket(r))+
+        row('最长收包间隔',r.max_gap_us===null?(r.packets?'仅一包':'未收到'):soundMillis(r.max_gap_us))+
         row('完整包数',r.packets+' 包')+row('峰值',r.peak+' / 32768')+row('满幅样本',r.clipped+' 个')+'</dl>'+
-        '<p>'+advice+'</p><p class="small">首包从起流通知算起。这里只看信号，无法判断首尾字是否完整。</p>'+
+        '<p>'+advice+h(soundDurations(r))+'</p><p class="small">时间按本机收到通知的时刻计算。无法据此判断是否丢包或漏字。</p>'+
         '<p class="tip">没有保存、播放或上传声音。关闭或离开窗口即清除此结果。</p>';
 }
 function soundEvent(v){

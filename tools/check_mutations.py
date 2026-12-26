@@ -58,6 +58,15 @@ CASES = (
     Fault("soundcheck", "meter::only_a_confirmed_current_check_can_report",
           "TAIL_US: u64 = 80_000", "TAIL_US: u64 = 90_000", "unexpected meter authority or result",
           "(End(LateTail), Now)"),
+    Fault("soundcheck", "meter::only_a_confirmed_current_check_can_report",
+          "gap >= span.div_ceil(self.packets - 1)", "gap >= span / (self.packets - 1)",
+          "unexpected meter authority or result", "(End(TooShort), Now)"),
+    Fault("soundcheck", "meter::only_a_confirmed_current_check_can_report",
+          "gap <= span && gap >=", "gap <= MAX_US && gap >=",
+          "unexpected meter authority or result", "(End(TooLong), Now)"),
+    Fault("soundcheck", "meter::only_a_confirmed_current_check_can_report",
+          "gap <= span && gap >=", "gap > 0 && gap <= span && gap >=",
+          "unexpected meter authority or result", "(End(Together), Now)"),
     Fault("soundcheck/release", "release::only_the_original_worker_can_retire_a_cancelled_check",
           "matches!(self.state, State::Inactive | State::Retired)",
           "matches!(self.state, State::Inactive | State::Retired | State::Pending)",
@@ -99,7 +108,7 @@ MODELS = {
     "press": (26, 0x1f), "practice": (33, 0xff), "tx-same": (22, 0x1ff), "tx-new": (22, 0x1ff),
     "rx": (11, 0x1f), "draft": (17, 0x7f), "journal": (52, 0x7f),
     "standby-short": (48, 0x3ffe), "standby-hour": (48, 0x3ffe), "standby-night": (48, 0x7ffd),
-    "meter": (90, 0x7ffff), "meter-release": (17, 0x7fff),
+    "meter": (105, 0x3fffff), "meter-release": (17, 0x7fff),
 }
 
 

@@ -82,7 +82,7 @@ struct StreamState {
     Signal decoder{};
     MSLevelMeter meter{};
     unsigned serial=0;
-    Clock::time_point started{},stopped{};
+    Clock::time_point started{},stopped{},lastMeterPacket{};
     bool failed=false;
     explicit StreamState(std::shared_ptr<Recording> session):recording(std::move(session)){}
     void reject() noexcept{failed=true;recording->revoke();}
@@ -116,6 +116,7 @@ struct StreamState {
                 }else if(b[0]==0 && (stage==Stage::Active||(recording->checking&&stage==Stage::Ending))){
                     if(recording->checking){
                         using namespace std::chrono;
+                        if(!ms_meter_ordered(started,received,now)){reject();return;}
                         int edge=ms_meter_release(b.data(),b.size(),stage==Stage::Ending,
                             static_cast<uint64_t>(duration_cast<microseconds>(received-started).count()),
                             static_cast<uint64_t>(duration_cast<microseconds>(now-started).count()));
@@ -129,13 +130,18 @@ struct StreamState {
             if(stage!=Stage::Active && stage!=Stage::Ending)return;
             if(stage==Stage::Ending && now-stopped>=std::chrono::milliseconds(80))return;
             if(recording->checking){
-                auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(received-started).count();
-                if(now-started>=std::chrono::seconds(6)){
+                using namespace std::chrono;
+                if(!ms_meter_ordered(meter.packets?lastMeterPacket:started,received,now)){reject();return;}
+                if(now-started>=seconds(6)){
                     if(stage!=Stage::Ending)reject();
                     return;
                 }
-                int level=ms_meter_packet(&meter,&decoder,b.data(),b.size(),static_cast<uint64_t>(elapsed));
+                const auto elapsed=static_cast<uint64_t>(duration_cast<microseconds>(received-started).count());
+                if(stage==Stage::Ending && !ms_meter_before_tail(elapsed,
+                    static_cast<uint64_t>(duration_cast<microseconds>(stopped-started).count())))return;
+                int level=ms_meter_packet(&meter,&decoder,b.data(),b.size(),elapsed);
                 if(level<0){reject();return;}
+                lastMeterPacket=received;
                 if(meter.packets%6==1)recording->state(L"listening",L"",level);
                 return;
             }
@@ -241,6 +247,8 @@ inline void finishCheck(const StreamState& state){
     data.SetNamedValue(L"clipped",JsonValue::CreateNumberValue(d.clipped));
     data.SetNamedValue(L"held_us",JsonValue::CreateNumberValue(static_cast<double>(us)));
     data.SetNamedValue(L"first_us",m.packets?JsonValue::CreateNumberValue(static_cast<double>(m.first_us)):JsonValue::CreateNullValue());
+    data.SetNamedValue(L"last_us",m.packets?JsonValue::CreateNumberValue(static_cast<double>(m.last_us)):JsonValue::CreateNullValue());
+    data.SetNamedValue(L"max_gap_us",m.packets>1?JsonValue::CreateNumberValue(static_cast<double>(m.max_gap_us)):JsonValue::CreateNullValue());
     data.SetNamedValue(L"released",JsonValue::CreateBooleanValue(true));
     if(op->cancelled||!op->active()){op->abort(L"试音已中止");return;}
     if(!op->checkDecision.finish()){op->abort(L"试音已取消");return;}
