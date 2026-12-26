@@ -746,10 +746,16 @@ mod port_tests {
     fn bound_temporary_receiver_cannot_switch_peers_or_accept_more_permissions() -> Result<()> {
         let gate = Switch::window(Duration::from_secs(3));
         let other = Ipv4Addr::new(10, 2, 1, 21);
-        let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| IO)?;
-        socket.set_nonblocking(true).map_err(|_| IO)?;
-        let client = TcpStream::connect(socket.local_addr().map_err(|_| IO)?).map_err(|_| IO)?;
-        let srv = socket.accept().map_err(|_| IO)?.0;
+        // A connected client does not guarantee that nonblocking accept
+        // can already see it. Finish the fixture before testing empty polls.
+        let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| "回环测试监听失败")?;
+        let address = socket.local_addr().map_err(|_| "无法确认回环监听地址")?;
+        let client = TcpStream::connect(address).map_err(|_| "回环测试连接失败")?;
+        let (srv, source) = socket.accept().map_err(|_| "回环测试未接纳连接")?;
+        assert_eq!(source, client.local_addr().map_err(|_| "无法确认回环来源")?);
+        socket
+            .set_nonblocking(true)
+            .map_err(|_| "回环测试切换轮询失败")?;
         drop(client);
         let listener = Listener {
             inner: socket,
