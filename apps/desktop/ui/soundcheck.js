@@ -1,6 +1,18 @@
 // This dialog owns one remote-only check. It never receives sound samples,
 // the active dictation model, or text from the user's editor.
 let soundPanel=null,soundSerial=0;
+// The host never clears uncertainty in this process. Retain only one bit
+// in this page, without the trial's identity or reading.
+let soundStopUnknown=false;
+function soundWarningBanner(){
+    return soundStopUnknown&&state&&!locking&&!state.locked&&!state.private&&!privacySwitch&&!clearingPreferences()?
+        '<p id="soundStopWarning" role="alert" class="alert">未确认上次试音已停止。请松开语音键，从菜单栏或托盘选择「停止当前操作」，再退出轻遥。</p>':'';
+}
+function rememberSoundWarning(){
+    soundStopUnknown=true;
+    const html=soundWarningBanner();
+    if(html&&!$('#soundStopWarning'))$('#page .wrap')?.insertAdjacentHTML('afterbegin',html);
+}
 function soundForeground(){return !document.hidden&&document.hasFocus();}
 function soundAllowed(){
     return state&&!state.private&&!state.locked&&!locking&&state.monitored&&
@@ -22,6 +34,7 @@ function dropSound(c,token=c.token){
     api('soundcheck_drop',{token}).catch(()=>null).then(v=>{
         if(c.turn!==soundSerial||state.locked||state.private)return;
         if(v?.stop==='inactive'||v?.stop==='retired')return;
+        if(v?.stop==='unknown')rememberSoundWarning();
         const note=v?.stop==='requested'?'已请求停止，请松开语音键。若迟迟未确认，请急停并退出轻遥。':
             '本次结果已作废，但未确认设备停止。请松开语音键，从托盘急停并退出轻遥。';
         if(c===soundPanel&&$('#soundStopStatus'))$('#soundStopStatus').textContent=note;
@@ -138,6 +151,7 @@ function soundEvent(v){
         closeSound();if($('#soundPanel'))dismiss();return;
     }
     const previous=c.phase;c.sequence=v.sequence;
+    if(v.phase==='stopped'&&v.stop==='unknown')rememberSoundWarning();
     if(v.permission!==c.permission||v.phase==='stopped'||c.permission&&v.phase!=='connecting'){
         soundStopped(c,c.permission?'请先核对系统蓝牙授权，再单独准备试音。':soundInterruption(v));return;
     }

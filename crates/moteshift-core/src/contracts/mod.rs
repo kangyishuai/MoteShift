@@ -5,6 +5,7 @@ mod drafts;
 mod meter;
 mod practice;
 mod presses;
+mod release;
 mod standby;
 mod voice;
 
