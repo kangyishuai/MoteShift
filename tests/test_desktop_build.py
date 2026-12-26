@@ -127,6 +127,75 @@ class DesktopBuildTests(unittest.TestCase):
                 wait.assert_called_once()
                 self.assertFalse(root.exists())
 
+    def test_windows_webview_network_tmp_can_be_released_after_a_successful_exit(self):
+        # WebView2 may still own a temp file after the host has passed its test.
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw) / "trial"
+            folder = root / "temporary/moteshift-selftest-1234/WebView2/EBWebView/Default/Network"
+            folder.mkdir(parents=True)
+            stamp = root.lstat()
+            item = folder / "synthetic.tmp"
+            item.touch()
+            denied = PermissionError(13, "temporarily denied", str(item))
+            denied.winerror = 5
+            remove = build_desktop.dev_env.shutil.rmtree
+            attempts = []
+
+            def transient(path):
+                attempts.append(path)
+                if len(attempts) == 1:
+                    raise denied
+                remove(path)
+
+            with patch.object(build_desktop.dev_env.shutil, "rmtree", side_effect=transient), \
+                    patch.object(build_desktop.dev_env.time, "sleep") as wait:
+                build_desktop.dev_env.remove_launch_root(root, stamp)
+            self.assertEqual(attempts, [root, root])
+            wait.assert_called_once()
+            self.assertFalse(root.exists())
+
+    def test_access_denied_is_bounded_and_only_for_this_network_scratch_file(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw) / "trial"
+            folder = root / "temporary/moteshift-selftest-1234/WebView2/EBWebView/Default/Network"
+            folder.mkdir(parents=True)
+            stamp = root.lstat()
+            allowed = folder / "synthetic.tmp"
+            for item in (allowed, folder, folder / "Cookies", folder / "../synthetic.tmp",
+                         folder.parent / "synthetic.tmp", root / "temporary/synthetic.tmp",
+                         root / "working/moteshift-selftest-1234/WebView2/EBWebView/Default/Network/synthetic.tmp",
+                         root / "temporary/other/WebView2/EBWebView/Default/Network/synthetic.tmp",
+                         root.parent / "temporary/moteshift-selftest-1234/WebView2/EBWebView/Default/Network/synthetic.tmp"):
+                error = PermissionError(13, "persistent", str(item))
+                error.winerror = 5
+                with self.subTest(item=item), \
+                        patch.object(build_desktop.dev_env.shutil, "rmtree", side_effect=error) as remove, \
+                        patch.object(build_desktop.dev_env.time, "sleep") as delay, self.assertRaises(PermissionError):
+                    build_desktop.dev_env.remove_launch_root(root, stamp)
+                self.assertEqual(delay.called, item == allowed)
+                self.assertLessEqual(sum(c.args[0] for c in delay.call_args_list), 5)
+                self.assertEqual(remove.call_count, delay.call_count + 1)
+
+    def test_waiting_for_network_scratch_rechecks_launch_directory_identity(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw) / "trial"
+            root.mkdir()
+            stamp = root.lstat()
+            file = root / "temporary/moteshift-selftest-1/WebView2/EBWebView/Default/Network/a.tmp"
+            denied = PermissionError(13, "in use", str(file))
+            denied.winerror = 5
+
+            def replace(_):
+                root.rename(root.with_name("previous"))
+                root.mkdir()
+                (root / "keep").write_bytes(b"new")
+
+            with patch.object(build_desktop.dev_env.shutil, "rmtree", side_effect=denied) as remove, \
+                    patch.object(build_desktop.dev_env.time, "sleep", side_effect=replace), self.assertRaises(ValueError):
+                build_desktop.dev_env.remove_launch_root(root, stamp)
+            remove.assert_called_once_with(root)
+            self.assertEqual((root / "keep").read_bytes(), b"new")
+
     def test_missing_unrelated_file_or_missing_working_file_does_not_trigger_retry(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw) / "trial"

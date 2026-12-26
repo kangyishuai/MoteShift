@@ -174,9 +174,27 @@ fn permission_mode(d: &Value, mac: bool) -> Result<bool> {
     }
 }
 
-const CHECKPOINTS: [&str; 10] = [
-    "group", "access", "open", "profile", "channels", "control", "format", "audio", "wait",
+const CHECKPOINTS: [&str; 20] = [
+    "group",
+    "access",
+    "open",
+    "profile",
+    "channels",
+    "control",
+    "format",
+    "audio",
+    "wait",
     "stream",
+    "formatWrite",
+    "formatTimeout",
+    "formatEarly",
+    "formatShort",
+    "formatVersion",
+    "formatZero",
+    "formatCodec",
+    "formatMode",
+    "formatSize",
+    "formatConflict",
 ];
 
 // These diagnostics can only describe an interrupted trial. No phase
@@ -189,7 +207,11 @@ fn cancelled_checkpoint(value: &Value, job: &str) -> Option<&'static str> {
         .then_some(name)
 }
 
-fn describe_interruption(message: &mut Value, job: &str, point: &'static str) {
+fn describe_interruption(message: &mut Value, job: &str, point: &'static str, stage: Stage) {
+    // A format diagnostic belongs to the pre-press handshake only.
+    if point.starts_with("format") && stage != Stage::Connecting {
+        return;
+    }
     if message["phase"] == "stopped" && message["token"] == job && message["stop"] == "retired" {
         message["checkpoint"] = json!(point);
     }
@@ -542,8 +564,9 @@ impl Media {
         }
         if let Some(point) = cancelled_checkpoint(data, &p.id) {
             let job = p.id.clone();
+            let stage = p.cycle.stage();
             let mut message = self.stop_sound(s)?;
-            describe_interruption(&mut message, &job, point);
+            describe_interruption(&mut message, &job, point, stage);
             return Some(message);
         }
         let Some(event) = parse_event(data) else {
@@ -666,9 +689,20 @@ mod tests {
             for status in ["unknown", "requested", "inactive", "retired"] {
                 let mut reply =
                     json!({"type":"soundcheck","phase":"stopped","stop":status,"token":"trial"});
-                describe_interruption(&mut reply, "old", point);
+                if point.starts_with("format") {
+                    for stage in [
+                        Stage::Preview,
+                        Stage::Ready,
+                        Stage::Measuring,
+                        Stage::Stopped,
+                    ] {
+                        describe_interruption(&mut reply, "trial", point, stage);
+                        assert!(reply.get("checkpoint").is_none());
+                    }
+                }
+                describe_interruption(&mut reply, "old", point, Stage::Connecting);
                 assert!(reply.get("checkpoint").is_none());
-                describe_interruption(&mut reply, "trial", point);
+                describe_interruption(&mut reply, "trial", point, Stage::Connecting);
                 assert_eq!(
                     reply["checkpoint"].as_str(),
                     (status == "retired").then_some(point)

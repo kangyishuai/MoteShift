@@ -1383,12 +1383,27 @@ function checkSoundRecovery(check){
         'meter-manual-recheck');
     const stop={phase:'stopped',stop:'retired'};
     for(const checkpoint of ['group','access','open','profile','channels','control','format','audio','wait','stream']){
-        check(soundInterruption({...stop,checkpoint}).includes('中断时'),'meter-stage');
+        check(soundInterruption({...stop,checkpoint},'connecting').includes('中断时'),'meter-stage');
         check(soundInterruption({...stop,checkpoint,stop:'unknown'}).includes('急停')&&
             soundInterruption({...stop,checkpoint,stop:'requested'}).includes('收尾'),'meter-release-first');
     }
+    const failures={formatWrite:'已发出',formatTimeout:'时限内',formatEarly:'太早',formatShort:'不完整',
+        formatVersion:'协议版本',formatZero:'编码标记为 0',formatCodec:'声音编码',formatMode:'按住说话',formatSize:'包长度',
+        formatConflict:'互相矛盾'};
+    for(const [checkpoint,expected] of Object.entries(failures)){
+        const input={...stop,checkpoint};
+        const note=soundInterruption(input,'connecting');
+        check(note.includes(expected)&&note.includes('本轮未进入就绪状态')&&
+            !note.includes(checkpoint),'meter-format-detail');
+        for(const phase of ['preview','ready','measuring']){
+            check(soundInterruption(input,phase)===soundInterruption(stop,phase),'meter-no-late-format');
+        }
+        check(soundInterruption({...input,stop:'unknown'},'connecting').includes('急停')&&
+            soundInterruption({...input,stop:'requested'},'connecting').includes('收尾')&&
+            !soundInterruption({...input,phase:'complete'},'connecting').includes(expected),'meter-format-release-first');
+    }
     for(const checkpoint of ['toString','<private>',{body:'private'},null]){
-        check(soundInterruption({...stop,checkpoint})===soundInterruption(stop),'meter-fixed-stage');
+        check(soundInterruption({...stop,checkpoint},'connecting')===soundInterruption(stop,'connecting'),'meter-fixed-stage');
     }
     const before=seq,actualFront=soundForeground,actualDrop=dropSound;
     const version=inventoryVersion,monitored=state.monitored;
@@ -1442,6 +1457,37 @@ function checkSoundRecovery(check){
         window.moteReceive({type:'soundStopUnknown'});
         dismiss();
         check(!dom.dialog.open&&$('#soundStopWarning')&&seq===before,'meter-warning-after-prepare');
+        soundStopUnknown=false;
+        // Exercise the actual dialog and permit checks using a synthetic
+        // pre-press failure. The stale success cannot become a reading.
+        const failed=soundPanel={turn:++soundSerial,ctx:contextVersion,page,view:activeView,editorView:state.editorView,
+            revision:state.revision,generation:inventoryVersion,sequence:1,confirmed:true,closed:false,
+            permission:false,token:'format-trial',phase:'connecting'};
+        showSoundProgress(failed,'检查中');soundDeadline(failed,40000);
+        const reply={type:'soundcheck',phase:'stopped',sequence:2,stop:'retired',permission:false,
+            token:failed.token,checkpoint:'formatTimeout'};
+        soundEvent({...reply,token:'previous'});
+        check(!failed.closed&&$('#soundLevel'),'meter-format-other-trial');
+        soundEvent(reply);
+        soundEvent({...reply,sequence:3,phase:'complete',reading});
+        check(failed.closed&&$('#soundPanel').textContent.includes('时限内没有等到格式回复')&&
+            !$('#soundLevel')&&!$('#soundPanel .sound-numbers')&&!dom.dialog.querySelector('[data-action=accept]')&&
+            drops.length===1&&seq===before,'meter-no-retry-after-format');
+        dismiss();
+        for(const [permission,remotePermission,confirmed,stop,expected] of [
+            [true,true,true,'unknown','急停'],[true,true,true,'requested','仍在收尾'],
+            [true,true,true,'retired','蓝牙授权'],[false,true,true,'retired','本轮信息未确认'],
+            [false,false,false,'retired','本轮信息未确认']
+        ]){
+            const c=soundPanel={...failed,turn:++soundSerial,token:'format-'+soundSerial,
+                permission,confirmed,sequence:1,phase:'connecting',closed:false};
+            showSoundProgress(c,'核对中');soundDeadline(c,40000);
+            soundEvent({...reply,token:c.token,permission:remotePermission,stop});
+            check(c.closed&&$('#soundPanel').textContent.includes(expected)&&
+                !$('#soundPanel').textContent.includes('格式回复')&&!$('#soundLevel')&&seq===before,
+                'meter-no-cross-permission-detail');
+            dismiss();
+        }
         soundStopUnknown=false;
         for(const route of ['home','remote']){
             page=route;render();

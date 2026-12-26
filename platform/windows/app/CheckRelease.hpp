@@ -4,6 +4,7 @@
 #include <atomic>
 #include <string>
 #include <string_view>
+#include "../../VoiceFormat.h"
 
 namespace mote_check {
 enum class Release { Pending, Confirmed, Unknown };
@@ -25,6 +26,10 @@ inline std::wstring_view name(Checkpoint point) noexcept {
     case Checkpoint::Stream:return L"stream";
     default:return {};
     }
+}
+
+inline const char *formatIssue(Checkpoint point,MSVoiceFormat format) noexcept {
+    return point==Checkpoint::Format?ms_format_issue(format):nullptr;
 }
 
 class Receipt {
@@ -76,6 +81,10 @@ public:
 inline bool releaseTest(){
     if(!name(Checkpoint::None).empty()||!name(static_cast<Checkpoint>(99)).empty())return false;
     constexpr std::wstring_view labels[]={L"group",L"access",L"open",L"profile",L"channels",L"control",L"format",L"audio",L"wait",L"stream"};
+    if(formatIssue(Checkpoint::Format,MSFormatAccepted2)||
+       formatIssue(Checkpoint::Wait,MSFormatTimeout)||
+       !formatIssue(Checkpoint::Format,MSFormatTimeout)||
+       std::string_view(formatIssue(Checkpoint::Format,MSFormatTimeout))!="formatTimeout")return false;
     unsigned point=0;
     for(const auto label:labels)if(name(static_cast<Checkpoint>(++point))!=label)return false;
     // 3^5 outcomes for the same ordered calls as the worker. A failed step

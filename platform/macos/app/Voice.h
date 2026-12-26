@@ -1,6 +1,7 @@
 // In-memory desktop capture. This header belongs to Native.m exclusively.
 #import "../m0/Signal.h"
 #import "../../SoundCheck.h"
+#import "../../VoiceFormat.h"
 #import "../../Battery.h"
 #import <stdatomic.h>
 #import <IOKit/IOKitLib.h>
@@ -68,7 +69,7 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     uint64_t bindingEntry;
     IONotificationPortRef sourcePort;
     io_object_t sourceWatch;
-    CFTimeInterval holdUntil;
+    CFTimeInterval holdUntil,formatUntil;
     NSString *job;
     __weak NSWindow *origin;
     MSStage stage;
@@ -79,7 +80,8 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     NSMutableDictionary<NSString*,CBCharacteristic*> *identity;
     CBCharacteristic *batteryValue;
     NSMutableData *pcm;
-    unsigned pendingServices,pendingReads,streamID,frameSize,frameCount;
+    unsigned pendingServices,pendingReads,streamID,frameCount;
+    MSVoiceFormat formatState;
     Signal decoder;
     CFTimeInterval started,stopAt,lastSample,lastReport;
     CBCentralManager *central;
@@ -118,8 +120,10 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(seconds*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
         MSRecorder *owner=weak;
         if(owner && owner->stage==when && !(when==Streaming && owner->computer && owner->stopping) &&
-           !(when==Streaming && owner->checking && owner->draining))
+           !(when==Streaming && owner->checking && owner->draining)){
+            if(when==Enabling)ms_format_expire(&owner->formatState);
             [owner discard:@"收音超时，未发送本段"];
+        }
     });
 }
 - (BOOL)owns:(NSString*)token { return !batteryOnly && !checking && [job isEqual:token]; }
@@ -439,20 +443,37 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     if(batteryService&&!checking)[remote discoverCharacteristics:@[[CBUUID UUIDWithString:@"2A19"]] forService:batteryService];
     if(batteryOnly)return;
     stage=Enabling;
+    formatUntil=NSProcessInfo.processInfo.systemUptime+10;
     [self expire:Enabling seconds:10];
     [remote setNotifyValue:YES forCharacteristic:ctl];
 }
+- (BOOL)formatWindowOpen {
+    if(NSProcessInfo.processInfo.systemUptime<formatUntil)return YES;
+    ms_format_expire(&formatState);
+    [self discard:@"语音准备已超时"];
+    return NO;
+}
 - (void)peripheral:(CBPeripheral*)p didUpdateNotificationStateForCharacteristic:(CBCharacteristic*)c error:(NSError*)err {
     if(stage==Closed||p!=remote)return;
-    if(err||![self live]||![self bound]||!c.isNotifying||stage!=Enabling){
+    if(err||![self live]||![self bound]||!c.isNotifying){
         [self discard:@"无法确认语音通知"];return;
     }
+    if(stage!=Enabling){
+        if((stage==Waiting||stage==Streaming)&&(c==ctl||c==audio)&&ms_format_accepted(formatState))return;
+        [self discard:@"语音通知顺序异常"];return;
+    }
+    if(![self formatWindowOpen])return;
     if(c==ctl) {
-        if(!remote.canSendWriteWithoutResponse){[self discard:@"蓝牙设备正忙"];return;}
+        // A repeated notification-state callback cannot send a second
+        // query or replace a decision already made for this connection.
+        if(formatState!=MSFormatIdle)return;
+        if(!ms_format_begin(&formatState,remote.canSendWriteWithoutResponse)){
+            [self discard:@"蓝牙设备正忙"];return;
+        }
         const uint8_t caps[]={10,1,0,0,3,3};
         [remote writeValue:[NSData dataWithBytes:caps length:sizeof(caps)] forCharacteristic:tx
                      type:CBCharacteristicWriteWithoutResponse];
-    }else if(c==audio && ctl.isNotifying && frameSize==120){
+    }else if(c==audio && ctl.isNotifying && ms_format_accepted(formatState)){
         stage=Waiting;
         if(holdSeconds==45)holdUntil=NSProcessInfo.processInfo.systemUptime+45;
         if(NSProcessInfo.processInfo.systemUptime>=holdUntil){[self discard:@"本次等待已到期"];return;}
@@ -497,10 +518,13 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     if(batteryOnly){[self discard:@"电量核对意外中断"];return;}
     if(c==ctl){
         if(b[0]==11 && stage==Enabling){
-            if(n<9||b[1]!=1||b[2]!=0||!(b[3]==2||b[3]==3)||b[4]!=3||b[5]!=0||b[6]!=120||![self bound]){
+            if(![self bound]){[self discard:@"设备身份已变化"];return;}
+            if(![self formatWindowOpen])return;
+            MSFormatAction action=ms_format_receive(&formatState,b,n,true);
+            if(action==MSFormatDuplicate)return;
+            if(action!=MSFormatEnableAudio){
                 [self discard:@"遥控器未确认按住模式和 16 kHz 编码，请重新准备"];return;
             }
-            frameSize=b[6];
             [p setNotifyValue:YES forCharacteristic:audio];
         }else if(b[0]==4){
             if(stage!=Waiting||NSProcessInfo.processInfo.systemUptime>=holdUntil||n<4||b[1]!=3||b[2]!=2||!b[3]||b[3]>128||![self bound]){
@@ -597,7 +621,10 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
 - (void)discard:(NSString*)message {
     if(stage==Closed)return;
     if(checking){
-        NSDictionary *result=@{@"type":@"soundcheck",@"phase":@"cancelled",@"job":job};
+        NSMutableDictionary *result=[@{@"type":@"soundcheck",@"phase":@"cancelled",
+            @"job":job,@"level":@0} mutableCopy];
+        const char *issue=ms_format_issue(formatState);
+        if(issue&&stage==Enabling&&!permissionOnly)result[@"checkpoint"]=[NSString stringWithUTF8String:issue];
         [self close];emitEvent(result);return;
     }
     if(batteryOnly){

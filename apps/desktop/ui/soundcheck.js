@@ -84,7 +84,7 @@ function soundVoiceHint(down){
             '请先松开。还没开始，请点「准备试音」。';
     }
 }
-function soundInterruption(v){
+function soundInterruption(v,phase){
     if(v.stop==='unknown')return '未确认设备已停止。请松开语音键，从托盘急停并退出轻遥。';
     if(v.stop==='requested')return '已请求停止，设备仍在收尾。请先松开语音键。';
     const points={
@@ -92,8 +92,25 @@ function soundInterruption(v){
         profile:'遥控器型号核对',channels:'语音服务核对',control:'开启控制通知',
         format:'语音格式协商',audio:'开启音频通知',wait:'等待按住语音键',stream:'接收声音或等待松键'
     };
-    if(v.stop==='retired'&&v.phase==='stopped'&&typeof v.checkpoint==='string'&&Object.hasOwn(points,v.checkpoint))
-        return '试音中断时正在进行「'+points[v.checkpoint]+'」。请先核对连接。';
+    const formats={
+        formatWrite:'系统没有确认已发出格式请求。',
+        formatTimeout:'在时限内没有等到格式回复。',
+        formatEarly:'格式回复到达得太早，无法确认是否属于本轮。',
+        formatShort:'格式回复不完整，无法核对声音格式。',
+        formatVersion:'遥控器回复的语音协议版本不受支持。',
+        formatZero:'遥控器回复的编码标记为 0，未确认可用编码。',
+        formatCodec:'遥控器回复的声音编码不受支持。',
+        formatMode:'遥控器没有确认按住说话模式。',
+        formatSize:'遥控器回复的音频包长度不符合要求。',
+        formatConflict:'准备期间收到的格式回复互相矛盾。'
+    };
+    const key=v.checkpoint;
+    if(v.stop==='retired'&&v.phase==='stopped'&&typeof key==='string'){
+        if(phase==='connecting'&&Object.hasOwn(formats,key))
+            return formats[key]+'轻遥本轮未进入就绪状态。请先核对连接。';
+        if(Object.hasOwn(points,key)&&(key!=='format'||phase==='connecting'))
+            return '试音中断时正在进行「'+points[key]+'」。请先核对连接。';
+    }
     return '连接、格式、时间或前台状态发生变化。未确认正常收尾。';
 }
 function interruptSoundOnChange(c){
@@ -173,9 +190,16 @@ function soundEvent(v){
         closeSound();if($('#soundPanel'))dismiss();return;
     }
     const previous=c.phase;c.sequence=v.sequence;
-    if(v.phase==='stopped'&&v.stop==='unknown')rememberSoundWarning();
-    if(v.permission!==c.permission||v.phase==='stopped'||c.permission&&v.phase!=='connecting'){
-        soundStopped(c,c.permission?'请先核对系统蓝牙授权，再单独准备试音。':soundInterruption(v));return;
+    if(v.stop==='unknown'||v.stop==='requested'){
+        if(v.stop==='unknown')rememberSoundWarning();
+        soundStopped(c,soundInterruption(v,previous));return;
+    }
+    if(v.permission!==c.permission||v.phase==='stopped'||c.permission&&v.phase!=='connecting'||
+        Object.hasOwn(v,'checkpoint')||Object.hasOwn(v,'stop')){
+        const confirmed=c.confirmed&&c.permission===false&&v.permission===false&&v.phase==='stopped';
+        const note=confirmed?soundInterruption(v,previous):c.permission&&v.permission===true?
+            '请先核对系统蓝牙授权，再单独准备试音。':'本轮信息未确认，请重新核对。';
+        soundStopped(c,note);return;
     }
     if(v.phase==='complete'){
         if(previous!=='measuring'||!soundReading(v.reading)){soundStopped(c,'计数不完整，不能确认本次结果。');return;}
