@@ -771,6 +771,25 @@ fn sound_compatible(cmd: &str) -> bool {
 }
 
 fn verify_bridge() -> Result<()> {
+    // Preview the fixed recovery text without presenting a system dialog.
+    for (issue, hints) in [
+        (
+            "occupied",
+            ["已有窗口", "打开轻遥", "设置 → 通用 → 退出轻遥"],
+        ),
+        ("unavailable", ["保留原文件", "读写权限", "不要删除"]),
+    ] {
+        let preview = crate::session::native(json!({"type":"startupNoticePreview","issue":issue}))?;
+        if !preview["message"]
+            .as_str()
+            .is_some_and(|text| hints.iter().all(|hint| text.contains(hint)))
+        {
+            return Err("启动问题的提示不完整");
+        }
+    }
+    if crate::session::native(json!({"type":"startupNoticePreview","issue":"unknown"})).is_ok() {
+        return Err("无法识别的启动提示未被拒绝");
+    }
     // This process has never started an observation. A clean, idempotent
     // release must never substitute for an actual reviewed result.
     for cleanup in [
@@ -958,11 +977,12 @@ pub fn launch() -> Result<()> {
     let mut managed = worker;
     let mut closing = None;
     let dir = data_path(testing)?;
-    let mut primary = if worker || testing {
-        None
-    } else {
-        Some(resident::guard(&dir, "resident.lock")?)
-    };
+    let (mut primary, workspace) = resident::initial_locks(
+        &dir,
+        !worker && !testing,
+        mode.as_deref(),
+        resident::startup_notice,
+    )?;
     let light_pref = if testing {
         Some(false)
     } else {
@@ -974,10 +994,10 @@ pub fn launch() -> Result<()> {
             || (mode.as_deref() != Some("--single") && light_pref == Some(true)))
     {
         // A previous worker can still hold local drafts after its owner exited.
-        drop(resident::guard(&dir, "session.lock")?);
+        drop(workspace);
         return resident::run(primary, mode.as_deref());
     }
-    let mut guard = Some(resident::guard(&dir, "session.lock")?);
+    let mut guard = Some(workspace);
     let mut initial = Session::new(Store::open(&dir)?, testing)?;
     initial.lightweight = worker;
     initial.light_pref = light_pref;

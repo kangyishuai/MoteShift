@@ -334,6 +334,19 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
     auto kind=request.GetNamedString(L"type");
     if(kind==L"linkEntryTest")return mote_link_check::test()?done():error(L"现场输入检查失败");
     if(kind==L"linkEntry")return mote_link_check::prompt(request);
+    if(kind==L"startupNotice"||kind==L"startupNoticePreview"){
+        const auto issue=request.GetNamedString(L"issue");
+        if(request.Size()!=2||(issue!=L"occupied"&&issue!=L"unavailable"))return error(L"启动提示无效");
+        const wchar_t *message=issue==L"occupied"?
+            L"工作区正被占用。请切回已有窗口，或从系统托盘选择「打开轻遥」。在「设置 → 通用」核对当前版本。\n\n如需换版本，请先保存草稿，再选「设置 → 通用 → 退出轻遥」，然后打开需要的那一份。":
+            L"无法打开本机工作区。请保留原文件，检查当前账户对工作区的读写权限。不要删除数据或锁文件。";
+        if(kind==L"startupNoticePreview"){
+            JsonObject preview;put(preview,L"message",message);return preview;
+        }
+        if(!check())return error(L"启动提示已失效");
+        return MessageBoxW(nullptr,message,L"这份轻遥未能打开",MB_OK|MB_ICONINFORMATION)?
+            done():error(L"无法显示启动提示");
+    }
     if(kind==L"ordinaryCheckHost"){
         DWORD session=0;
         const bool allowed=ProcessIdToSessionId(GetCurrentProcessId(),&session)&&session!=0&&
