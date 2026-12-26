@@ -117,6 +117,36 @@ class Mutations(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "wrong counterexample path"):
                 witness(result, fault)
 
+    def test_handoff_requires_each_intended_start_and_a_distinct_shortest_trace(self):
+        self.assertEqual(MODELS.get("handoff"), (18, 0xffffff))
+        lines = [f"contract {name} states=3 transitions={n*3} alphabet={n} shortest_path_max=2 witnesses={mask:#x}"
+                 for name, (n, mask) in MODELS.items()]
+        row = next(line for line in lines if line.startswith("contract handoff "))
+        for changed in ("", row + "\n" + row, row.replace("0xffffff", "0xbfffff"),
+                        row.replace("transitions=54 alphabet=18", "transitions=51 alphabet=17")):
+            with self.assertRaises(ValueError):
+                model_totals("\n".join(lines).replace(row, changed))
+        faults = [f for f in CASES if f.file == "handoff"]
+        self.assertEqual({(f.path, f.trigger) for f in faults}, {
+            ("", "Bind(Empty)"), ("", "Bind(Zero)"), ("", "Restrict(Later)"),
+            ("", "Restrict(AlreadyExpired)"), ("Bind(First)", "Accept(Retry)"),
+            ("Bind(First)", "Accept(Other)"), ("Bind(Retry)", "Cancel"), ("Bind(First)", "Accept(First)"),
+        })
+        self.assertEqual(len(faults), 8)
+        for fault in faults:
+            output = (f"test contracts::{fault.test} ... FAILED\n"
+                      f'Error: "counterexample [{fault.path}] -> {fault.trigger}: {fault.violation}"\n'
+                      "test result: FAILED. 0 passed; 1 failed;")
+            run = CompletedProcess([], 101, output)
+            self.assertIn(fault.trigger, witness(run, fault))
+            for other in faults:
+                if other != fault:
+                    with self.assertRaises(ValueError):
+                        witness(run, other)
+            run.stdout = output.replace(f"[{fault.path}]", "[Advance]")
+            with self.assertRaisesRegex(ValueError, "wrong counterexample path"):
+                witness(run, fault)
+
     def test_ci_runs_counterexamples_after_the_regular_check(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         command = "run: python -B tools/check_mutations.py"

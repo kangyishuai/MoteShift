@@ -2,6 +2,7 @@
 //! separately checks the view, caller token, endpoint and cancellation gate.
 use std::time::{Duration, Instant};
 
+#[cfg_attr(test, derive(Clone, PartialEq, Eq, Hash))]
 enum Phase {
     Offered,
     Awaiting((String, u32)),
@@ -11,6 +12,7 @@ enum Phase {
 /// A nonrenewable offer. Only the exact bound attempt can consume it.
 /// Callers supply nondecreasing instants from the same clock. When a lease
 /// expires, cancel it to recover the identity of the job that must stop.
+#[cfg_attr(test, derive(Clone, PartialEq, Eq, Hash))]
 pub struct Handoff {
     phase: Phase,
     until: Instant,
