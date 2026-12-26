@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import posixpath
@@ -12,8 +13,10 @@ from urllib.parse import unquote
 
 if __package__:
     from .contract_rules import check_cases
+    from .git_objects import MAX_BLOB, batch
 else:
     from contract_rules import check_cases
+    from git_objects import MAX_BLOB, batch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPE_DIGEST = "ec8eb2df2b23735287b4452cda2c5c28a13adfef92bbdddde3e50bd5bd768b9f"
@@ -58,7 +61,7 @@ def blocked_path(name: str) -> bool:
 
 
 def inspect_blob(name: str, data: bytes, errors: list[str]) -> str:
-    if b"\0" in data or len(data) > 1024 * 1024:
+    if b"\0" in data or len(data) > MAX_BLOB:
         errors.append(f"{name}: binary or over 1 MiB, review packaging first")
         return ""
     try:
@@ -79,21 +82,22 @@ def load_files(staged: bool = False) -> tuple[dict[str, str], list[str]]:
     """Inspect exact index bytes at commit time. Ignore private, untracked work."""
     files: dict[str, str] = {}
     errors = []
-    for record in git("ls-files", "-s", "-z").split(b"\0"):
-        if not record:
-            continue
-        meta, raw_name = record.split(b"\t", 1)
-        name = raw_name.decode("utf-8")
-        mode, oid, stage = meta.decode().split()
-        path = ROOT / name
-        if blocked_path(name) or mode not in {"100644", "100755"} or stage != "0":
-            errors.append("local/private, symlink, submodule or unmerged file (path withheld)")
-            continue
-        if not staged and (not path.is_file() or path.is_symlink()):
-            errors.append(f"{name}: missing or unsafe working copy")
-            continue
-        data = git("cat-file", "blob", oid) if staged else path.read_bytes()
-        files[name] = inspect_blob(name, data, errors)
+    with (batch(ROOT) if staged else nullcontext()) as read:
+        for record in git("ls-files", "-s", "-z").split(b"\0"):
+            if not record:
+                continue
+            meta, raw_name = record.split(b"\t", 1)
+            name = raw_name.decode("utf-8")
+            mode, oid, stage = meta.decode().split()
+            path = ROOT / name
+            if blocked_path(name) or mode not in {"100644", "100755"} or stage != "0":
+                errors.append("local/private, symlink, submodule or unmerged file (path withheld)")
+                continue
+            if not staged and (not path.is_file() or path.is_symlink()):
+                errors.append(f"{name}: missing or unsafe working copy")
+                continue
+            data = read("blob", oid) if staged else path.read_bytes()
+            files[name] = inspect_blob(name, data, errors)
     return files, errors
 
 

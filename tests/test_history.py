@@ -71,6 +71,34 @@ class HistoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsafe entry"):
             history.scan(history.push_ranges([ref(tip)]))
 
+    def test_staged_scan_uses_the_index_and_each_original_path(self):
+        text = "样本文字\n".encode()
+        (self.repo / "test.txt").write_bytes(text)
+        (self.repo / "second.txt").write_bytes(text)
+        self.git("add", "test.txt", "second.txt")
+        (self.repo / "test.txt").write_bytes(b"unstaged\n")
+        (self.repo / "untracked.txt").write_bytes(b"ignore\n")
+        values, errors = project_checks.load_files(staged=True)
+        self.assertEqual(errors, [])
+        self.assertEqual(values, {"test.txt": text.decode(), "second.txt": text.decode()})
+        working, errors = project_checks.load_files(staged=False)
+        self.assertEqual(working, {"test.txt": "unstaged\n", "second.txt": text.decode()})
+        self.assertEqual(errors, [])
+        (self.repo / "test.txt").write_bytes(b"binary\0example")
+        self.git("add", "test.txt")
+        (self.repo / "test.txt").write_bytes(text)
+        values, errors = project_checks.load_files(staged=True)
+        self.assertEqual(values["second.txt"], text.decode())
+        self.assertTrue(any("binary" in issue for issue in errors))
+        self.assertEqual(project_checks.load_files(staged=False)[1], [])
+
+    def test_staged_index_does_not_fall_back_to_disk_if_git_cannot_supply_a_blob(self):
+        missing = "b" * len(self.base)
+        self.git("update-index", "--add", "--cacheinfo", f"100644,{missing},test.txt")
+        with self.assertRaisesRegex(ValueError, "Git object header"):
+            project_checks.load_files(staged=True)
+        self.assertEqual((self.repo / "test.txt").read_bytes(), b"public\n")
+
     def test_inspect_commit_message_and_tag_text(self):
         marker = "/" + "home" + "/example/sample"
         tip = self.commit(marker, "ordinary\n")

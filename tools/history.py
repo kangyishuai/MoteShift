@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import subprocess
 from typing import Iterable
 
 if __package__:
     from . import project_checks as checks
+    from .git_objects import MAX_BLOB, OID, ReadObject, batch
 else:
     import project_checks as checks
-
-OID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
+    from git_objects import MAX_BLOB, OID, ReadObject, batch
 
 
 def git(*args: str) -> bytes:
@@ -69,9 +68,14 @@ def scan(ranges: list[str]) -> int:
     commits = set()
     for span in ranges:
         commits.update(git("rev-list", span, "--").decode().splitlines())
+    with batch(checks.ROOT) as read:
+        return inspect_commits(commits, read)
+
+
+def inspect_commits(commits: set[str], read: ReadObject) -> int:
     blobs = set()
     for commit in sorted(commits):
-        if checks.SENSITIVE.search(git("cat-file", "commit", commit).decode("utf-8")):
+        if checks.SENSITIVE.search(read("commit", commit).decode("utf-8")):
             raise ValueError(f"{commit[:12]}: possible private data in commit (value withheld)")
         for row in git("ls-tree", "--full-tree", "-rlz", commit).split(b"\0"):
             if not row:
@@ -80,11 +84,11 @@ def scan(ranges: list[str]) -> int:
             mode, kind, oid, size = metadata.decode().split()
             name = path.decode("utf-8")
             if (kind != "blob" or mode not in {"100644", "100755"}
-                    or checks.blocked_path(name) or int(size) > 1024 * 1024):
+                    or checks.blocked_path(name) or int(size) > MAX_BLOB):
                 raise ValueError(f"{commit[:12]}: unsafe entry (path withheld)")
             if oid not in blobs:
                 errors: list[str] = []
-                checks.inspect_blob(name, git("cat-file", "blob", oid), errors)
+                checks.inspect_blob(name, read("blob", oid), errors)
                 if errors:
                     raise ValueError(f"{commit[:12]}: {errors[0]}")
                 blobs.add(oid)
