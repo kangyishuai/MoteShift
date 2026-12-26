@@ -14,6 +14,10 @@ const dom={page:$('#page'),rail:$('#rail'),dialog:$('#dialog'),notice:$('#notice
 let state=null,device={},page='home',chosen='ok',tab='general',installed={},activeView=0,seq=0,noticeTimer,queuedDraft;
 let contextVersion=0,userEdit=0,locking=false;
 let voiceStatus={phase:'idle'},lastFocus=null,dialogCommit=null;
+// Keep the visible message. Only the synthetic checks use the category.
+class BridgeFailure extends Error {
+    constructor(kind,id,message){super(message);this.kind=kind;this.id=id;}
+}
 const calls=new Map();
 const urgentAudio=new Map();
 function native(type,data={}){
@@ -31,7 +35,7 @@ const postNative=(type,data,retire)=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
     const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','soundcheck_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','peer_decline','segments_drop','history_drop','prompt_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_open_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop_letter','peer_letter_drop','peer_stop'].includes(type);
     if(!retire&&!['practice_stop','routine_stop','player_stop','speech_stop','emergency','lock','task_abort'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
-    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new Error('请求未收到回执，请核对状态。'));},retire?3500:['practice_summary','soundcheck_prepare','soundcheck_confirm','voice_adopt','voice_group_adopt','undo_draft','clear_draft','private_erase','correct_apply','draft_check','draft','save','private','resident_save','resident_status','task_open_prepare','task_open_confirm','segments_review','segments_apply','voice_state','peer_letter_review','peer_adopt','peer_discard','peer_state','peer_stop_letter','peer_preview','peer_confirm'].includes(type)?6000:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
+    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new BridgeFailure('timeout',id,'请求未收到回执，请核对状态。'));},retire?3500:['practice_summary','soundcheck_prepare','soundcheck_confirm','voice_adopt','voice_group_adopt','undo_draft','clear_draft','private_erase','correct_apply','draft_check','draft','save','private','resident_save','resident_status','task_open_prepare','task_open_confirm','segments_review','segments_apply','voice_state','peer_letter_review','peer_adopt','peer_discard','peer_state','peer_stop_letter','peer_preview','peer_confirm'].includes(type)?6000:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
     calls.set(id,{resolve,reject,timeout});
     window.ipc.postMessage(JSON.stringify({...data,inventory:inventoryVersion.toString(),type,seq:id}));
 });
@@ -52,7 +56,7 @@ window.moteReceive=payload=>{
         const call=calls.get(payload.seq);
         if(!call)return;
         clearTimeout(call.timeout);calls.delete(payload.seq);
-        if(payload.error)call.reject(new Error(payload.error));
+        if(payload.error)call.reject(new BridgeFailure('refused',payload.seq,payload.error));
         else{
             if(payload.data?.locked===true){
                 const version=numberStamp(payload.data.inventory);
@@ -765,4 +769,4 @@ window.addEventListener('blur',()=>{
     go(res.page||'home');
     const ready=typeof checkLocalView==='function'?await checkLocalView():Boolean($('#rail nav')&&$('h1'));
     window.ipc.postMessage(JSON.stringify({seq:++seq,type:'mounted',ready}));
-})().catch(e=>{if(typeof checkLocalView==='function')window.ipc.postMessage(JSON.stringify({seq:++seq,type:'failed_test',step:e.message}));dom.page.innerHTML=empty('warn','未能打开工作区',e.message,btn('reload','重新检查','refresh'));});
+})().catch(e=>{if(typeof checkLocalView==='function')window.ipc.postMessage(JSON.stringify({seq:++seq,type:'failed_test',step:offlineReason(e)}));dom.page.innerHTML=empty('warn','未能打开工作区',e.message,btn('reload','重新检查','refresh'));});

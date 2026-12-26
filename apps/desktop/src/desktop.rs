@@ -663,15 +663,22 @@ fn hold_temporary_input(view: &Option<View>, session: &Session) -> bool {
 }
 
 fn tell(view: &Option<View>, event: Value) {
+    queue_reply(view, event);
+}
+
+// Queue acceptance is not proof that the page consumed a reply.
+fn queue_reply(view: &Option<View>, event: Value) -> bool {
     if let Some(v) = view {
         v.draft_ingress.published(&event);
         // Evaluate data as JSON. A JavaScript object literal has special
         // semantics for keys like "__proto__", even when the key is quoted.
         let data = json!(event.to_string());
-        let _ = v
+        return v
             .web
-            .evaluate_script(&format!("window.moteReceive?.(JSON.parse({data}))"));
+            .evaluate_script(&format!("window.moteReceive?.(JSON.parse({data}))"))
+            .is_ok();
     }
+    false
 }
 
 fn sound_compatible(cmd: &str) -> bool {
@@ -1526,6 +1533,8 @@ pub fn launch() -> Result<()> {
                     return;
                 };
                 trace.note(Phase::IpcDispatched);
+                let first_save=testing && request["type"]=="save" && trace.begin_save();
+                if testing && request["type"]=="dictionary_sample"{trace.note(Phase::DictionarySample);}
                 let ready=testing&&request["type"]=="mounted"&&request["ready"]==true;
                 if ready {
                     #[cfg(windows)]
@@ -2193,11 +2202,13 @@ pub fn launch() -> Result<()> {
                 if before && peer.deadline().is_none() {
                     tell(&view, peer.state());
                 }
+                if first_save{trace.note(if result.is_ok(){Phase::SaveAccepted}else{Phase::SaveRefused});}
                 let event = match result {
                     Ok(data) => json!({"seq":seq,"data":data,"page":opening}),
                     Err(reason) => json!({"seq":seq,"error":reason}),
                 };
-                tell(&view, event);
+                let queued=queue_reply(&view, event);
+                if first_save{trace.note(if queued{Phase::ReplyQueued}else{Phase::QueueFailed});}
             }
             Event::UserEvent(Message::Peer(env)) => {
                 if let Some(value) = peer.event(session, *env)

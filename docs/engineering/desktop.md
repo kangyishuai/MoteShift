@@ -103,4 +103,6 @@ python3 -B tools/build_desktop.py --debug --verify-only --reopen-after 5
 
 `cargo run --locked -p moteshift-desktop -- --native-test` 核对原生 JSON 往返，在独立临时目录验证合成[诊断摘要](diagnostics.md)的允许写入、逐字节读回和拒绝不写。`--self-test` 在临时隔离目录使用合成状态打开隐藏系统网页视图，实际检查全部内置页面、编辑版本、口令预览、任务登记、锁定、隐私及禁止调用设备后才退出成功。`--resident-test` 用两个隔离进程核对工作区就绪、关窗、最后的编辑及锁定通知。以上自检均不读真实窗口、不打开蓝牙或麦克风。设备实验见 [M0 指南](../verification/m0-runbook.md)。
 
+隐藏窗口自检失败时可按[启动与回执标记](../verification/idle.md)核对阶段。超时不能算作操作已被正确拒绝。遇到保存回执不明时先读回实际版本，不要原样重发。
+
 出现目标错位、误发送、输入未释放或未经同意的声音传输，立即使用托盘停止并退出，复核系统状态，保留脱敏证据。不要继续在真实业务窗口试验。
