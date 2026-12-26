@@ -327,10 +327,13 @@ JsonObject devices() {
 #include "Compact.hpp"
 #include "Practice.hpp"
 #include "Switcher.hpp"
+#include "LinkCheck.hpp"
 
 namespace {
 JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check) {
     auto kind=request.GetNamedString(L"type");
+    if(kind==L"linkEntryTest")return mote_link_check::test()?done():error(L"现场输入检查失败");
+    if(kind==L"linkEntry")return mote_link_check::prompt(request);
     if(kind==L"ordinaryCheckHost"){
         DWORD session=0;
         const bool allowed=ProcessIdToSessionId(GetCurrentProcessId(),&session)&&session!=0&&

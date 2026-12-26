@@ -65,6 +65,43 @@ fn mode(args: &[String]) -> Result<Option<(Side, bool)>> {
     }
 }
 
+fn keypad_mode(args: &[String]) -> Result<bool> {
+    if !args.iter().any(|arg| arg == "--keypad") {
+        return Ok(false);
+    }
+    if !matches!(args,[role,temp,keypad] if role=="--join" && temp=="--temporary-return" && keypad=="--keypad")
+    {
+        return Err("点击输入仅用于 Windows 端临时回程核对");
+    }
+    Ok(true)
+}
+
+fn operator_entry(
+    gate: &Switch,
+    keypad: bool,
+    number: u8,
+    cards: Option<(&str, &str)>,
+) -> Result<String> {
+    if !keypad {
+        return prompt(gate);
+    }
+    gate.check()?;
+    let mut request = serde_json::json!({"type":"linkEntry","number":number,
+        "remaining":gate.expires().saturating_duration_since(Instant::now()).as_millis(),"card":cards.is_some()});
+    if let Some((a, b)) = cards {
+        request["a"] = display_card(a)?.into();
+        request["b"] = display_card(b)?.into();
+    }
+    let result = moteshift_platform::call(&request.to_string())?;
+    gate.check()?;
+    let value = serde_json::from_str::<serde_json::Value>(&result).map_err(|_| STOP)?;
+    let entry = value["entry"].as_str().ok_or(STOP)?;
+    if value != serde_json::json!({"entry":entry}) || entry.len() > 4 {
+        return Err(STOP);
+    }
+    Ok(entry.to_string())
+}
+
 fn prompt(gate: &Switch) -> Result<String> {
     gate.check()?;
     let (tx, rx) = mpsc::sync_channel(1);
@@ -156,7 +193,7 @@ impl Progress {
         format!("0,{},{}", self.0.get(), elapsed.as_millis())
     }
 }
-fn pair(trial: &Trial<'_>) -> Result<Pair> {
+fn pair(trial: &Trial<'_>, keypad: bool) -> Result<Pair> {
     let gate = &trial.gate;
     let identity = Identity::create(trial.side.name(trial.temporary))?;
     let card = identity.public();
@@ -191,7 +228,8 @@ fn pair(trial: &Trial<'_>) -> Result<Pair> {
         Side::Host => eprintln!("两行都一致，才在本机输入 B 行最后 4 位并回车。"),
         Side::Join => eprintln!("两行都一致且 A 显示已就绪，才在本机输入 A 行最后 4 位并回车。"),
     }
-    if !approved(trial.side, a, b, &prompt(gate)?) {
+    let entered = operator_entry(gate, keypad, trial.local.octets()[3], Some((a, b)))?;
+    if !approved(trial.side, a, b, &entered) {
         return Err(STOP);
     }
     candidate.approve(&identity, gate, &other)
@@ -211,7 +249,14 @@ fn ordinary_host() -> bool {
 }
 
 fn run() -> Result<()> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let keypad = keypad_mode(&args)?;
+    if keypad {
+        if !cfg!(windows) {
+            return Err("请在 Windows 普通桌面使用点击输入");
+        }
+        args.pop();
+    }
     let selected = mode(&args)?;
     if std::env::var_os("CI").is_some()
         || !io::stdin().is_terminal()
@@ -228,7 +273,7 @@ fn run() -> Result<()> {
         return Ok(());
     };
     let progress = Progress::default();
-    let result = check(side, temporary, local, gate, started, &progress);
+    let result = check(side, temporary, local, gate, started, &progress, keypad);
     if result.is_err() {
         println!("{}", progress.stopped(started.elapsed()));
     }
@@ -242,6 +287,7 @@ fn check(
     gate: Switch,
     started: Instant,
     progress: &Progress,
+    keypad: bool,
 ) -> Result<()> {
     eprintln!(
         "{} · 仅一次双向合成测试，170 秒后停止。",
@@ -262,7 +308,10 @@ fn check(
         Side::Host => eprintln!("先在本机输入 B 屏的号码并回车。"),
         Side::Join => eprintln!("等 A 屏显示等待连接，再输入 A 屏的号码并回车。"),
     }
-    let remote = partner(local, &prompt(&gate)?)?;
+    let remote = partner(
+        local,
+        &operator_entry(&gate, keypad, local.octets()[3], None)?,
+    )?;
     link::validate_route(local, remote)?;
     progress.advance();
     let trial = Trial {
@@ -273,7 +322,7 @@ fn check(
         temporary,
         progress,
     };
-    let pair = pair(&trial)?;
+    let pair = pair(&trial, keypad)?;
     progress.advance();
     let data = trial.both(&pair);
     trial.gate.stop();
@@ -332,6 +381,30 @@ mod tests {
         }
         assert!(partner(Ipv4Addr::LOCALHOST, "17").is_err());
         assert_eq!(partner(local, "17")?, Ipv4Addr::new(10, 4, 9, 17));
+        Ok(())
+    }
+    #[test]
+    fn keypad_is_only_for_reviewed_join_and_obeys_the_original_expiry() -> Result<()> {
+        assert!(!keypad_mode(&["--join".into()])?);
+        assert!(keypad_mode(&[
+            "--join".into(),
+            "--temporary-return".into(),
+            "--keypad".into()
+        ])?);
+        for args in [
+            vec![
+                "--host".into(),
+                "--temporary-return".into(),
+                "--keypad".into(),
+            ],
+            vec!["--join".into(), "--keypad".into()],
+            vec!["--keypad".into(), "--join".into()],
+        ] {
+            assert!(keypad_mode(&args).is_err());
+        }
+        let gate = Switch::window(Duration::ZERO);
+        assert!(operator_entry(&gate, true, 2, None).is_err());
+        assert!(operator_entry(&gate, true, 2, Some(("one", "two"))).is_err());
         Ok(())
     }
     #[test]
