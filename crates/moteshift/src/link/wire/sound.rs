@@ -86,6 +86,29 @@ impl SoundListener {
     }
     /// Consume the listening capability. Never rearm after disconnect.
     pub fn receive(self, pair: &Pair, sink: &mut impl Sink) -> Result<u32> {
+        let stream = self.accept()?;
+        drop(self.listener);
+        receive_socket(stream, pair, &self.gate, sink)
+    }
+
+    /// For an explicitly authorized two-direction trial, keep the same
+    /// fixed listener for exactly one subsequent peer-initiated pickup.
+    /// A failed first stream does not grant a second one.
+    pub fn exchange(self, pair: &Pair, sink: &mut impl Sink) -> Result<(u32, Offer)> {
+        if self.listener.local_addr().map_err(|_| IO)?.port() != PORT {
+            return Err(INVALID);
+        }
+        let count = receive_socket(self.accept()?, pair, &self.gate, sink)?;
+        self.gate.check()?;
+        Ok((
+            count,
+            Offer {
+                listener: self,
+                pair: pair.clone(),
+            },
+        ))
+    }
+    fn accept(&self) -> Result<TcpStream> {
         let until = (Instant::now() + Duration::from_secs(45)).min(self.gate.expires());
         loop {
             self.gate.check()?;
@@ -95,8 +118,8 @@ impl SoundListener {
             match self.listener.accept() {
                 Ok((socket, SocketAddr::V4(ip))) if *ip.ip() == self.peer => {
                     socket.set_nonblocking(false).map_err(|_| IO)?;
-                    drop(self.listener);
-                    return receive_socket(socket, pair, &self.gate, sink);
+                    self.gate.check()?;
+                    return Ok(socket);
                 }
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
@@ -105,6 +128,61 @@ impl SoundListener {
             std::thread::sleep(Duration::from_millis(30));
         }
     }
+}
+
+/// A single approved stream offered only to a specific requesting receiver.
+pub struct Offer {
+    listener: SoundListener,
+    pair: Pair,
+}
+impl Offer {
+    /// Reserve a one-shot fixed listener without capturing anything.
+    pub fn bind(local: Ipv4Addr, peer: Ipv4Addr, pair: &Pair, gate: &Switch) -> Result<Self> {
+        Ok(Self {
+            listener: SoundListener::bind(local, peer, gate)?,
+            pair: pair.clone(),
+        })
+    }
+    /// Consume the grant. Only a verified request can advance the source.
+    pub fn send(self, source: &mut impl Source) -> Result<u32> {
+        let stream = self.listener.accept()?;
+        drop(self.listener.listener);
+        offer_socket(stream, &self.pair, &self.listener.gate, source)
+    }
+}
+
+fn offer_socket(
+    stream: TcpStream,
+    pair: &Pair,
+    gate: &Switch,
+    source: &mut impl Source,
+) -> Result<u32> {
+    let wire = pickup::server(stream, pair, gate, pickup::AUDIO, gate.expires())?;
+    send_frames(wire, gate, source)
+}
+
+/// Initiate a connection to receive one approved stream. Never bind a
+/// listener, reuse a draft session, or repeat a request on failure.
+pub fn request(
+    local: Ipv4Addr,
+    peer: Ipv4Addr,
+    pair: &Pair,
+    gate: &Switch,
+    sink: &mut impl Sink,
+) -> Result<u32> {
+    request_socket(connect(local, peer, PORT, gate)?, pair, gate, sink)
+}
+fn request_socket(
+    stream: TcpStream,
+    pair: &Pair,
+    gate: &Switch,
+    sink: &mut impl Sink,
+) -> Result<u32> {
+    let mut wire = pickup::client(stream, pair, gate, pickup::AUDIO)?;
+    let count = receive_frames(&mut wire, gate, sink)?;
+    wire.conn.send_close_notify();
+    let _ = wire.flush();
+    Ok(count)
 }
 
 /// Connect to an explicit private address using the expected paired identity.
@@ -195,7 +273,17 @@ fn send_socket(
     .map_err(|_| INVALID)?;
     client.complete_io(&mut pipe).map_err(|_| INVALID)?;
     verify(&client, pair)?;
-    let mut wire = StreamOwned::new(client, pipe);
+    send_frames(StreamOwned::new(client, pipe), gate, source)
+}
+
+fn send_frames<C>(
+    mut wire: StreamOwned<C, Pipe>,
+    gate: &Switch,
+    source: &mut impl Source,
+) -> Result<u32>
+where
+    StreamOwned<C, Pipe>: Read + Write,
+{
     let greeting = packet(&mut wire)?;
     let epoch = u64::from_be_bytes(greeting[2..10].try_into().map_err(|_| INVALID)?);
     if epoch == 0 || greeting != tag(START, epoch, 0) {
@@ -269,17 +357,31 @@ fn receive_socket(
     server.complete_io(&mut pipe).map_err(|_| INVALID)?;
     verify(&server, pair)?;
     let mut wire = StreamOwned::new(server, pipe);
+    let count = receive_frames(&mut wire, gate, sink)?;
+    wire.conn.send_close_notify();
+    let _ = wire.flush();
+    Ok(count)
+}
+
+fn receive_frames<C>(
+    wire: &mut StreamOwned<C, Pipe>,
+    gate: &Switch,
+    sink: &mut impl Sink,
+) -> Result<u32>
+where
+    StreamOwned<C, Pipe>: Read + Write,
+{
     let epoch = local_ref()?;
     gate.check()?;
     sink.ready()?;
-    write(&mut wire, &tag(START, epoch, 0))?;
+    write(wire, &tag(START, epoch, 0))?;
     let mut count = 0;
     let mut closing = false;
     let mut fresh = Instant::now() + Duration::from_secs(105);
     loop {
         gate.check()?;
         wire.sock.deadline = fresh.min(Instant::now() + Duration::from_millis(300));
-        let received = packet(&mut wire)?;
+        let received = packet(wire)?;
         let kind = received[1];
         if received != tag(kind, epoch, count) || Instant::now() >= wire.sock.deadline {
             return Err(INVALID);
@@ -312,10 +414,8 @@ fn receive_socket(
             _ => return Err(INVALID),
         }
         gate.check()?;
-        write(&mut wire, &received)?;
+        write(wire, &received)?;
         if kind == END {
-            wire.conn.send_close_notify();
-            let _ = wire.flush();
             return Ok(count);
         }
     }
@@ -404,6 +504,14 @@ mod tests {
         }
     }
     fn play(source: &mut Synthetic, sink: &mut Virtual, wrong: bool) -> Result<bool> {
+        exercise(source, sink, wrong, false)
+    }
+    fn exercise(
+        source: &mut Synthetic,
+        sink: &mut Virtual,
+        wrong: bool,
+        requested: bool,
+    ) -> Result<bool> {
         let a = Identity::create("same")?;
         let b = Identity::create("same")?;
         let c = Identity::create("same")?;
@@ -419,8 +527,23 @@ mod tests {
             .clone()
             .unwrap_or_else(|| Switch::window(Duration::from_secs(5)));
         std::thread::scope(|threads| {
-            let remote = threads.spawn(|| receive_socket(receiving, &server, &rx, sink));
-            let sent = send_socket(sending, &client, &tx, source);
+            let (sender, recipient, outgoing, incoming) = if requested {
+                (receiving, sending, server, client)
+            } else {
+                (sending, receiving, client, server)
+            };
+            let remote = threads.spawn(move || {
+                if requested {
+                    request_socket(recipient, &incoming, &rx, sink)
+                } else {
+                    receive_socket(recipient, &incoming, &rx, sink)
+                }
+            });
+            let sent = if requested {
+                offer_socket(sender, &outgoing, &tx, source)
+            } else {
+                send_socket(sender, &outgoing, &tx, source)
+            };
             let received = remote.join().map_err(|_| IO)?;
             Ok(sent.is_ok() && received == sent)
         })
@@ -437,6 +560,43 @@ mod tests {
     }
     fn block(value: u8) -> Piece {
         Piece::Audio(Box::new([value; 480]))
+    }
+
+    #[test]
+    fn initiating_the_connection_can_receive_the_complete_stream_and_revoke_it() -> Result<()> {
+        for situation in ["normal", "wrong", "stop", "missing"] {
+            let mut frames = Vec::new();
+            let mut expected = Vec::new();
+            for i in 0..67 {
+                let block = std::array::from_fn(|k| ((i * 31 + k * 13) % 256) as u8);
+                expected.push(block);
+                frames.push(Piece::Audio(Box::new(block)));
+            }
+            if situation != "missing" {
+                frames.push(Piece::Tail);
+            }
+            frames.push(Piece::End);
+            let mut tx = clip(frames);
+            let mut rx = Virtual::default();
+            if situation == "stop" {
+                rx.gate = Some(Switch::window(Duration::from_secs(5)));
+            }
+            let ok = exercise(&mut tx, &mut rx, situation == "wrong", true)?;
+            assert_eq!(ok, situation == "normal");
+            assert_eq!(rx.ended, ok);
+            match situation {
+                "normal" => {
+                    assert_eq!(rx.payloads, expected);
+                    assert_eq!(tx.acknowledged, 67);
+                    assert_eq!(rx.tails, [67]);
+                    assert_eq!(tx.peak, 4);
+                }
+                "wrong" => assert!(!tx.ready && rx.payloads.is_empty()),
+                "stop" => assert_eq!(rx.payloads, &expected[..1]),
+                _ => assert!(rx.tails.is_empty()),
+            }
+        }
+        Ok(())
     }
 
     #[test]

@@ -15,7 +15,7 @@ pub use wire::{
     Candidate, Channel, Inbound, Listener, Prepared, Switch, TemporaryPort, answer, exchange,
     receive,
 };
-pub use wire::{roster, sound};
+pub use wire::{pickup, roster, sound};
 
 /// Current protocol is private IPv4 only. No hostname, proxy or relay.
 pub fn private(ip: std::net::Ipv4Addr) -> bool {
