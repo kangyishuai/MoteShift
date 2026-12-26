@@ -7,7 +7,8 @@ function rememberRoute(){
     const address=$('#peerAddress'),local=$('#peerLocal');
     if(!address||!local)return null;
     return {pair:form.id==='pairSetup',alias:$('#peerAlias')?.value,source:form.dataset.source,mine:form.dataset.mine,view:form.dataset.view,revision:form.dataset.revision,
-        ip:address.value,start:address.selectionStart,end:address.selectionEnd,local:local.value,
+        ip:address.value,start:address.selectionStart,end:address.selectionEnd,
+        local:local.selectedOptions[0]?.textContent===local.value?local.value:'',
         text:$('#grantText')?.checked,pages:$('#grantPages')?.checked,
         focus:form.contains(active)?active.id:null,top:dom.page.scrollTop};
 }
@@ -16,12 +17,13 @@ function restoreRoute(saved){
     if(!saved||!form||state.private||state.locked||!saved.pair&&(!saved.mine||!saved.source)||
         ['view','revision','source','mine'].some(k=>form.dataset[k]!==saved[k]))return;
     const local=$('#peerLocal'),address=$('#peerAddress');
-    if(![...local.options].some(o=>o.value===saved.local)){
+    if(saved.local&&![...local.options].some(o=>o.value===saved.local&&o.textContent===saved.local)){
+        local.value='';address.value='';resetRouteGrants();
         notify('网卡已变化，请重新选择地址和权限。',true);return;
     }
     local.value=saved.local;address.value=saved.ip;
     if(saved.pair)$('#peerAlias').value=saved.alias;
-    else{$('#grantText').checked=saved.text;$('#grantPages').checked=saved.pages;}
+    else if(saved.local){$('#grantText').checked=saved.text;$('#grantPages').checked=saved.pages;}
     if(!dom.dialog.open&&document.hasFocus()&&['peerAddress','peerLocal','peerAlias','grantText','grantPages'].includes(saved.focus)){
         $('#'+saved.focus)?.focus({preventScroll:true});
         if(saved.focus==='peerAddress')address.setSelectionRange(saved.start,saved.end);

@@ -49,7 +49,8 @@ function draftToPeer(p){
     const range=rememberedRange?.edit===state.edit&&rememberedRange.end>rememberedRange.start;
     if(badSelection!==state.edit&&(!rememberedRange||range))try{span=reviewedSpan(range?'range':'all');}catch{}
     const label=span?.selected?'当前选区 · '+[...span.text].length+' 字':'当前草稿';
-    const send=span?sendButton(p,span.selected?'核对选区并传送':'核对全文并传送',range?'range':'all'):'';
+    const review=p.pickup==='choose'?(span?.selected?'核对取件选区':'核对取件全文'):(span?.selected?'核对选区并传送':'核对全文并传送');
+    const send=span?sendButton(p,review,range?'range':'all'):'';
     const note=span?'<p class="limit" dir="auto" tabindex="0">'+markedText(span.text)+'</p>':
         '<p class="small">'+(state.draft?'请回语音页核对草稿和选区。':'先在语音页准备草稿。')+'</p>';
     return '<div class="split"></div><div class="spread"><h3>'+label+'</h3>'+jump('voice','编辑或选一段')+'</div>'+

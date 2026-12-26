@@ -86,21 +86,40 @@ function soundProof(){
     const net=patch.network,token=patch.token;
     if(!net||!token||!Array.isArray(net.interfaces)||typeof net.sending!=='boolean'||
         !net.name||typeof net.stamp!=='string'||!/^[0-9A-F]{64}$/.test(net.stamp))return null;
-    const local=$('#localAudioNet'),remote=$('#remoteAudioNet')?.value.trim(),choice=$('#audioInitiator');
-    if(!local||!net.interfaces.includes(local.value)||local.selectedOptions[0]?.textContent!==local.value||
-        !remote||local.value===remote||!choice||!Object.hasOwn(initiators,choice.value)||
-        choice.selectedOptions[0]?.textContent!==initiators[choice.value])return null;
+    const local=selectedNetwork('localAudioNet',net.interfaces),remote=$('#remoteAudioNet')?.value.trim(),choice=$('#audioInitiator');
+    if(!local||!remote||local===remote||!choice||!Object.hasOwn(initiators,choice.value)||
+        choice.selectedOptions[0]?.textContent!==initiators[choice.value]||
+        $('#audioNext')?.textContent!==audioSteps(net.sending,choice.value))return null;
     let id=null,output=null;
     if(!net.sending){
         const field=$('#remoteAudioOutput');
         const items=patch.items?.filter(c=>c.id===field?.value);
-        if(!field||items?.length!==1||!items[0].name||field.selectedOptions[0]?.textContent!==items[0].name)return null;
+        if(!field||items?.length!==1||!items[0].name||field.selectedOptions[0]?.textContent!==items[0].name||
+            $('#audioOutputName')?.textContent!==items[0].name)return null;
         ({id,name:output}=items[0]);
     }
-    return {token,revision:state.revision,local:local.value,remote,initiator:choice.value,id,output,
+    return {token,revision:state.revision,local,remote,initiator:choice.value,id,output,
         source:net.sending?inventoryVersion.toString():null,sending:net.sending,target:net.name,fingerprint:net.stamp};
 }
-const initiators={sender:'发送端连接，接收端先等待',receiver:'接收端连接，发送端先等待'};
+const initiators={sender:'发送端连接',receiver:'接收端连接'};
+function audioSteps(sending,initiator){
+    const role=soundRole({sending,initiator});
+    return role+'。'+((initiator==='receiver')===sending?'先在本机确认，等对方连接。':'请先让对方进入等待，再从本机连接。');
+}
+function updateAudioRoute(){
+    const net=patch.network,choice=$('#audioInitiator'),hint=$('#audioNext');
+    if(!net||!choice||!hint||!Object.hasOwn(initiators,choice.value))return;
+    hint.textContent=audioSteps(net.sending,choice.value);
+    const name=$('#audioOutputName');
+    if(name)name.textContent=patch.items.find(item=>item.id===$('#remoteAudioOutput')?.value)?.name||'尚未选择';
+}
+function networkOutput(items){
+    const current=items.length===1?items[0]:null;
+    const outputs=Object.fromEntries(items.map(item=>[item.id,item.name]));
+    const input=select('remoteAudioOutput',current?outputs:{'':'请选择通道',...outputs},current?.id||'','aria-describedby="audioOutputName"');
+    return '<div>'+field('本机接收通道',input)+
+        '<p class="small">完整名称　<b id="audioOutputName" dir="auto" aria-live="polite">'+h(current?.name||'尚未选择')+'</b></p></div>';
+}
 function soundRole(p){
     if(p.sending)return p.initiator==='sender'?'本机主动发送':'本机等待对方接收';
     return p.initiator==='sender'?'本机等待接收':'本机主动接收';
@@ -176,15 +195,15 @@ function cable(){
     const net=patch.network;
     if(net){
         if(patch.grant&&!linkConfirmation)return head+empty('wave','上一份预览没有完成','请先关闭上一份确认。关闭只会取消这张预览，不会开始传音。',btn('dismissCablePlan','关闭未完成的确认','close'));
-        const address=Object.fromEntries(net.interfaces.map(ip=>[ip,ip]));
-        return head+'<div class="stack">'+label+'<section class="panel stack">'+
+        return head+'<div class="stack">'+label+'<section class="panel stack" id="networkSetup">'+
             '<div class="spread"><h2>'+h(net.sending?'把遥控器声音传给对方':'用本机虚拟设备接收')+'</h2>'+badge('仅此一段')+'</div>'+
             '<div class="tip">'+h(net.sending?'RC003 → '+net.localName+' → '+net.name:net.name+' → '+net.localName)+'</div>'+
-            '<div class="cols">'+field('本机内网地址',select('localAudioNet',address,net.interfaces[0]))+
+            '<div class="cols">'+localNetworkField('localAudioNet',net.interfaces)+
             field('对方内网地址',input('remoteAudioNet','','例如 192.168.1.20','autocomplete="off"'))+'</div>'+
-            (net.sending?'':field('本机接收通道',select('remoteAudioOutput',Object.fromEntries(patch.items.map(item=>[item.id,item.name])),patch.items[0]?.id)))+
-            field('由哪一端发起连接',select('audioInitiator',initiators,'sender'))+
-            '<p class="small">两端选择相同的方式。接收电脑不能开放端口时选「接收端连接」。先让另一端进入等待，再主动连接。请保持两端在前台，不要同时通过远控软件传音。</p>'+
+            (net.sending?'':networkOutput(patch.items))+
+            '<div>'+field('由哪一端发起连接',select('audioInitiator',initiators,'sender','aria-describedby="audioNext"'))+
+            '<p id="audioNext" role="status">'+h(audioSteps(net.sending,'sender'))+'</p></div>'+
+            '<p class="small">两端选择相同的方式。接收电脑无法开放端口时选「接收端连接」。请保持两端在前台，不要同时通过远控软件传音。</p>'+
             '<div class="actions">'+btn('stopCable','返回')+btn('planVoiceLink','核对这次传音','peer','primary')+'</div></section></div>';
     }
     const routes='<section class="panel stack"><div class="spread"><h2>传给另一台电脑</h2>'+jump('peer','检查配对')+'</div>'+
