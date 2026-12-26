@@ -16,6 +16,19 @@ Windows 把 `python3` 换为 `py -3 -X utf8`。`m0` 先逐行输出合成结果�
 
 [回放入口](../../tools/replay.py)只往 [Rust 进程](../../crates/moteshift-core/examples/m0-replay/main.rs)送入类别、起始环境和事件序列。1,000 次均得到相同计数才输出该条。Python 再和 [预期结果](../../tests/contracts.json)逐项比较。已触发且预期为零的计数也必须返回。漏报、数量不符或事件非法都会失败。运行 `cargo test --locked --test input` 可单独重跑迟到连发的回归测试。
 
+### 已准备 Windows x64 编译环境时
+
+默认从 Visual Studio 安装程序查找 x64 工具链。若当前终端已有自行核验的 MSVC 与 Windows SDK，且没有常规安装记录，可在这个 PowerShell 窗口临时选择现有工具。要求 `VCToolsInstallDir` 指向可信的编译器版本目录，其中有 `bin\Hostx64\x64` 下的 `cl.exe` 和 `link.exe`。事先设置好 `INCLUDE`、`LIB` 和工具搜索路径，确认它们只指向可信目录。环境变量由使用者提供，路径存在不能代替签名验证。
+
+```powershell
+$env:MOTESHIFT_USE_MSVC_ENV = '1'
+python.exe -B tools/windows_probe.py self-test
+python.exe -B tools/dev.py check
+Remove-Item Env:MOTESHIFT_USE_MSVC_ENV
+```
+
+这个选择只改变[验键工具](../../tools/windows_probe.py)的编译入口。直接调用指定的 x64 编译器，不运行额外的批处理。缺失工具、相对路径、UNC 或设备路径、编译失败都停止，不切换到另一份编译器。CI 忽略这个选择。不会自动安装依赖或启动硬件观察。关闭当前终端也会恢复默认选择。
+
 ### 怎样读计数
 
 完整回放通过后会逐项修改内存副本，核实输出改变、缺项和伪造零值都会被拒绝。每项预期只进入一列。重复 1,000 次用来核对确定性，不能乘进通过数量。使用 `python3 -B tools/dev.py m0` 可直接核对本次[分组结果](m0.md)。
