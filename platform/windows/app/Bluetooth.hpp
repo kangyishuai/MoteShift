@@ -250,6 +250,7 @@ inline void finishCheck(const StreamState& state){
 struct Teardown {
     mote_check::Cleanup cleanup;
     std::shared_ptr<StreamState> report;
+    mote_check::Checkpoint checkpoint=mote_check::Checkpoint::Group;
 };
 
 inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID container,Teardown& end) {
@@ -298,6 +299,7 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
         });
         linkHook=true;
         check();
+        end.checkpoint=mote_check::Checkpoint::Profile;
         auto info=service(device,standard(0x180a),setupDeadline);
         auto field=[&](uint32_t id){
             check();auto item=channel(info,standard(id),setupDeadline);
@@ -341,15 +343,18 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
             event.SetNamedValue(L"value",JsonValue::CreateNumberValue(level));
             op->send(event);
         }
+        end.checkpoint=mote_check::Checkpoint::Channels;
         check();auto voice=service(device,voiceId(1));
         check();tx=channel(voice,voiceId(2));check();audio=channel(voice,voiceId(3));check();control=channel(voice,voiceId(4));
         if(!same())throw std::runtime_error("disconnected");
+        end.checkpoint=mote_check::Checkpoint::Control;
         ack=control.ValueChanged([state](const GattCharacteristic&,const GattValueChangedEventArgs& a){
             auto received=Clock::now();
             state->notification(true,a.CharacteristicValue(),received);
         });
         controlHook=true;
         if(!subscribe(control) || !same())throw std::runtime_error("subscribe");
+        end.checkpoint=mote_check::Checkpoint::Format;
         const std::array<uint8_t,6> offer{10,1,0,0,3,3};
         auto packet=CryptographicBuffer::CreateFromByteArray(offer);
         GattCommunicationStatus sent;
@@ -374,6 +379,7 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
             }
             if(enable){
                 if(!same())break;
+                end.checkpoint=mote_check::Checkpoint::Audio;
                 frames=audio.ValueChanged([state](const GattCharacteristic&,const GattValueChangedEventArgs& a){
                     auto received=Clock::now();
                     state->notification(false,a.CharacteristicValue(),received);
@@ -386,6 +392,7 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
                 deadline=(op->holdSeconds>45?op->armedAt:Clock::now())+seconds(op->holdSeconds);
                 if(Clock::now()>=deadline)break;
                 state->readyUntil=deadline;
+                end.checkpoint=mote_check::Checkpoint::Wait;
                 op->state(L"ready",L"按住遥控器语音键，说完松开");
             }
             std::unique_lock<std::mutex> waitLock(state->guard);
@@ -404,6 +411,8 @@ inline void run(BluetoothLEDevice device,std::shared_ptr<Recording> op,GUID cont
         std::lock_guard<std::mutex> lock(state->guard);
         ok=ok && state->valid();
         stream=state->serial;
+        if(state->stage==StreamState::Stage::Active||state->stage==StreamState::Stage::Ending)
+            end.checkpoint=mote_check::Checkpoint::Stream;
         state->stage=StreamState::Stage::Closed;
     }
     try {
@@ -481,6 +490,7 @@ inline fire_and_forget start(std::shared_ptr<Recording> op){
             selected=candidate.Id();
         }
         if(selected.empty()||!op->active()||op->cancelled)throw std::runtime_error("not found");
+        end.checkpoint=mote_check::Checkpoint::Access;
         if(op->batteryOnly||op->checking){
             GUID current{};
             if(!uniqueKeyboard(current)||!IsEqualGUID(container,current)||
@@ -490,6 +500,7 @@ inline fire_and_forget start(std::shared_ptr<Recording> op){
         }
         // FromIdAsync must be initiated on the UI thread.
         if(!op->active()||op->cancelled)throw std::runtime_error("cancelled");
+        end.checkpoint=mote_check::Checkpoint::Open;
         openingPending=true;
         auto opening=BluetoothLEDevice::FromIdAsync(selected);
         if(op->batteryOnly||op->checking){
@@ -520,7 +531,7 @@ inline fire_and_forget start(std::shared_ptr<Recording> op){
                 op->abort(L"无法确认试音停止，请退出轻遥");
             }else if(end.report&&returned){
                 finishCheck(*end.report);
-            }else op->abort(L"已取消或未确认遥控器状态");
+            }else op->abort(L"已取消或未确认遥控器状态",end.checkpoint);
         }else if(!returned)op->abort(L"未能核对同一台遥控器，未启动语音");
     }catch(...){
         op->revoke();op->erase();op->finished=true;

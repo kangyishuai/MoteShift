@@ -459,6 +459,7 @@ impl Media {
 
     pub fn has_local_work(&self) -> bool {
         self.needs_foreground()
+            || self.unresolved_sound_stop()
             || !self.slots.is_empty()
             || self.group.is_some()
             || self.backups.deadline().is_some()

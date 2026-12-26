@@ -1,14 +1,21 @@
 // This dialog owns one remote-only check. It never receives sound samples,
 // the active dictation model, or text from the user's editor.
 let soundPanel=null,soundSerial=0;
+function soundForeground(){return !document.hidden&&document.hasFocus();}
 function soundAllowed(){
     return state&&!state.private&&!state.locked&&!locking&&state.monitored&&
-        !document.hidden&&document.hasFocus()&&!peerActive();
+        soundForeground()&&!peerActive();
+}
+function soundView(c){
+    return c&&soundPanel===c&&soundAllowed()&&c.view===activeView&&c.page===page&&c.ctx===contextVersion&&
+        c.revision===state.revision&&c.editorView===state.editorView&&soundInTime(c)&&
+        dom.dialog.open&&!!$('#soundPanel');
 }
 function soundHere(c){
-    return c&&soundPanel===c&&soundAllowed()&&c.view===activeView&&c.page===page&&c.ctx===contextVersion&&
-        c.revision===state.revision&&c.editorView===state.editorView&&c.generation===inventoryVersion&&
-        dom.dialog.open&&!!$('#soundPanel');
+    return soundView(c)&&!c.closed&&c.generation===inventoryVersion;
+}
+function soundVisible(c){
+    return soundView(c)&&(c.generation===inventoryVersion||c.closed&&!!$('#soundStopStatus'));
 }
 function dropSound(c,token=c.token){
     if(!token)return;
@@ -40,10 +47,60 @@ function soundDeadline(c,ms){
 }
 const soundInTime=c=>performance.now()<c.until&&Date.now()<c.wall;
 function soundDialog(body,accept=null,run=null){
-    confirmDialog('遥控器本地试音','<section id="soundPanel" class="stack">'+body+'</section>',accept,run,false,'soundcheck');
+    confirmDialog('遥控器本地试音','<section id="soundPanel" class="stack" tabindex="-1" aria-labelledby="dialogTitle">'+
+        body+'</section>',accept,run,false,'soundcheck');
+    // The status is inert. A remote key must not land on Close or Confirm.
+    // Tab, pointer controls and Escape remain available.
+    $('#soundPanel').focus({preventScroll:true});
+}
+function soundVoiceHint(down){
+    const c=soundPanel,note=$('#earlyVoice');
+    if(!c||c.closed||c.permission)return;
+    if(!down){
+        c.earlyPress=false;
+        if(!note)return;
+        note.hidden=true;
+        if(c.phase==='ready')$('#soundPhase').textContent='现在可以按住语音键';
+        return;
+    }
+    if(!c.confirmed||c.phase==='connecting'){
+        c.earlyPress=true;
+        if(!note)return;
+        note.hidden=false;
+        note.textContent=c.confirmed?'请先松开。等显示可以按住语音键后再按。':
+            '请先松开。还没开始，请点「准备试音」。';
+    }
+}
+function soundInterruption(v){
+    if(v.stop==='unknown')return '未确认设备已停止。请松开语音键，从托盘急停并退出轻遥。';
+    if(v.stop==='requested')return '已请求停止，设备仍在收尾。请先松开语音键。';
+    const points={
+        group:'按键与蓝牙设备组核对',access:'连接和蓝牙权限核对',open:'打开蓝牙设备',
+        profile:'遥控器型号核对',channels:'语音服务核对',control:'开启控制通知',
+        format:'语音格式协商',audio:'开启音频通知',wait:'等待按住语音键',stream:'接收声音或等待松键'
+    };
+    if(v.stop==='retired'&&v.phase==='stopped'&&typeof v.checkpoint==='string'&&Object.hasOwn(points,v.checkpoint))
+        return '试音中断时正在进行「'+points[v.checkpoint]+'」。请先核对连接。';
+    return '连接、格式、时间或前台状态发生变化。未确认正常收尾。';
+}
+function interruptSoundOnChange(c){
+    if(!c||c!==soundPanel||c.closed)return;
+    const when=!c.confirmed?'准备前':c.phase==='measuring'?'接收声音时':c.phase==='ready'?'等待按键时':'核对遥控器时';
+    soundStopped(c,when+'，设备列表发生了变化，本轮已作废。关闭提示后，请在「遥控器」页点「核对连接」。');
+}
+function soundInventoryChanged(){
+    const c=soundPanel;
+    if(!c)return;
+    // Never retain a reading, reopen a dismissed dialog or extend a
+    // warning's deadline on a later notification.
+    if(soundView(c)&&(!c.closed||$('#soundStopStatus'))){
+        interruptSoundOnChange(c);
+        return;
+    }
+    closeSound();if($('#soundPanel'))dismiss();
 }
 function soundStopped(c,reason){
-    if(c!==soundPanel)return;
+    if(c!==soundPanel||c.closed)return;
     if(!c.closed)dropSound(c);
     c.closed=true;
     soundDialog('<h3>本次没有可用结果</h3><p>'+h(reason)+'</p>'+
@@ -82,7 +139,7 @@ function soundEvent(v){
     }
     const previous=c.phase;c.sequence=v.sequence;
     if(v.permission!==c.permission||v.phase==='stopped'||c.permission&&v.phase!=='connecting'){
-        soundStopped(c,c.permission?'请先核对系统蓝牙授权，再单独准备试音。':'连接、格式、时间或前台状态发生变化。未确认正常收尾。');return;
+        soundStopped(c,c.permission?'请先核对系统蓝牙授权，再单独准备试音。':soundInterruption(v));return;
     }
     if(v.phase==='complete'){
         if(previous!=='measuring'||!soundReading(v.reading)){soundStopped(c,'计数不完整，不能确认本次结果。');return;}
@@ -97,8 +154,10 @@ function soundEvent(v){
     }
     c.phase=phase;
     if(phase!==previous){
+        const waitRelease=phase==='ready'&&c.earlyPress;
+        if($('#earlyVoice'))$('#earlyVoice').hidden=!waitRelease;
         soundDeadline(c,phase==='ready'?45000:15000);
-        $('#soundPhase').textContent=phase==='ready'?'现在可以按住语音键':'请说一句短话，然后松开';
+        $('#soundPhase').textContent=waitRelease?'先松开语音键':phase==='ready'?'现在可以按住语音键':'请说一句短话，然后松开';
         $('#soundDetail').textContent=phase==='ready'?'例如“今天阳光很好”。说 2 至 3 秒，最长 6 秒。':
             '只统计音量和数据包。松开后等待遥控器确认结束。';
     }
@@ -110,12 +169,7 @@ async function startSound(c){
     }
     c.confirmed=true;c.phase='connecting';
     const lead=c.permission?'请按系统提示确认蓝牙权限':'正在核对遥控器，请先别按键';
-    const gauge='<div class="sound-gauge"><div class="spread"><span>遥控器音量</span>'+badge('仅本机')+
-        '</div><meter id="soundLevel" min="0" max="100" value="0" aria-label="本次试音音量"></meter></div>';
-    soundDialog('<h3 role="status" id="soundPhase">'+lead+'</h3>'+(c.permission?'':gauge)+
-        '<p id="soundDetail">'+(c.permission?'这次仅申请权限。允许后请回来重新开始。':'确认这只遥控器支持按住说话后，才会显示开始提示。')+'</p>');
-    const stop=dom.dialog.querySelector('.dialog-body>.actions [data-action=dismiss]');
-    stop.classList.add('danger');stop.textContent=c.permission?'取消':'停止并清除';
+    showSoundProgress(c,lead);
     soundDeadline(c,40000);
     try{
         const result=await api('soundcheck_confirm',{token:c.token,revision:c.revision,editorView:c.editorView,
@@ -128,6 +182,16 @@ async function startSound(c){
     }catch{
         if(c===soundPanel&&!c.closed&&c.sequence<2)soundStopped(c,'启动结果未确认。请检查蓝牙权限和连接。');
     }
+}
+function showSoundProgress(c,lead){
+    const gauge='<div class="sound-gauge"><div class="spread"><span>遥控器音量</span>'+badge('仅本机')+
+        '</div><meter id="soundLevel" min="0" max="100" value="0" aria-label="本次试音音量"></meter></div>';
+    soundDialog('<h3 role="status" id="soundPhase">'+h(lead)+'</h3>'+(c.permission?'':gauge)+
+        '<p id="earlyVoice" role="status" hidden></p>'+
+        '<p id="soundDetail">'+(c.permission?'这次仅申请权限。允许后请回来重新开始。':'确认这只遥控器支持按住说话后，才会显示开始提示。')+'</p>');
+    if(c.earlyPress)soundVoiceHint(true);
+    const stop=dom.dialog.querySelector('.dialog-body>.actions [data-action=dismiss]');
+    stop.classList.add('danger');stop.textContent=c.permission?'取消':'停止并清除';
 }
 async function offerSound(){
     if(soundPanel||!soundAllowed())throw Error('请在轻遥前台操作，先结束其他任务、确认休眠保护并退出隐私模式。');
@@ -156,7 +220,7 @@ async function offerSound(){
     }
     let v;
     try{v=await api('soundcheck_prepare',{editorView:c.editorView,revision:c.revision});}
-    catch(e){if(soundHere(c))soundStopped(c,e.message);else if(c===soundPanel)closeSound();return;}
+    catch(e){if(soundHere(c))soundStopped(c,e.message);else if(c===soundPanel&&!c.closed)closeSound();return;}
     if(!soundHere(c)||!soundInTime(c)||v?.type!=='soundcheck'||v.phase!=='preview'||v.sequence!==0||
         typeof v.permission!=='boolean'||!/^meter-[0-9a-f]{32}$/.test(v.token||'')){
         if(typeof v?.token==='string'&&/^meter-[0-9a-f]{32}$/.test(v.token))dropSound(c,v.token);
@@ -164,12 +228,17 @@ async function offerSound(){
         return;
     }
     c.token=v.token;c.permission=v.permission;
+    showSoundPreview(c);
+}
+function showSoundPreview(c){
     const preview=c.permission?
         '<h3>先允许轻遥使用蓝牙</h3><p>系统可能弹出授权窗口。本次只申请蓝牙权限，不开始试音。允许后请回来重新操作。</p>':
-        '<div class="spread"><h3>只试遥控器的麦克风</h3>'+badge('本机计数')+'</div>'+
-        '<p>点击准备后，等出现“现在可以按住语音键”再说话。松开即结束，最长 6 秒。切出窗口或取消会作废。</p>';
+        '<div class="spread"><h3>先点「准备试音」</h3>'+badge('尚未收音')+'</div>'+
+        '<p>先别按键。看到「现在可以按住语音键」后，再按住遥控器的麦克风键说话。松开即结束，最长 6 秒。切出窗口或取消会作废。</p>'+
+        '<p id="earlyVoice" role="status" hidden></p>';
     soundDialog(preview+'<p class="tip">不打开电脑麦克风，不保存或上传录音。不调用识别服务，不改草稿和默认音源。</p>',
         c.permission?'申请蓝牙权限':'准备试音',()=>startSound(c));
+    if(c.earlyPress)soundVoiceHint(true);
 }
 window.addEventListener('blur',()=>{if(soundPanel){closeSound();if($('#soundPanel'))dismiss();}});
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&soundPanel){closeSound();if($('#soundPanel'))dismiss();}});
