@@ -12,12 +12,28 @@ function peerForeground(){return !peerAway&&!document.hidden&&document.hasFocus(
 function currentPeerStart(mark,view){
     return peerStartPending===mark&&activeView===view&&page==='peer'&&peerForeground();
 }
-function revokePageReception(){pageReception=null;receiveEpoch++;peerVersion++;}
+function revokePageReception(){
+    pageReception=null;receiveEpoch++;peerVersion++;
+    paintPermissions();
+}
+function receivingPermissions(p){
+    const enabled=pageReception?.epoch===receiveEpoch&&pageReception.rev===state.revision&&
+        pageReception.ctx===contextVersion&&samePageReceiver(p,pageReception.params);
+    const pages=enabled?'允许轻遥页面切换':'翻页未确认，当前不会切页';
+    return [p.receiving.text?'接收文字草稿':'',p.receiving.pages?pages:''].filter(Boolean).join(' · ');
+}
+function paintPermissions(){
+    const label=$('#peerPermissions');
+    if(label&&peers.receiving)label.textContent=receivingPermissions(peers);
+}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)revokePageReception();});
 let peers={},cards=[],peerTimer,peerDeadline=0,peerReview='',peerVersion=0;
-const peerActive=()=>!!peerStartPending||!!taskLink||peers.roster||peers.offering||peers.receiving||peers.selected||peers.sending||peers.pickup;
+// The final host event can precede the reply to save. A pending reply
+// still blocks conflicting actions, but cannot make a saved pair look live.
+const peerSession=(p=peers)=>!!(taskLink||p.roster||p.offering||p.receiving||p.selected||p.sending||p.pickup);
+const peerActive=()=>!!peerStartPending||peerSession();
 const peerName=()=>peers.other?.name||'另一台电脑';
-const pickupLabels={choose:'准备要传的草稿',opening:'正在准备取件',waiting:'等待对方取件',delivering:'等待收件回执',
+const pickupLabels={choose:'选择要交给对方的文字',opening:'正在准备取件',waiting:'等待对方取件',delivering:'等待收件回执',
     collecting:'主动收取中',receiving:'正在收取文字',inbox:'待处理来稿'};
 const peerSummary=()=>peers.pickup?pickupLabels[peers.pickup]+' · '+peerName():peers.roster?'本机控制 · 临时待办 · '+peerName():peers.selected?((peers.textOnly?'仅传草稿 · ':'本机操作 · 已连接 ')+peerName()):peers.receiving?'正接收 '+peerName():peers.sending?'正在连接':peers.offering?'配对中':'仅控制本机';
 function peerClear(){
@@ -49,7 +65,7 @@ function peerState(info){
         letterPending=true;return;
     }
     letterUpdate(info);
-    if(!info.receiving?.pages)revokePageReception();
+    if(!info.receiving?.pages||pageReception&&!samePageReceiver(info,pageReception.params))revokePageReception();
     if(info.interfaces)cards=info.interfaces;
     if(sharingList&&!info.listing){sharingList=null;dismiss();}
     if(!info.checked)cards=[];
@@ -86,7 +102,7 @@ function tickPeer(){
 function peerBanner(){
     if(page==='peer'||!peerReady())return '';
     const summary=page==='voice'?sentSummary():'';
-    if(!peerActive())return summary?'<div id="peerBanner">'+summary+'</div>':'';
+    if(!peerSession())return summary?'<div id="peerBanner">'+summary+'</div>':'';
     const send=page==='voice'&&maySend()?sendButton(peers,'核对传送','editor',false):'';
     return '<div id="peerBanner">'+summary+'<div class="spread route-banner"><div>'+icon('peer',18)+' '+h(peerSummary())+
         (peers.incoming?' · 有新来稿':'')+(peers.roster?'<small id="peerTime">剩余 '+Math.max(0,Math.ceil((peerDeadline-performance.now())/1000))+' 秒</small>':'')+'</div><div class="actions">'+send+jump('peer','查看')+btn('peerStop','停止','stop','quiet')+'</div></div></div>';
@@ -100,21 +116,42 @@ async function peerDo(kind,data={}){
 function peerGrant(id,text,defaultOn=false){
     return '<label class="peer-check"><input type="checkbox" id="'+id+'" '+(defaultOn?'checked':'')+'><span>'+h(text)+'</span></label>';
 }
-function peerInterface(){
-    return field('本机网络地址',select('peerLocal',Object.fromEntries(cards.map(ip=>[ip,ip])),peers.local||cards[0]));
+// A virtual adapter can appear before the physical one on both platforms.
+// Only reuse an address that is still listed. A missing choice stays empty.
+function localNetworkField(id,interfaces,prior){
+    const current=prior?interfaces.includes(prior)?prior:'':interfaces.length===1?interfaces[0]:'';
+    const options={'':'请选择本机地址',...Object.fromEntries(interfaces.map(ip=>[ip,ip]))};
+    return field('本机内网地址',select(id,options,current));
 }
-const peerAddress=()=>field('对方的内网地址',input('peerAddress',peers.remote||'','例如 192.168.1.20','autocomplete="off" spellcheck="false"'));
-const fingerprint=(title,c)=>'<section class="panel inset"><div class="spread"><h3>'+h(title)+'</h3>'+badge(c.name)+'</div>'+
+function selectedNetwork(id,interfaces){
+    const box=$('#'+id),ip=box?.value;
+    return ip&&interfaces.includes(ip)&&box.selectedOptions[0]?.textContent===ip?ip:'';
+}
+function peerInterface(){
+    return localNetworkField('peerLocal',cards,peers.local);
+}
+function resetRouteGrants(){
+    for(const id of ['grantText','grantPages','discovery']){
+        const grant=$('#'+id);
+        if(grant)grant.checked=false;
+    }
+}
+function peerAddress(){
+    const previous=cards.includes(peers.local)&&peers.remote||'';
+    return field('对方的内网地址',input('peerAddress',previous,'例如 192.168.1.20','autocomplete="off" spellcheck="false"'));
+}
+const fingerprint=(title,c)=>'<section class="panel inset fingerprint-card"><div class="spread"><h3>'+h(title)+'</h3>'+badge(c.name)+'</div>'+
     '<code class="fingerprint">'+(c.print?.match(/.{1,4}/g)||[]).map(x=>'<span>'+h(x)+'</span>').join('')+'</code></section>';
 function peer(){
     const p=taskLink&&!peers.roster?{...peers,local:taskLink.route.local,remote:taskLink.route.remote,
         status:'本次仅核对待办，控制目标仍是本机。'}:peers;
     const head=title('双机互联','遥控器留在手边，连接另一台电脑上的轻遥。',
-        peerActive()?btn('peerStop',p.selected?'返回本机并停止':'停止连接','stop','danger'):'');
+        peerSession(p)?btn('peerStop',p.selected?'返回本机并停止':'停止连接','stop','danger'):'');
     if(state.private)return head+empty('lock','隐私模式已开启','退出隐私模式后再连接其他电脑。');
+    const idle=!peerSession(p);
     const status='<div class="peer-route panel"><div class="line">'+tile('peer')+'<div><h2>'+h(p.mine?.name||hostName())+
-        '</h2><p class="small">'+h(p.local||'本机')+'</p></div></div><div class="peer-track"><i></i>'+icon(p.selected||p.receiving?'check':'arrow',20)+
-        '<i></i></div><div class="line">'+tile('windows','violet')+'<div><h2>'+h(peerName())+'</h2><p class="small">'+h(p.remote||(p.paired?'已配对':'等待确认'))+
+        '</h2><p class="small">'+h(!idle&&p.local||'本机')+'</p></div></div><div class="peer-track"><i></i>'+icon(p.selected||p.receiving?'check':'arrow',20)+
+        '<i></i></div><div class="line">'+tile('windows','violet')+'<div><h2>'+h(peerName())+'</h2><p class="small">'+h(!idle&&p.remote||(p.paired?'已配对':'等待确认'))+
         '</p></div></div></div>';
     const access=p.checked&&p.paired?btn('peerForget','移除配对','trash','quiet'):'';
     const note='<div class="spread"><p class="small" role="status">'+h(p.status||'双机功能默认关闭。')+'</p>'+
@@ -157,7 +194,7 @@ function peer(){
     }else if(!p.paired){
         body='<section class="panel stack" id="pairSetup" data-view="'+activeView+'" data-revision="'+state.revision+'"><div class="spread"><h2>第一次配对</h2>'+btn('peerPrepare','刷新网卡','refresh','quiet')+'</div>'+
             '<div class="cols">'+peerInterface()+field('本机别名',input('peerAlias',hostName(),'对方会看到这个名字','maxlength="24" autocomplete="off"'))+'</div>'+
-            peerAddress()+'<p class="small">在两端填好地址。一台先选「等待对方」，另一台再选「主动配对」。主动的一端无需开放接收端口。</p>'+
+            peerAddress()+'<p class="small">两台电脑都选同一内网的地址。一台先选「等待对方」，另一台再选「主动配对」。主动的一端无需开放接收端口。</p>'+
             '<div class="actions">'+btn('peerWait','等待对方','peer')+btn('peerJoin','主动配对','arrow','primary')+'</div>'+
             '<details class="pair-options"><summary>其他方式 · 开放配对邀请</summary><div class="stack">'+
             '<p class="small">允许网络中的其他电脑请求配对，不限制对方地址。仍需分别核对指纹。</p>'+
@@ -170,7 +207,7 @@ function peer(){
             '<p class="small">保持轻遥在前台。切走、锁定或停止时收回本次许可。</p></section>';
     }else if(p.receiving){
         body='<section class="panel stack"><div class="spread"><h2>正在接收</h2>'+badge('本机仍有控制权','good')+'</div>'+
-            '<p>'+h([p.receiving.text?'接收文字草稿':'',p.receiving.pages?'允许轻遥页面切换':''].filter(Boolean).join(' · '))+'</p>'+
+            '<p id="peerPermissions" role="status">'+h(receivingPermissions(p))+'</p>'+
             (p.incoming?incomingCard(p.incoming):
                 '<p class="small">保持轻遥在前台。在发送端选「仅传草稿」或「更多控制」。停止时会清空未采用的来稿。</p>')+'</section>';
     }else if(p.selected&&!p.textOnly&&p.choices?.length){
@@ -184,7 +221,7 @@ function peer(){
             (p.selected.text?draftToPeer(p):'')+'</section>';
     }else{
         body='<section id="peerSetup" data-source="'+h(p.other?.print)+'" data-mine="'+h(p.mine?.print)+'" data-view="'+activeView+'" data-revision="'+state.revision+'" class="panel stack"><h2>选择方向</h2><div class="cols">'+peerInterface()+peerAddress()+'</div>'+
-            '<h3>收件电脑不方便开放端口时</h3><p class="small">发送方核对原文后等待，收件方主动取一份。只传文字，不翻页或切窗。</p>'+
+            '<h3>只取一份草稿</h3><p class="small">发送方先选「让对方来取」，核对文字后开放取件。收件方再选「主动收取」，无需开放接收端口。只传文字。</p>'+
             '<div class="actions">'+btn('offerOne','让对方来取','send')+btn('collectOne','主动收取','download')+'</div>'+
             '<div class="split"></div><h3>常规收发</h3>'+
             '<p class="small">常规模式下先在收件端选择权限并开启接收。发送端同时使用远控时，请选「仅传草稿」。</p>'+
@@ -234,7 +271,7 @@ function pickupPanel(p){
     const heading=pickupLabels[p.pickup];
     if(!heading)return empty('lock','未确认本轮状态','请停止连接后重新核对。');
     const copy={
-        choose:'核对收件电脑和正文后，才允许对方主动取一份。当前尚未开启取件。',
+        choose:'可选全文或只交出一段。下一步会显示收件电脑和原文，确认后才开放取件。',
         opening:'请等待本机就绪。如果提示没有更新，请点「重新核对」。',
         waiting:'请在对方电脑点「主动收取」。时间从预览开始算，编辑草稿或切走窗口会停止等待。',
         delivering:'已交出本次文字。收件结果不明时请到对方电脑核对。',
@@ -266,7 +303,7 @@ function oneDraft(action){
         '<p class="small">仅此次文字，不发按键或声音。保持两端在前台，任何一端中断都不自动重试。</p>',
         offer?'核对草稿':'只收这一份');
 }
-const routes=()=>({local:$('#peerLocal')?.value,remote:$('#peerAddress')?.value.trim(),fingerprint:peers.other?.print});
+const routes=()=>({local:selectedNetwork('peerLocal',cards),remote:$('#peerAddress')?.value.trim(),fingerprint:peers.other?.print});
 function pairProof(p,shown,agreed){
     if(!agreed||!p.candidate||!p.offering||!p.local||!p.remote||shown.length!==2||
         ![p.mine,p.other].every((c,i)=>typeof c?.print==='string'&&/^[0-9A-F]{64}$/.test(c.print)&&c.print===shown[i]))return null;
@@ -277,7 +314,8 @@ function pairingFields(action,mode){
     const remote=$('#peerAddress')?.value.trim();
     if(action==='exchange')return peers.offering&&!peers.candidate&&!peers.remote?{remote}:null;
     if(!$('#pairSetup')||peers.offering||peers.paired)return null;
-    const entry={local:$('#peerLocal')?.value,name:$('#peerAlias')?.value.trim()};
+    const entry={local:selectedNetwork('peerLocal',cards),name:$('#peerAlias')?.value.trim()};
+    if(!entry.local)return null;
     if(action==='invite')return $('#pairSetup details')?.open?{...entry,discover:$('#discovery')?.checked}:null;
     return action==='pair'&&['wait','join'].includes(mode)?{...entry,remote,mode}:null;
 }
@@ -293,22 +331,32 @@ function directPair(mode){
         wait?'等待两分钟':'交换公开身份');
 }
 async function peerApproval(action,params,heading,body,accept,danger=false){
-    if(peerStartPending)throw Error('仍在确认上一步，请稍候或停止连接');
+    if(peerStartPending)throw Error('正在核对上一步的结果，请稍候');
     if(requestingReview||peerReview)return;
     requestingReview++;
     try{await preparePeerReview(action,params,heading,body,accept,danger);}
     finally{requestingReview--;}
 }
+function sameConnection(action,params){
+    const route=routes();
+    if(!peerReady()||peerActive()||!$('#peerSetup')||!peers.paired||!route.local||!route.remote||
+        !route.fingerprint||!['local','remote','fingerprint'].every(k=>route[k]===params[k]))return false;
+    if(action==='select'||params.windows)return true;
+    return params.text===$('#grantText')?.checked&&params.pages===$('#grantPages')?.checked;
+}
 async function preparePeerReview(action,params,heading,body,accept,danger){
     const view=activeView,rev=state.revision,focus=focusCycle,prior=dialogCommit,ctx=contextVersion;
     const pairing=['invite','pair','exchange','trust'].includes(action);
     const pickup=action==='offer'||action==='collect';
+    const connection=action==='receive'||action==='select';
     const sameWindow=()=>action!=='focus'||(!peers.textOnly&&peers.selected&&!peers.sending&&peers.control===params.control&&
         peers.choices?.some(w=>w.ticket===params.ticket&&w.label===params.label));
-    const valid=()=>page==='peer'&&view===activeView&&rev===state.revision&&ctx===contextVersion&&!state.private&&!state.locked&&sameWindow()&&
+    const sameScreen=()=>page==='peer'&&view===activeView&&rev===state.revision&&ctx===contextVersion&&!state.private&&!state.locked&&peerForeground();
+    const valid=()=>sameScreen()&&sameWindow()&&
         (!pairing||peerReady()&&sameOpening(params,pairingFields(action,params.mode)))&&
         (!pickup||peerReady()&&sameOpening(params,pickupFields()))&&
-        peerForeground()&&(action!=='page'||pageAllowed(peers,params.control)&&params.fingerprint===peers.other?.print);
+        (!connection||sameConnection(action,params))&&
+        (action!=='page'||pageAllowed(peers,params.control)&&params.fingerprint===peers.other?.print);
     const p=await peerApi('review',{action:'peer_'+action,params});
     if(!p.grant||!valid()||focus!==focusCycle||prior!==dialogCommit){
         await peerApi('cancel_review',{grant:p.grant});return;
@@ -316,27 +364,52 @@ async function preparePeerReview(action,params,heading,body,accept,danger){
     if(action==='receive'&&params.windows)sharingList=null;
     peerReview=p.grant;
     const windowReview=pairing||pickup||action==='focus'||(action==='receive'&&params.windows);
-    confirmDialog(heading,windowReview?'<div class="stack" id="peerWindowReview">'+body+'</div>':body,accept,async()=>{
-        if(peerReview!==p.grant||!dom.dialog.open||!valid()||(windowReview&&$('#peerWindowReview')?.innerHTML!==shown))throw Error('许可已过期，请重新操作');
+    const review=windowReview||connection;
+    const details=connection?fingerprint('已配对的电脑',peers.other)+
+        '<p>本机 '+h(params.local)+(action==='receive'?' ← ':' → ')+h(peerName())+' · '+h(params.remote)+'</p>'+body:body;
+    confirmDialog(heading,review?'<div class="stack" id="peerWindowReview">'+details+'</div>':body,accept,async()=>{
+        if(peerReview!==p.grant||!dom.dialog.open||!valid()||(review&&$('#peerWindowReview')?.innerHTML!==shown))throw Error('地址、许可或预览已变化，请重新核对');
         peerReview='';dismiss();
         if(windowReview){
             await startPeerAction(action,p.grant,view);
         }else if(action==='receive'&&params.pages){
             revokePageReception();
             const epoch=receiveEpoch;
-            const response=await peerApi(action,{grant:p.grant,confirmed:true});
-            if(epoch!==receiveEpoch||!valid()||!response.receiving?.pages){
-                if(epoch===receiveEpoch)await peerDo('stop');
-                return;
+            let response;
+            try{response=await peerApi(action,{grant:p.grant,confirmed:true});}
+            catch(e){
+                if(epoch!==receiveEpoch)return;
+                const latest=await peerApi('state').catch(()=>null);
+                if(epoch!==receiveEpoch)return;
+                peerState(latest);
+                if(sameScreen()&&peers.receiving?.pages){
+                    notify('请先处理来稿。如需翻页，请停止本轮再单独授权。',true);return;
+                }
+                throw e;
             }
-            pageReception={epoch,rev,ctx};
+            // A newer inbox notification may already have replaced the
+            // setup form. Check this lease and the latest host state instead.
+            if(epoch!==receiveEpoch)return;
+            if(!sameScreen()||!peerReady()||!samePageReceiver(response,params)){
+                await peerDo('stop');return;
+            }
             peerState(response);
+            if(epoch===receiveEpoch&&samePageReceiver(peers,params)){
+                pageReception={epoch,rev,ctx,params};paintPermissions();
+            }
         }else await peerDo(action,{grant:p.grant,confirmed:true});
     },danger);
     const shown=$('#peerWindowReview')?.innerHTML;
     dom.dialog.querySelector('[data-action="dismiss"]')?.focus();
 }
+function readSamePair(before,after){
+    if(!before.candidate||before.paired||!before.offering||!after?.checked||!after.paired||
+        after.pairUnconfirmed!==false||peerSession(after)||!before.local||!before.remote||
+        after.local!==before.local||after.remote!==before.remote)return false;
+    return ['mine','other'].every(key=>/^[0-9A-F]{64}$/.test(before[key]?.print)&&before[key].print===after[key]?.print);
+}
 async function startPeerAction(action,mark,view,send=peerApi){
+    const before=peers;
     peerStartPending=mark;
     try{
         const result=await send(action,{grant:mark,confirmed:true});
@@ -346,6 +419,9 @@ async function startPeerAction(action,mark,view,send=peerApi){
         const snapshot=await send('state').catch(()=>null);
         if(!currentPeerStart(mark,view))return;
         peerStartPending=null;peerState(snapshot);
+        if(action==='trust'&&snapshot===peers&&readSamePair(before,snapshot)){
+            notify('已读到这组配对，接收仍然关闭。请核对另一端。');return;
+        }
         if(snapshot?.pairStart!==mark&&snapshot?.pickupStart!==mark&&!dom.dialog.open)throw e;
     }finally{if(peerStartPending===mark)peerStartPending=null;}
 }
@@ -354,6 +430,9 @@ function releaseWindowList(){
     const list=sharingList.stamp;
     sharingList=null;
     peerApi('release_windows',{list}).catch(()=>{});
+}
+function sharedWindowDetails(windows,labels){
+    return windows.map(w=>'<div class="panel inset"><b>'+h(w.label)+'</b><p class="small limit" tabindex="0">本机对应 '+h(labels[w.id])+'</p></div>').join('');
 }
 async function pickWindows(){
     const route=routes(),view=activeView,ctx=contextVersion,revision=state.revision;
@@ -386,7 +465,7 @@ async function pickWindows(){
             const names=windows.map(w=>shareLabel(w.label,60));
             if(names.some(v=>!v)||new Set(windows.map(w=>w.id)).size!==windows.length||
                 new Set(names).size!==windows.length)throw Error('请选择不同窗口，填写容易区分的短名。限 24 字、60 字节。');
-            const details=windows.map(w=>'<div class="panel inset"><b>'+h(w.label)+'</b><p class="small limit">本机对应 '+h(labels[w.id])+'</p></div>').join('');
+            const details=sharedWindowDetails(windows,labels);
             const body='<p>「'+h(peerName())+'」可在两分钟内选其中一个窗口。轻遥会向系统请求置顶它，一次后停止。</p>'+
                 details+'<p class="alert">窗口内容可能出现在本机屏幕上。只给对方发送短名和临时编号，不发送标题、文件路径或画面。本次不接收文字和翻页。</p>';
             await peerApproval('receive',{...route,list:inventory.list,windows},'允许对方切一次窗口',body,'仅允许这一次',true);
@@ -404,12 +483,16 @@ function paired(action,textOnly=false){
     if(!route.local||!route.remote)throw Error('请先核对双方地址');
     const grants=receive?{text:$('#grantText').checked,pages:$('#grantPages').checked}:{textOnly};
     if(receive&&!grants.text&&!grants.pages)throw Error('请先勾选本机要接收的内容');
-    const body='<p>'+h(route.local)+(receive?' ← ':' → ')+h(peerName())+' · '+h(route.remote)+'</p>'+
-        (receive?'<p>本次允许 '+[grants.text?'接收文字草稿':'',grants.pages?'轻遥页面切换':''].filter(Boolean).join('、')+'</p>'+
+    const body=receive?'<p>本次允许 '+[grants.text?'接收文字草稿':'',grants.pages?'轻遥页面切换':''].filter(Boolean).join('、')+'</p>'+
         '<p class="small">最多 15 分钟。失焦、锁定或停止会清除未采用的来稿。对方无法替你点击按钮或批准请求。</p>':
         textOnly?'<p>只允许传送单独确认的文字，不发送按键，也不能请求翻页或切窗。对方未允许收件时会停止。</p>':
-        '<p>按对方授权，可核对文字或逐次请求切页、切窗。连接本身不发操作。使用 UU 时请返回选择「仅传草稿」。</p>');
+        '<p>按对方授权，可核对文字或逐次请求切页、切窗。连接本身不发操作。使用 UU 时请返回选择「仅传草稿」。</p>';
     return peerApproval(action,{...route,...grants},receive?'本机接收':textOnly?'仅传草稿':'连接并核对权限',body,receive?'开启接收':'核对并连接');
+}
+function samePageReceiver(p,confirmed){
+    return p?.type==='peer'&&numberStamp(p.observation)>0n&&p.checked&&p.paired&&
+        p.local===confirmed.local&&p.remote===confirmed.remote&&p.other?.print===confirmed.fingerprint&&
+        p.receiving?.pages===true&&p.receiving.text===confirmed.text;
 }
 function validPageReply(result,elapsed){
     return !!result&&['next','previous'].includes(result.direction)&&Number.isInteger(result.remaining)&&
@@ -420,7 +503,7 @@ async function peerNavigate(token){
     const view=activeView,v=peerVersion,start=performance.now();
     const usable=()=>lease&&lease===pageReception&&lease.epoch===receiveEpoch&&lease.rev===state?.revision&&
         lease.ctx===context&&contextVersion===context&&activeView===view&&peerVersion===v&&focus===focusCycle&&
-        peerReady()&&peers.receiving?.pages&&!dom.dialog.open&&document.hasFocus()&&!document.hidden&&
+        peerReady()&&samePageReceiver(peers,lease.params)&&!dom.dialog.open&&document.hasFocus()&&!document.hidden&&
         target===document.activeElement&&!target.matches('textarea,input,select,[contenteditable]')&&!pressed&&!pendingTap;
     if(!usable())return;
     let result;
@@ -466,7 +549,7 @@ function peerActions(){
         peerWait:()=>directPair('wait'),peerJoin:()=>directPair('join'),
         peerInvite:()=>{
             const data=pairingFields('invite');
-            if(!data)return;
+            if(!data)throw Error('请先选择本机内网地址，再核对邀请范围');
             return peerApproval('invite',data,'开放配对邀请','<p>'+h(data.name)+' · '+h(data.local)+'</p><p>两分钟内允许所选网络中的其他电脑交换公开身份，不限对方地址。'+(data.discover?'会广播临时发现信息。':'没有开启附近发现。')+'</p>','开放两分钟');
         },
         peerFill:b=>{$('#peerAddress').value=b.dataset.ip;$('#peerAddress').focus();},

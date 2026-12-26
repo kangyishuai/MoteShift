@@ -760,6 +760,12 @@ async function checkLocalView(){
             check($('#pairSetup')&&['peerWait','peerJoin','peerInvite'].every(k=>$('#pairSetup [data-action="'+k+'"]')&&
                 typeof actions[k]==='function'),'pair-options');
             $('#peerAlias').value='本机';$('#peerAddress').value='10.1.2.4';
+            check($('#peerLocal').value===''&&!pairingFields('pair','join')&&!routes().local,'pair-no-implicit-network');
+            $('#peerLocal').value=cards[0];
+            const localEntry=$('#peerLocal').selectedOptions[0];
+            localEntry.textContent=cards[1];
+            check(!pairingFields('pair','join')&&!routes().local,'pair-disguised-network');
+            localEntry.textContent=cards[0];
             const join=pairingFields('pair','join'),wait=pairingFields('pair','wait');
             check(join.local===cards[0]&&join.name==='本机'&&join.mode==='join'&&!Object.hasOwn(join,'discover')&&
                 wait.mode==='wait'&&wait.remote===join.remote&&!pairingFields('invite'),'pair-explicit-role');
@@ -772,7 +778,14 @@ async function checkLocalView(){
             check($('#peerLocal').value===cards[1]&&$('#peerAddress').value==='10.1.2.5'&&$('#peerAlias').value==='本机'&&
                 !$('#discovery').checked&&!$('#pairSetup details').open,'pair-refresh-local-fields');
             activeView++;render();
-            check($('#peerAddress').value===''&&$('#peerLocal').value===cards[0],'pair-refresh-other-view');
+            check($('#peerAddress').value===''&&$('#peerLocal').value==='','pair-refresh-other-view');
+            $('#peerLocal').value=cards[1];$('#peerAddress').value=join.remote;
+            const both=cards;
+            cards=[cards[0]];render();
+            check(!routes().local&&!routes().remote,'pair-replaced-interface');
+            activeView++;render();
+            check(routes().local===cards[0],'pair-only-interface');
+            cards=both;
             peers={checked:true,offering:true,pairMode:'wait',local:join.local,remote:join.remote,mine:{name:'同名',print:'A'.repeat(64)}};
             render();
             check(!$('#peerAddress')&&!$('[data-action="peerExchange"]')&&!pairingFields('exchange'),'pair-wait-no-second-request');
@@ -811,6 +824,18 @@ async function checkLocalView(){
             render();
             check($('#peerSetup [data-action="offerOne"]')&&$('#peerSetup [data-action="collectOne"]')&&
                 sameOpening(pickupFields(),{...routes(),name:'同名',mine:peers.mine.print}),'pickup-distinct');
+            $('#grantText').checked=true;
+            $('#peerLocal').value=cards[1];$('#peerLocal').dispatchEvent(new Event('change',{bubbles:true}));
+            check(!$('#grantText').checked&&pickupFields()?.local===cards[1],'pair-new-route-reset-text');
+            $('#grantPages').checked=true;
+            $('#peerAddress').value='10.1.2.5';$('#peerAddress').dispatchEvent(new Event('input',{bubbles:true}));
+            check(!$('#grantPages').checked&&pickupFields()?.remote==='10.1.2.5','pair-new-route-reset-pages');
+            $('#grantText').checked=true;
+            cards=[cards[0]];render();
+            check(!routes().local&&!routes().remote&&!$('#grantText').checked,'pair-no-old-peer-on-missing-interface');
+            activeView++;cards=[both[1]];render();
+            check(!routes().local&&!routes().remote,'pair-stale-adapter-on-reopen');
+            cards=both;
             peers={...peers,pickup:'choose',textOnly:true,control:'local-only'};
             render();
             check(peerActive()&&maySend()&&outgoingTarget(peers).pickup===true&&!pickupFields()&&
@@ -851,6 +876,7 @@ async function checkLocalView(){
         }
     }
     await checkPickupFlow(check);
+    checkReviewScrolling(check);
     await denied('peer_preview',{review:true,revision:state.revision});
     await denied('peer_confirm',{confirmed:true,token:'never',revision:state.revision});
     await api('peer_decline',{token:'never'});
@@ -1061,13 +1087,28 @@ async function checkNetworkSound(check){
             interfaces:[local],sending,stamp:fingerprint}}));
         $('#remoteAudioNet').value=remote;
         $('#audioInitiator').value=initiator;
+        $('#audioInitiator').dispatchEvent(new Event('change',{bubbles:true}));
         return soundProof();
     };
     try{
         page='cable';cableAction=null;cableUncertain=false;cableFront=()=>true;lastCableRead=0n;
         state={...old.state,preferences:{...old.state.preferences,boundary:'lan'}};
+        const other='d'.repeat(16),longName=output+' <测试> '+('12345678'.repeat(8));
+        cableEvent(status({token,items:[{id,name:output},{id:other,name:longName}],network:{name:alias,localName:alias,
+            interfaces:[local,'10.1.2.5'],sending:false,stamp:fingerprint}}));
+        $('#remoteAudioNet').value=remote;
+        check($('#localAudioNet').value===''&&!soundProof(),'sound-no-implicit-network');
+        $('#localAudioNet').value=local;
+        check(!$('#remoteAudioOutput').value&&!soundProof(),'sound-no-implicit-output');
+        $('#remoteAudioOutput').value=other;
+        check(!soundProof(),'sound-not-yet-displayed');
+        $('#remoteAudioOutput').dispatchEvent(new Event('change',{bubbles:true}));
+        check(soundProof()?.output===longName&&$('#audioOutputName')?.textContent===longName,'sound-full-output');
+        $('#audioOutputName').textContent=output;
+        check(!soundProof(),'sound-wrong-output');
         for(const sending of [true,false])for(const initiator of ['sender','receiver']){
             const proof=show(sending,initiator),events=[];
+            check($('#audioNext')?.textContent.includes(soundRole(proof)),'sound-connection-guidance');
             check(proof?.sending===sending&&proof.initiator===initiator&&proof.remote===remote&&
                 proof.output===(sending?null:output)&&proof.id===(sending?null:id)&&
                 proof.source===(sending?inventoryVersion.toString():null),'sound-path-proof');
@@ -1095,6 +1136,8 @@ async function checkNetworkSound(check){
                 check(failed&&events.length===1,'sound-review-rejected');
             };
             await refused();$('#cableConsent').checked=true;
+            const hint=$('#audioNext'),shown=hint.textContent;
+            hint.textContent='其他方式';await refused();hint.textContent=shown;
             $('#audioInitiator').value=initiator==='sender'?'receiver':'sender';
             await refused();$('#audioInitiator').value=initiator;
             $('#remoteAudioNet').value='10.1.2.6';
@@ -1171,6 +1214,47 @@ async function checkNetworkSound(check){
     }
 }
 
+function checkReviewScrolling(check){
+    const pad=fromPad;
+    let confirmed=0;
+    const arrow=(key,repeat=false)=>{
+        const event=new KeyboardEvent('keydown',{key,code:key,bubbles:true,cancelable:true,repeat});
+        document.activeElement.dispatchEvent(event);
+        check(event.defaultPrevented,'review-local-key');
+    };
+    try{
+        // Fixed-height content makes both scroll regions overflow, regardless
+        // of the workstation size. Synthetic keys never leave this WebView.
+        const long=sharedWindowDetails([{label:'示例',id:'w'}],{w:('W'.repeat(20)+' ').repeat(12).trim()});
+        const review='<div id="peerWindowReview">'+('<p>核对内容</p>'.repeat(150))+long+'</div>';
+        confirmDialog('核对设备',review,'确认',()=>{confirmed++;});
+        const body=dom.dialog.querySelector('.dialog-body>.stack'),close=dom.dialog.querySelector('[data-action="dismiss"]');
+        const nested=body.querySelector('.limit');
+        body.style.maxHeight='200px';body.style.overflowY='auto';
+        nested.style.maxHeight='65px';
+        const original=$('#peerWindowReview').innerHTML;
+        close.focus();arrow('ArrowDown');
+        check(document.activeElement===body&&body.scrollTop===0,'review-start-at-top');
+        arrow('ArrowDown');
+        const advanced=body.scrollTop;
+        check(advanced>0&&advanced<=body.clientHeight&&document.activeElement===body,'review-next-portion');
+        arrow('ArrowDown',true);
+        check(body.scrollTop===advanced,'review-no-autorepeat');
+        arrow('ArrowUp');
+        check(body.scrollTop===0,'review-previous-portion');
+        arrow('Enter');
+        document.activeElement.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',bubbles:true,cancelable:true}));
+        check(!pressed&&!confirmed&&dom.dialog.open&&document.activeElement===body,'review-enter-inert');
+        body.scrollTop=body.scrollHeight;arrow('ArrowDown');
+        check(document.activeElement===nested,'review-next-field');
+        arrow('ArrowDown');
+        check(nested.scrollTop>0&&document.activeElement===nested,'review-nested-content');
+        arrow('ArrowRight');
+        check(document.activeElement?.dataset.action==='dismiss'&&document.activeElement!==close&&
+            $('#peerWindowReview').innerHTML===original&&!confirmed,'review-skip-to-cancel');
+    }finally{cancelGestures();fromPad=pad;dismiss();}
+}
+
 // Run the real review, submit and readback handlers. No IPC, addresses or
 // draft contents leave this isolated view. Only visibility and replies are fake.
 async function checkPickupFlow(check){
@@ -1193,6 +1277,129 @@ async function checkPickupFlow(check){
     };
     try{
         peerForeground=()=>true;
+        begin();
+        // The host pushes the final state before returning a slightly older
+        // response to save. The consumed grant must not leave a live button.
+        const first=snapshot({paired:false,offering:true,candidate:true}),savedPair=snapshot({});
+        const last=snapshot({status:'已保存配对'});
+        peers=first;render();
+        let release;
+        const save=startPeerAction('trust',mark,activeView,()=>new Promise(ok=>{release=ok;}));
+        peerState(last);
+        check(peerActive()&&!$('#page header [data-action="peerStop"]'),'pair-guard-without-live-button');
+        release(savedPair);await save;
+        check(lastPeerRead===BigInt(last.observation)&&!peerActive()&&!$('#page header [data-action="peerStop"]')&&
+            $('#peerSetup')&&peers.status==='已保存配对','pair-saved-not-connected');
+        for(const result of ['matched','wrong','unknown','failed-read']){
+            begin();
+            peers=snapshot({paired:false,offering:true,candidate:true});render();
+            const attempted=[];
+            let error=false;
+            await startPeerAction('trust',mark,activeView,async kind=>{
+                attempted.push(kind);
+                if(kind==='trust'||result==='failed-read')throw new BridgeFailure('timeout',1,'synthetic');
+                if(kind!=='state')throw new CheckFailure('pair-lost-write-once');
+                if(result==='unknown')return snapshot({pairUnconfirmed:true,checked:false,paired:false});
+                if(result==='wrong')return snapshot({other:{name:'同名',print:'C'.repeat(64)}});
+                return snapshot({pairUnconfirmed:false});
+            }).catch(()=>{error=true;});
+            check(attempted.join(',')==='trust,state'&&error===(result!=='matched')&&!peerStartPending&&
+                (error||!peerSession()&&dom.notice.textContent.includes('这组配对')),'pair-lost-ack-'+result);
+        }
+        for(const receive of [true,false]){
+            begin();
+            const opened=[],method=receive?'peer_receive':'peer_select';
+            $('#grantText').checked=true;
+            api=async(kind,data)=>{
+                opened.push(kind);
+                if(kind==='peer_review'){
+                    check(data.action===method&&data.params.local===local&&data.params.remote===remote&&
+                        (receive?data.params.text&&!data.params.pages:data.params.textOnly),'pair-reviewed-purpose');
+                    return {grant:mark};
+                }
+                if(kind===method&&data.grant===mark&&data.confirmed){
+                    const permission={text:true,pages:false};
+                    return snapshot(receive?{receiving:permission}:{selected:permission,control,textOnly:true});
+                }
+                throw new CheckFailure('pair-unexpected-action');
+            };
+            await (receive?actions.peerReceive():actions.peerTextOnly());
+            const submit=dialogCommit;
+            const refused=async()=>{
+                let denied=false;
+                try{await submit();}catch{denied=true;}
+                check(denied&&opened.length===1&&dom.dialog.open,'pair-changed-before-confirm');
+            };
+            $('#peerAddress').value='10.1.2.8';await refused();$('#peerAddress').value=remote;
+            $('#peerLocal').value='';await refused();$('#peerLocal').value=local;
+            if(receive){
+                $('#grantPages').checked=true;await refused();$('#grantPages').checked=false;
+            }
+            const stamp=$('#peerWindowReview .fingerprint span'),before=stamp.textContent;
+            stamp.textContent='0000';await refused();stamp.textContent=before;
+            await confirm();
+            check(opened.join(',')==='peer_review,'+method&&peerSession()&&$('#page header [data-action="peerStop"]')&&
+                !$('#grantText')&&!$('#page [data-action="sendPage"]'),'pair-original-purpose-only');
+        }
+        begin();
+        const windowsSeen=[];
+        api=async kind=>{
+            windowsSeen.push(kind);
+            if(kind==='peer_review')return {grant:mark};
+            if(kind==='peer_receive')return snapshot({receiving:{text:false,pages:false},sharing:[{label:'示例'}]});
+            throw new CheckFailure('pair-windows-extra');
+        };
+        await peerApproval('receive',{...routes(),list:stamp,windows:[{id:mark,label:'示例'}]},'切一次窗口','<p>示例</p>','确认');
+        const review=$('#peerWindowReview')?.textContent;
+        check(review?.includes(local)&&review.includes(remote)&&review.includes(base.other.print),'pair-windows-show-route');
+        $('#peerAddress').value='10.1.2.5';
+        const denied=await confirm().then(()=>false,()=>true);
+        check(denied&&windowsSeen.length===1&&dom.dialog.open,'pair-windows-route-changed');
+        $('#peerAddress').value=remote;
+        await confirm();
+        check(windowsSeen.join(',')==='peer_review,peer_receive'&&peers.sharing?.length===1,'pair-windows-route-confirmed');
+        // The listener can report a new arrival before the activation reply.
+        // The setup form is then gone. Never stop or clear that valid inbox.
+        for(const order of ['before','after','stopped','lost']){
+            begin();
+            const sent=[],receiving={text:true,pages:true};
+            $('#grantText').checked=true;$('#grantPages').checked=true;
+            api=async(kind,data)=>{
+                sent.push(kind);
+                if(kind==='peer_review')return {grant:mark};
+                if(kind==='peer_receive'&&data.grant===mark){
+                    const reply=snapshot({receiving});
+                    if(order==='before'||order==='lost'){
+                        peerState(snapshot({receiving,incoming:{token:stamp,text:word}}));
+                        check(!$('#peerPermissions')?.textContent.includes('允许轻遥页面切换'),'pair-awaiting-pages');
+                    }
+                    if(order==='lost')throw new BridgeFailure('timeout',1,'synthetic');
+                    if(order==='stopped')peerState(snapshot({}));
+                    return reply;
+                }
+                if(kind==='peer_state'&&order==='lost')return snapshot({receiving,incoming:{token:stamp,text:word}});
+                throw new CheckFailure('pair-stop-new-reception');
+            };
+            await actions.peerReceive();
+            if(order==='lost'){
+                await confirm().catch(()=>{});
+                check(sent.join(',')==='peer_review,peer_receive,peer_state'&&peers.incoming?.token===stamp&&
+                    !pageReception&&$('#peerPermissions')?.textContent.includes('翻页未确认'),'pair-read-inbox-no-pages');
+                continue;
+            }
+            await confirm();
+            if(order==='after')peerState(snapshot({receiving,incoming:{token:stamp,text:word}}));
+            check(sent.join(',')==='peer_review,peer_receive'&&
+                (order==='stopped'?!peerActive()&&!pageReception:pageReception&&peers.incoming?.token===stamp&&
+                    !!$('#page header [data-action="peerStop"]')),'pair-pages-start-'+order);
+            if(order!=='stopped'){
+                check($('#peerPermissions')?.textContent.includes('允许轻遥页面切换'),'pair-pages-confirmed');
+                peerState(snapshot({receiving,other:{name:'同名',print:'C'.repeat(64)}}));
+                peerState(snapshot({receiving}));
+                check(!pageReception,'pair-no-page-revival');
+            }
+            revokePageReception();
+        }
         for(const phase of ['inbox','unknown']){
             begin();
             const sent=[];

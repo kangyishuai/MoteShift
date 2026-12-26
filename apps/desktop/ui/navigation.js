@@ -2,6 +2,7 @@
 // always activates the same focused control on release, never on key-down.
 let fromPad=false,focusCycle=0;
 const candidateSelector='button:not(:disabled),input[type="checkbox"]:not(:disabled),select:not(:disabled),summary';
+const reviewReading='.review-body,.review-body .limit[tabindex="0"]';
 const visibleActions=selector=>$$(selector).filter(b=>b.getClientRects().length&&!b.closest('[inert]'));
 const foregroundControls=()=>visibleActions('#page button:not(:disabled),#page input[type="checkbox"]:not(:disabled),#page select:not(:disabled),#page summary');
 function newDialogFocus(){
@@ -12,7 +13,37 @@ function newDialogFocus(){
     const next=fromPad||field?.matches('select')?cancel:(field||cancel);
     next?.focus({preventScroll:true});
     dom.dialog.scrollTop=0;
-    const content=dom.dialog.querySelector('.stack');if(content)content.scrollTop=0;
+    const content=dom.dialog.querySelector('.dialog-body>.stack');
+    if(!content)return;
+    content.scrollTop=0;
+    if(content.querySelector('#peerWindowReview,#voiceLinkReview,#sendReview,#letterSheet')){
+        // Keep focus outside the reviewed markup. Moving through the text
+        // must neither invalidate the confirmation nor activate its buttons.
+        content.classList.add('review-body');content.tabIndex=0;
+        content.setAttribute('role','region');
+        content.setAttribute('aria-label','核对内容。上下键滚动，左右键移到其他选项。');
+    }
+}
+function readingBox(control){
+    if(control.matches('.review-body')&&control.scrollHeight<=control.clientHeight+1)return dom.dialog;
+    return control;
+}
+function scrollReview(target,key,direction){
+    if(!target.matches(reviewReading)||!['ArrowUp','ArrowDown'].includes(key))return false;
+    const box=readingBox(target),start=box.scrollTop;
+    const limit=box.scrollHeight-box.clientHeight;
+    if(direction>0?start>=limit-1:start<=1)return false;
+    const step=Math.max(1,Math.floor(box.clientHeight*.75));
+    box.scrollTop=Math.max(0,Math.min(limit,start+direction*step));
+    return true;
+}
+function dialogControls(){
+    return [...dom.dialog.querySelectorAll(candidateSelector+','+reviewReading)].filter(el=>{
+        if(!el.getClientRects().length)return false;
+        if(!el.matches(reviewReading))return true;
+        const box=readingBox(el);
+        return box.scrollHeight>box.clientHeight+1||el===document.activeElement;
+    });
 }
 function moveWithin(list,direction){
     if(!list.length)return;
@@ -59,14 +90,15 @@ function padFocus(e){
     if(key==='Enter'){
         if(!dom.dialog.open&&!target.closest('#rail')&&!target.matches('input[type="checkbox"],select,summary'))return false;
         e.preventDefault();
+        if(dom.dialog.open&&target.matches(reviewReading)){cancelGestures();return true;}
         if(!e.repeat&&!pressed)beginPress('ok',pressCode(e));
         return true;
     }
     const advance=key==='ArrowDown'||key==='ArrowRight'?1:-1;
     if(dom.dialog.open){
         e.preventDefault();cancelGestures();
-        if(e.repeat)return true;
-        moveWithin([...dom.dialog.querySelectorAll(candidateSelector)].filter(b=>b.getClientRects().length),advance);
+        if(e.repeat||scrollReview(target,key,advance))return true;
+        moveWithin(dialogControls(),advance);
         return true;
     }
     if(target.closest('#rail')){
