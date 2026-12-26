@@ -1262,7 +1262,8 @@ async function checkPickupFlow(check){
     const mark='a'.repeat(32),stamp='b'.repeat(32),control='c'.repeat(32);
     const local='10.1.2.3',remote='10.1.2.4',word='同词';
     const base={type:'peer',local,remote,mine:{name:'同名',print:'A'.repeat(64)},other:{name:'同名',print:'B'.repeat(64)},
-        checked:true,paired:true,reviewing:false,previewing:false,sending:false};
+        checked:true,paired:true,reviewing:false,previewing:false,sending:false,offering:false,
+        connectionStart:null,incoming:null,receiving:null,selected:null,pickup:null,roster:null};
     let signal=0;
     const snapshot=data=>({...base,...data,observation:String(++signal)});
     const begin=()=>{
@@ -1319,7 +1320,7 @@ async function checkPickupFlow(check){
                 }
                 if(kind===method&&data.grant===mark&&data.confirmed){
                     const permission={text:true,pages:false};
-                    return snapshot(receive?{receiving:permission}:{selected:permission,control,textOnly:true});
+                    return snapshot(receive?{connectionStart:mark,receiving:permission}:{connectionStart:mark,selected:permission,control,textOnly:true});
                 }
                 throw new CheckFailure('pair-unexpected-action');
             };
@@ -1346,7 +1347,7 @@ async function checkPickupFlow(check){
         api=async kind=>{
             windowsSeen.push(kind);
             if(kind==='peer_review')return {grant:mark};
-            if(kind==='peer_receive')return snapshot({receiving:{text:false,pages:false},sharing:[{label:'示例'}]});
+            if(kind==='peer_receive')return snapshot({connectionStart:mark,receiving:{text:false,pages:false},sharing:[{label:'示例'}]});
             throw new CheckFailure('pair-windows-extra');
         };
         await peerApproval('receive',{...routes(),list:stamp,windows:[{id:mark,label:'示例'}]},'切一次窗口','<p>示例</p>','确认');
@@ -1362,22 +1363,22 @@ async function checkPickupFlow(check){
         // The setup form is then gone. Never stop or clear that valid inbox.
         for(const order of ['before','after','stopped','lost']){
             begin();
-            const sent=[],receiving={text:true,pages:true};
+            const sent=[],receiving={text:true,pages:true},grantInfo={receiving,connectionStart:mark};
             $('#grantText').checked=true;$('#grantPages').checked=true;
             api=async(kind,data)=>{
                 sent.push(kind);
                 if(kind==='peer_review')return {grant:mark};
                 if(kind==='peer_receive'&&data.grant===mark){
-                    const reply=snapshot({receiving});
+                    const reply=snapshot(grantInfo);
                     if(order==='before'||order==='lost'){
-                        peerState(snapshot({receiving,incoming:{token:stamp,text:word}}));
+                        peerState(snapshot({...grantInfo,incoming:{token:stamp,text:word}}));
                         check(!$('#peerPermissions')?.textContent.includes('允许轻遥页面切换'),'pair-awaiting-pages');
                     }
                     if(order==='lost')throw new BridgeFailure('timeout',1,'synthetic');
                     if(order==='stopped')peerState(snapshot({}));
                     return reply;
                 }
-                if(kind==='peer_state'&&order==='lost')return snapshot({receiving,incoming:{token:stamp,text:word}});
+                if(kind==='peer_state'&&order==='lost')return snapshot({...grantInfo,incoming:{token:stamp,text:word}});
                 throw new CheckFailure('pair-stop-new-reception');
             };
             await actions.peerReceive();
@@ -1388,17 +1389,128 @@ async function checkPickupFlow(check){
                 continue;
             }
             await confirm();
-            if(order==='after')peerState(snapshot({receiving,incoming:{token:stamp,text:word}}));
+            if(order==='after')peerState(snapshot({...grantInfo,incoming:{token:stamp,text:word}}));
             check(sent.join(',')==='peer_review,peer_receive'&&
                 (order==='stopped'?!peerActive()&&!pageReception:pageReception&&peers.incoming?.token===stamp&&
                     !!$('#page header [data-action="peerStop"]')),'pair-pages-start-'+order);
             if(order!=='stopped'){
                 check($('#peerPermissions')?.textContent.includes('允许轻遥页面切换'),'pair-pages-confirmed');
-                peerState(snapshot({receiving,other:{name:'同名',print:'C'.repeat(64)}}));
-                peerState(snapshot({receiving}));
+                peerState(snapshot({...grantInfo,other:{name:'同名',print:'C'.repeat(64)}}));
+                peerState(snapshot(grantInfo));
                 check(!pageReception,'pair-no-page-revival');
             }
             revokePageReception();
+        }
+        {
+            const request={action:'receive',id:mark,mine:base.mine.print,params:{local,remote,fingerprint:base.other.print,
+                windows:[{label:'选定目标'}]}};
+            const current=snapshot({connectionStart:mark,receiving:{text:false,pages:false},sharing:[{label:'选定目标'}]});
+            check(connectionMatches(request,current)&&
+                [{connectionStart:stamp},{local:remote},{remote:local},{mine:{print:base.other.print}},
+                 {other:{print:base.mine.print}},{sharing:[{label:'另一窗口'}]},{sharing:[]},
+                 {receiving:{text:true,pages:false}},{receiving:{text:false,pages:true}}]
+                .every(change=>!connectionMatches(request,{...current,...change})),'connection-window-route-identity');
+        }
+        for(const selecting of [false,true]){
+            begin();
+            const calls=[],method=selecting?'peer_select':'peer_receive';
+            const open=selecting?actions.peerTextOnly:actions.peerReceive;
+            const choices=selecting?{selected:{text:true,pages:false},control,textOnly:true}:{receiving:{text:true,pages:false}};
+            const live=()=>snapshot({connectionStart:mark,...choices});
+            let read=0;
+            api=async kind=>{
+                calls.push(kind);
+                if(kind==='peer_review')return {grant:mark};
+                if(kind===method||kind==='peer_state'&&++read===1)throw new BridgeFailure('timeout',1,'synthetic');
+                if(kind==='peer_state'&&read===2)return {...live(),connectionStart:stamp};
+                if(kind==='peer_state'&&read===3)return snapshot({connectionStart:undefined});
+                if(kind==='peer_state'&&read===4)return live();
+                throw new CheckFailure('connection-start-extra');
+            };
+            $('#grantText').checked=true;
+            await open();await confirm().catch(()=>{});
+            check($('#connectionPending')&&$('#page [data-action="peerStop"]')&&!$('#peerSetup')&&
+                !peerSession()&&peerActive()&&calls.join(',')==='peer_review,'+method+',peer_state','connection-no-second-start');
+            await actions.checkConnection();
+            check(!peerSession()&&$('#connectionPending')&&calls.length===4,'connection-invalid-read');
+            await actions.checkConnection();
+            check(!peerSession()&&$('#connectionPending')&&calls.length===5,'connection-incomplete-idle');
+            await actions.checkConnection();
+            check(peerSession()&&!$('#connectionPending')&&calls.join(',')==='peer_review,'+method+',peer_state,peer_state,peer_state,peer_state',
+                'connection-read-resumes');
+        }
+        for(const incoming of [false,true]){
+            begin();
+            const steps=[],perms={text:incoming,pages:true};
+            api=async kind=>{
+                steps.push(kind);
+                if(kind==='peer_review')return {grant:mark};
+                if(kind==='peer_receive')throw new BridgeFailure('timeout',1,'synthetic');
+                if(kind==='peer_state')return snapshot({connectionStart:mark,receiving:perms,
+                    incoming:incoming?{token:stamp,text:word}:null});
+                throw new CheckFailure('no-pages-after-read');
+            };
+            $('#grantText').checked=incoming;$('#grantPages').checked=true;
+            await actions.peerReceive();await confirm();
+            check(!pageReception&&peers.receiving?.pages&&dom.notice.textContent.includes('来稿')===incoming&&
+                steps.join(',')==='peer_review,peer_receive,peer_state','connection-no-phantom-mail');
+        }
+        for(const loseStop of [false,true]){
+            begin();
+            let resolveLaunch;
+            const calls=[],started=snapshot({connectionStart:mark,receiving:{text:true,pages:true}});
+            let read=0;
+            api=async kind=>{
+                calls.push(kind);
+                if(kind==='peer_review')return {grant:mark};
+                if(kind==='peer_receive')return new Promise(ok=>{resolveLaunch=ok;});
+                if(kind==='peer_stop'&&!loseStop)return snapshot({});
+                if(kind==='peer_stop'||kind==='peer_state'&&++read===1)throw new BridgeFailure('timeout',2,'synthetic');
+                if(kind==='peer_state')return snapshot({});
+                throw new CheckFailure('connection-unexpected-retry');
+            };
+            $('#grantText').checked=true;$('#grantPages').checked=true;
+            await actions.peerReceive();const waiting=confirm();
+            check($('#connectionPending')&&$('#page [data-action="peerStop"]')&&!$('#peerSetup'),'connection-stoppable');
+            await actions.peerStop();
+            if(loseStop){
+                peerState(started);
+                check($('#connectionPending')&&!pageReception&&!peers.receiving,'connection-stop-uncertain');
+                await actions.checkConnection();
+            }
+            check(!$('#connectionPending')&&!!$('#peerSetup')&&!peerActive(),'connection-stop-acknowledged');
+            const successor=snapshot({connectionStart:stamp,receiving:{text:true,pages:false}});
+            peerState(successor);
+            resolveLaunch(started);await waiting;
+            check(peers===successor&&!pageReception&&calls.join(',')==='peer_review,peer_receive,peer_stop'+
+                (loseStop?',peer_state,peer_state':''),'connection-late-success-does-not-stop-next');
+        }
+        begin();
+        {
+            const calls=[];
+            let finish,reads=0;
+            api=async kind=>{
+                calls.push(kind);
+                if(kind==='peer_review')return {grant:mark};
+                if(kind==='peer_select')return new Promise(ok=>{finish=ok;});
+                if(kind==='peer_stop'||kind==='peer_state'&&++reads<=2)throw new BridgeFailure('timeout',3,'synthetic');
+                if(kind==='peer_state'&&reads===3)return snapshot({connectionStart:mark,selected:{text:true,pages:false},textOnly:true});
+                if(kind==='peer_state')return snapshot({});
+                throw new CheckFailure('connection-local-only-extra');
+            };
+            await actions.peerTextOnly();const opening=confirm();
+            await actions.peerStop();
+            state.preferences.boundary='local';render();
+            await actions.checkConnection();
+            check(reads===2&&$('#connectionPending [data-action="checkConnection"]'),'connection-local-after-missing');
+            await actions.checkConnection();
+            check(reads===3&&$('#connectionPending')&&!peers.selected,'connection-local-reject-active');
+            await actions.checkConnection();
+            check(reads===4&&!peerActive()&&!$('#connectionPending')&&$('#page [data-action="allowLan"]'),
+                'connection-local-read-only');
+            finish(snapshot({connectionStart:mark,selected:{text:true,pages:false},textOnly:true}));await opening;
+            check(!peerActive()&&!peers.selected&&calls.join(',')==='peer_review,peer_select,peer_stop,peer_state,peer_state,peer_state,peer_state',
+                'connection-local-no-restore');
         }
         for(const phase of ['inbox','unknown']){
             begin();

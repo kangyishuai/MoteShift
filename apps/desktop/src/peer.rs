@@ -223,6 +223,8 @@ pub struct Peer {
     config: u64,
     invitation: Option<Identity>,
     pair_start: Option<String>,
+    // Local correlation only, never included in network messages or the vault.
+    connection_start: Option<String>,
     pair_mode: Option<&'static str>,
     candidate: Option<Candidate>,
     nearby: Vec<Ipv4Addr>,
@@ -418,6 +420,7 @@ impl Peer {
         self.shared = None;
         self.invitation = None;
         self.pair_start = None;
+        self.connection_start = None;
         self.pair_mode = None;
         self.candidate = None;
         self.nearby.clear();
@@ -545,6 +548,7 @@ impl Peer {
             "local":self.local,"remote":self.remote,"offering":self.invitation.is_some(),
             "pairUnconfirmed":self.pair_unconfirmed,"pairStart":self.pair_start,"pairMode":self.pair_mode,
             "mine":this.map(describe),"other":other.map(describe),"nearby":self.nearby,
+            "connectionStart":self.connection_start,
             "candidate":offer.is_some(),"incoming":self.received.as_ref().filter(|_|self.gate().is_ok()).map(|p|json!({"token":p.token,"text":p.text})),
             "listing":self.listing.is_some(),"choices":self.selected.as_ref().filter(|_|self.scope==Scope::Reviewed).map(Selection::choices),"sharing":self.shared.as_ref().map(|v|&v.public),
             "pickup":self.pickup.name(),"pickupStart":self.pickup_start_id,
@@ -613,6 +617,21 @@ impl Peer {
         self.cancel.bind(self.entered, &gate, roster);
         self.gate = Some(gate.clone());
         gate
+    }
+
+    fn begin_connection(
+        &mut self,
+        s: &Session,
+        request: &Value,
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+        span: Duration,
+    ) -> Result<Switch> {
+        let start = request["connectionStart"].as_str().ok_or(CHANGED)?;
+        let gate = self.begin(s, local, Some(remote), span, false);
+        gate.check()?;
+        self.connection_start = Some(start.to_owned());
+        Ok(gate)
     }
 
     fn current(&self, s: &Session) -> bool {
@@ -905,6 +924,8 @@ impl Peer {
         if matches!(action, "peer_invite" | "peer_pair" | "peer_exchange") {
             // This consumed token only correlates the UI with a local event.
             restored["pairStart"] = json!(v.token);
+        } else if matches!(action, "peer_receive" | "peer_select") {
+            restored["connectionStart"] = json!(v.token);
         } else if matches!(action, "peer_offer" | "peer_collect") {
             restored["pickupStart"] = json!(v.token);
         }
@@ -1262,7 +1283,7 @@ impl Peer {
                         (Receiver::new(grants)?, WINDOW)
                     };
                     self.refresh_allowed(s, r)?;
-                    let gate = self.begin(s, ip, Some(remote), span, false);
+                    let gate = self.begin_connection(s, r, ip, remote, span)?;
                     let listener = Listener::secured(ip, &gate)?;
                     std::thread::Builder::new()
                         .name("mote-receive".into())
@@ -1279,7 +1300,7 @@ impl Peer {
                     } else {
                         channel
                     };
-                    self.begin(s, ip, Some(remote), WINDOW, false);
+                    self.begin_connection(s, r, ip, remote, WINDOW)?;
                     self.scope = scope;
                     self.channel = Some(channel);
                     self.send(Command::Select {}, post)?;
@@ -1548,6 +1569,45 @@ mod tests {
         p.entered = p.cancel.epoch();
         let answer = json!({"grant":"once","confirmed":true});
         assert!(p.authorize("peer_receive", &answer, 4).is_err());
+    }
+
+    #[test]
+    fn connection_marker_comes_from_the_consumed_review_and_stops_with_it() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("mote-connection-{}", token()?));
+        let session = Session::new(moteshift::storage::Store::open(&dir)?, true)?;
+        let local = Ipv4Addr::LOCALHOST;
+        let remote = Ipv4Addr::new(127, 0, 0, 2);
+        for action in ["peer_receive", "peer_select"] {
+            let mut p = Peer::default();
+            p.review = Some(Review {
+                action: action.into(),
+                parameters: json!({"connectionStart":"not-the-issued-id"}),
+                ..proof()
+            });
+            let request = json!({"grant":"once","confirmed":true,"connectionStart":"replacement"});
+            let restored = p.authorize(action, &request, 4)?;
+            assert_eq!(restored["connectionStart"], "once");
+            assert!(p.authorize(action, &request, 4).is_err());
+            assert!(p.state()["connectionStart"].is_null());
+            assert!(
+                p.begin_connection(&session, &json!({}), local, remote, WINDOW)
+                    .is_err()
+            );
+            assert!(p.gate.is_none());
+            let gate = p.begin_connection(&session, &restored, local, remote, WINDOW)?;
+            assert_eq!(p.state()["connectionStart"], "once");
+            p.stop(false);
+            assert!(gate.check().is_err());
+            assert!(p.state()["connectionStart"].is_null());
+            p.cancel.revoke();
+            assert!(
+                p.begin_connection(&session, &restored, local, remote, WINDOW)
+                    .is_err()
+            );
+            assert!(p.state()["connectionStart"].is_null());
+        }
+        drop(session);
+        std::fs::remove_dir_all(dir).map_err(|_| "fixture")
     }
 
     #[test]
