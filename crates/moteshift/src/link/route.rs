@@ -555,7 +555,22 @@ impl Incoming {
     /// Apply a command exactly once if the receiving window is still authorized.
     /// Return false in the closure without performing an action if focus changed.
     pub fn apply(self, current: &Switch, apply: impl FnOnce(Command) -> bool) -> bool {
+        self.apply_if(current, || true, apply)
+    }
+
+    /// Run one final foreground check without exposing the command. A slow
+    /// check cannot renew the lease. Recheck cancellation and the original
+    /// deadline immediately before handing off, even if the check succeeded.
+    pub fn apply_if(
+        self,
+        current: &Switch,
+        foreground: impl FnOnce() -> bool,
+        apply: impl FnOnce(Command) -> bool,
+    ) -> bool {
         if !self.stop.same(current)
+            || self.stop.check().is_err()
+            || Instant::now() >= self.deadline
+            || !foreground()
             || self.stop.check().is_err()
             || Instant::now() >= self.deadline
             || !self.active.swap(false, Ordering::AcqRel)
