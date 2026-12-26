@@ -27,6 +27,7 @@ class Fault:
     path: str | None = None
 
 
+HANDOFF = "handoff::same_attempt_hands_off_or_returns_once"
 PEER_REVIEW = "peer::a_review_can_only_release_its_own_frozen_action"
 BAD_APPROVAL = "incorrect approval or original arguments"
 
@@ -113,6 +114,25 @@ CASES = (
           "dismissed another review", "Dismiss(2)", "Offer(Receive)"),
     Fault("peer", PEER_REVIEW, "pending.deadline <= now", "pending.deadline < now",
           "wrong timer expiration", "Sweep", "Offer(Receive), Tick"),
+    Fault("handoff", HANDOFF, "|| job.is_empty()", "",
+          "incorrect binding", "Bind(Empty)", ""),
+    Fault("handoff", HANDOFF, "|| attempt == 0", "",
+          "incorrect binding", "Bind(Zero)", ""),
+    Fault("handoff", HANDOFF, "self.until.min(limit)", "limit",
+          "sample lifetime changed", "Restrict(Later)", ""),
+    Fault("handoff", HANDOFF, "now < self.until", "now <= self.until",
+          "expired or closed offer changed eligibility", "Restrict(AlreadyExpired)", ""),
+    Fault("handoff", HANDOFF, "job == id && *n == attempt", "job == id && *n != 0 && attempt != 0",
+          "incorrect handoff", "Accept(Retry)", "Bind(First)"),
+    Fault("handoff", HANDOFF, "job == id && *n == attempt", "!job.is_empty() && !id.is_empty() && *n == attempt",
+          "incorrect handoff", "Accept(Other)", "Bind(First)"),
+    Fault("handoff", HANDOFF, "match std::mem::replace(&mut self.phase, Phase::Closed) {\n"
+          "            Phase::Awaiting(v) => Some(v),",
+          "match std::mem::replace(&mut self.phase, Phase::Closed) {\n"
+          "            Phase::Awaiting(v) => (v.1 == 1).then_some(v),",
+          "lost, duplicate or retargeted stop", "Cancel", "Bind(Retry)"),
+    Fault("handoff", HANDOFF, "self.phase = Phase::Closed;", "self.phase = Phase::Offered;",
+          "expired or closed offer changed eligibility", "Accept(First)", "Bind(First)"),
 )
 
 
@@ -135,6 +155,7 @@ MODELS = {
     "rx": (11, 0x1f), "draft": (17, 0x7f), "journal": (52, 0x7f),
     "standby-short": (48, 0x3ffe), "standby-hour": (48, 0x3ffe), "standby-night": (48, 0x7ffd),
     "meter": (105, 0x3fffff), "meter-release": (17, 0x7fff), "peer-review": (20, 0xffff),
+    "handoff": (18, 0xffffff),
 }
 
 
