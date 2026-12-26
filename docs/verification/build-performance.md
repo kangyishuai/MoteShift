@@ -44,6 +44,24 @@ python3 -B tools/repository_bench.py --rounds 4
 
 不能把这组差异算成 Rust 编译提速。正常代码要多做一次语法检查，表中单跑的时间含 Python 启动，不能当作原有命令的净增耗时。未测其他系统的等待时间。运行时异常、DOM、WebKit 和 WebView2 仍由原来的测试覆盖。回退时移除新增检查及入口，保留完整平台自测。
 
+## 这一版的常用检查
+
+在同一台 Apple Silicon Mac 上复测[批量读取和页面检查已接入的版本](https://github.com/kangyishuai/MoteShift/commit/952c0904f77d8b760d5eaa2ef1874625d00e4704)。与 [#136 的合并版本](https://github.com/kangyishuai/MoteShift/commit/f33180dd128bc24cccb4ab78637a0c42ac7ce613)逐文件比较一致。Python 3.9.6、Node 24.22.3、Rust 及 Cargo 1.100.1、部署目标 14.0，两个构建任务和两个测试线程。低优先级，临时检出和独立构建目录，预先复制本机已有的依赖。没有清除日常缓存。
+
+| 命令，单位秒 | 预热 | 第 1 轮 | 第 2 轮 | 第 3 轮 | 第 4 轮 | 中位数 |
+|---|---:|---:|---:|---:|---:|---:|
+| `fast` | 43.311 | 2.099 | 2.026 | 2.294 | 2.134 | 2.117 |
+| `check` | 88.849 | 32.701 | 32.410 | 33.994 | 33.100 | 32.901 |
+
+[原始数字和范围](build-feedback-20261226.json)按命令分开。先各预热一次，先快后全。计时轮次交替先后，第 1、3 轮先跑完整检查。中位数不含预热。日常快速反馈会检查桌面脚本、格式和工作区全部目标，并跑 82 项核心测试。完整检查还覆盖仓库规则、181 项 Python、19 项编辑器测试、623 项 Rust、平台自检和 124 个各 1,000 次的合成案例，无跳过项。这两条命令覆盖的工作不同，不能用两组秒数相除来报告编译提速。额外的历史检查、反例注入、验包和发布检查也不在此计时里。
+
+```sh
+python3 -B tools/feedback_bench.py --verify docs/verification/build-feedback-20261226.json
+nice -n 18 python3 -B tools/feedback_bench.py --revision 952c0904f77d8b760d5eaa2ef1874625d00e4704 --jobs 2 --rounds 4
+```
+
+复跑需本机可信克隆已包含所列提交。只有合并提交时，可将参数换成 `f33180dd128bc24cccb4ab78637a0c42ac7ce613` 并保留实际运行编号。没有对这两条命令做 Windows 或 Linux 等时对照。
+
 ## RC003 外观与权限引导版本
 
 2026-12-20 UTC，在一台 Apple Silicon Mac 上测量[合并后的客户端](https://github.com/kangyishuai/MoteShift/commit/6ada9c864ba5e5f3346ea4d59ffda8998663ed8e)。测量工具在这次复测中更新。被测源码、测试、锁文件和被测开发命令均固定在这个提交，下面三项实验彼此独立，不把不同版本的秒数相减。

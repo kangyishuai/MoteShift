@@ -136,6 +136,20 @@ class FeedbackBench(unittest.TestCase):
         self.assertEqual((full["python_tests"], full["python_skipped"], full["node_tests"], full["cases"]),
                          (98, 0, 19, 124))
 
+    def test_ui_and_repository_checks_leave_distinct_published_workloads(self):
+        path = bench.ROOT / "docs/verification/build-feedback-20261226.json"
+        record = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=bench.unique)
+        self.assertEqual(record["revision"], "952c0904f77d8b760d5eaa2ef1874625d00e4704")
+        self.assertEqual(bench.verify_report(record), {"check": 32.90068, "fast": 2.11668})
+        self.assertEqual((record["rounds"], record["jobs"], record["host"]), (4, 2, "aarch64-apple-darwin"))
+        fast, full = record["scope"]["fast"], record["scope"]["check"]
+        self.assertEqual((fast["passed"], fast["ignored"]), (82, 0))
+        self.assertTrue(full["desktop_checks"])
+        self.assertEqual((full["passed"], full["python_tests"], full["node_tests"], full["cases"]),
+                         (623, 181, 19, 124))
+        self.assertEqual((full["ignored"], full["python_skipped"]), (0, 0))
+        self.assertNotEqual(fast["test_set"], full["test_set"])
+
     def test_changed_checkout_or_untrusted_selector_is_refused(self):
         for observed in (["other"], ["revision", " M changed"]):
             with patch.object(bench.bench, "fetch", side_effect=observed), self.assertRaises(ValueError):

@@ -1,0 +1,55 @@
+{
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "deployment": "14.0",
+  "elapsed_s": {
+    "check": [
+      32.70092,
+      32.40975,
+      33.99418,
+      33.10044
+    ],
+    "fast": [
+      2.09904,
+      2.0258,
+      2.29434,
+      2.13433
+    ]
+  },
+  "host": "aarch64-apple-darwin",
+  "jobs": 2,
+  "lock": "05ce065e4a84bd3ce5485e75784c0a66f2cccbf1ed1621945fa8f4690e7d9ed3",
+  "machine": "arm64",
+  "median_s": {
+    "check": 32.90068,
+    "fast": 2.11668
+  },
+  "node": "v24.22.3",
+  "os": "Darwin",
+  "python": "3.9.6",
+  "registry": "preloaded-offline",
+  "revision": "952c0904f77d8b760d5eaa2ef1874625d00e4704",
+  "rounds": 4,
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "schema": 1,
+  "scope": {
+    "check": {
+      "cases": 124,
+      "desktop_checks": true,
+      "ignored": 0,
+      "node_tests": 19,
+      "passed": 623,
+      "python_skipped": 0,
+      "python_tests": 181,
+      "test_set": "1bc6dbaffff878f9e57d343dbb2546be35cae58cf540727ea055e1914a0f427b"
+    },
+    "fast": {
+      "ignored": 0,
+      "passed": 82,
+      "test_set": "850dc60149f6092612b40994b7491ca5803111444f0b6a79e1039ed4ecb72322"
+    }
+  },
+  "warmup_s": {
+    "check": 88.84899,
+    "fast": 43.3111
+  }
+}
