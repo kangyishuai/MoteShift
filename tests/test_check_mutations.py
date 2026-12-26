@@ -27,6 +27,21 @@ class Mutations(unittest.TestCase):
             with self.subTest(change=after), self.assertRaises(ValueError):
                 model_totals(text.replace(before, after, 1))
 
+    def test_contract_report_matches_runtime_depth_counts_and_totals(self):
+        lines = "\n".join(
+            f"contract {name} states=3 transitions={n*3} alphabet={n} shortest_path_max=2 witnesses={mask:#x}"
+            for name, (n, mask) in MODELS.items())
+        rows = [f"| 检查 `{name}` | {n} | 3 | {n*3} | 2 |" for name, (n, _) in MODELS.items()]
+        nodes, edges = model_totals(lines)
+        total = f"合计 {nodes:,} 个状态、{edges:,} 次转换。"
+        report = "\n".join([*rows, total])
+        self.assertEqual(model_totals(lines, report), (nodes, edges))
+        for stale in [report.replace(" | 2 |", " | 1 |", 1), report.replace(rows[-1], ""),
+                      report.replace(rows[0], rows[1]), report.replace(total, "合计 0 个状态、0 次转换。"),
+                      report.replace(" | 3 |", " | 4 |", 1)]:
+            with self.assertRaises(ValueError):
+                model_totals(lines, stale)
+
     def test_release_coverage_requires_both_workers_and_exact_faults(self):
         self.assertEqual(MODELS.get("meter-release"), (17, 0x7fff))
         rows = [f"contract {name} states=3 transitions={n*3} alphabet={n} shortest_path_max=2 witnesses={mask:#x}"
@@ -82,6 +97,25 @@ class Mutations(unittest.TestCase):
                 if other != case:
                     with self.assertRaisesRegex(ValueError, "wrong counterexample event"):
                         witness(result, other)
+
+    def test_review_counterexamples_require_the_exact_prior_events(self):
+        self.assertEqual(MODELS.get("peer-review"), (20, 0xffff))
+        faults = [case for case in CASES if case.file == "peer"]
+        self.assertEqual(len(faults), 10)
+        self.assertTrue(all(fault.path and fault.trigger for fault in faults))
+        self.assertEqual(len({(fault.path, fault.trigger) for fault in faults}), len(faults))
+        for fault in faults:
+            trace = f"counterexample [{fault.path}] -> {fault.trigger}: {fault.violation}"
+            result = CompletedProcess([], 101, f"test contracts::{fault.test} ... FAILED\n"
+                                      f'Error: "{trace}"\ntest result: FAILED. 0 passed; 1 failed;')
+            self.assertEqual(witness(result, fault), trace)
+            for other in faults:
+                if other != fault:
+                    with self.assertRaises(ValueError):
+                        witness(result, other)
+            result.stdout = result.stdout.replace(f"[{fault.path}]", "[Stop]")
+            with self.assertRaisesRegex(ValueError, "wrong counterexample path"):
+                witness(result, fault)
 
     def test_ci_runs_counterexamples_after_the_regular_check(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")

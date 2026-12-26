@@ -21,6 +21,10 @@ T26、T27、H02。常规接收、选中对端和允许对方切一次窗口在�
 
 [工作区](../../apps/desktop/ui/connection.js)在启动或停止回复缺失时只读一次当前状态。读不到或只读到另一轮连接时，不恢复准备表单。用户可以再次查询本机。提前到达且可确认属于本次的收件状态保留来稿。翻页必须有同一次启动的直接回复，查询、失焦或切换身份均不授予翻页。停止结果未确认时，不因旧启动的迟到成功再开放操作。合成自测覆盖消息交错，不证明实机端口已经释放。回退前先在两端停止连接并核实，回退无需改动配对。
 
+### 同一编号只核对一次
+
+双机配对、移除、常规收发、取件、翻页及切窗共 11 种提交，准备和确认使用同一份动作表。只有原确认才能释放保存的参数。另一张的编号不能消耗当前确认，同一编号即使核对失败也不恢复。撤销、配置或截止时间变化均不能继续。原来一收到移除配对的请求便撤销当前连接，旧请求在编号被拒前也会打断新连接。改为只有在空闲、前台、同一代次且核对通过时才能交接移除。在与撤销共用的锁下确认没有活动通路。保存和移除均在锁内复核原确认截止时间，交接后才在锁外请求系统。旧窗口清单的释放只能撤销绑定到该份清单的切窗确认。正常停止、急停、锁定和切换隐私仍在入口即时撤销。[有限模型和反例](../verification/model-checks.md#双机确认的适用范围)核对[独立于系统调用的处理](../../crates/moteshift-core/src/peer.rs)。主机仍负责验证前台、实际配对和目的地。异常时停用双机操作，整体回退本次确认核对与动作表，无存储变动。
+
 ## 依赖与测试
 
 版本固定在 [Cargo.lock](../../Cargo.lock)。使用 [rustls](https://docs.rs/rustls/latest/rustls/server/struct.WebPkiClientVerifier.html)（Apache-2.0、ISC 或 MIT）及 [rcgen](https://docs.rs/rcgen/latest/rcgen/)（MIT 或 Apache-2.0）和已有的 AWS-LC 提供方。使用 [mdns-sd](https://docs.rs/mdns-sd/latest/mdns_sd/)、[socket2](https://docs.rs/socket2/latest/socket2/)、[zeroize](https://docs.rs/zeroize/latest/zeroize/)（均可选 MIT 或 Apache-2.0）和 [if-addrs](https://docs.rs/if-addrs/latest/if_addrs/)（MIT 或 BSD-3-Clause）限制接口、主动连接和密钥缓冲生命周期。依赖由项目维护者随锁文件审查并保留许可声明。若目标系统不可用，先禁用对应能力，不能降级为明文传输。
