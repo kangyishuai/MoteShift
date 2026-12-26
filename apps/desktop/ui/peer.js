@@ -3,20 +3,25 @@
 let sharingList=null,peerStartPending=null;
 let receiveEpoch=0,pageReception=null,requestingReview=0;
 function leavePeerHandshake(){
-    if(!peerStartPending&&!peers.offering&&!peers.sharing?.length&&!peers.choices?.length)return;
+    if(!peerStartPending&&!peers.offering&&!peers.sharing?.length&&!peers.choices?.length&&
+        !(peers.pickup&&!peers.receiving&&(document.hidden||peerAway)))return;
     peerStartPending=null;
     peerDo('stop').catch(report);
 }
+function peerForeground(){return !peerAway&&!document.hidden&&document.hasFocus();}
 function currentPeerStart(mark,view){
-    return peerStartPending===mark&&activeView===view&&page==='peer'&&!peerAway&&!document.hidden;
+    return peerStartPending===mark&&activeView===view&&page==='peer'&&peerForeground();
 }
 function revokePageReception(){pageReception=null;receiveEpoch++;peerVersion++;}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)revokePageReception();});
 let peers={},cards=[],peerTimer,peerDeadline=0,peerReview='',peerVersion=0;
-const peerActive=()=>!!peerStartPending||!!taskLink||peers.roster||peers.offering||peers.receiving||peers.selected||peers.sending;
+const peerActive=()=>!!peerStartPending||!!taskLink||peers.roster||peers.offering||peers.receiving||peers.selected||peers.sending||peers.pickup;
 const peerName=()=>peers.other?.name||'另一台电脑';
-const peerSummary=()=>peers.roster?'本机控制 · 临时待办 · '+peerName():peers.selected?((peers.textOnly?'仅传草稿 · ':'本机操作 · 已连接 ')+peerName()):peers.receiving?'正接收 '+peerName():peers.sending?'正在连接':peers.offering?'配对中':'仅控制本机';
+const pickupLabels={choose:'准备要传的草稿',opening:'正在准备取件',waiting:'等待对方取件',delivering:'等待收件回执',
+    collecting:'主动收取中',receiving:'正在收取文字',inbox:'待处理来稿'};
+const peerSummary=()=>peers.pickup?pickupLabels[peers.pickup]+' · '+peerName():peers.roster?'本机控制 · 临时待办 · '+peerName():peers.selected?((peers.textOnly?'仅传草稿 · ':'本机操作 · 已连接 ')+peerName()):peers.receiving?'正接收 '+peerName():peers.sending?'正在连接':peers.offering?'配对中':'仅控制本机';
 function peerClear(){
+    clearPickupRead();
     closeLetter();letterPending=false;
     closeTaskLink();
     revokePageReception();
@@ -39,7 +44,8 @@ function peerState(info){
         lastPeerRead=n;
     }
     if(!acceptTaskLink(info)||!acceptPairingEvent(info,!document.hidden))return;
-    if(info.incoming&&(!peerReady()||peerAway||document.hidden||!document.hasFocus())){
+    if(info.pickup&&peerStartPending&&info.pickupStart===peerStartPending)peerStartPending=null;
+    if(info.incoming&&(!peerReady()||!peerForeground())){
         letterPending=true;return;
     }
     letterUpdate(info);
@@ -48,6 +54,7 @@ function peerState(info){
     if(sharingList&&!info.listing){sharingList=null;dismiss();}
     if(!info.checked)cards=[];
     reflectTransfer(info);
+    watchPickup(info);
     if(info.reviewing===false&&peerReview){peerReview='';dismiss();}
     const old=peers;
     peerVersion++;
@@ -134,6 +141,8 @@ function peer(){
             '<div class="cols">'+fingerprint('本机',p.mine)+fingerprint('对方',p.other)+'</div>'+
             peerGrant('printsAgree','已当面对照两组完整指纹，确认是这台电脑')+
             '<div class="actions">'+btn('peerStop','不匹配，停止')+btn('peerTrust','确认配对','check','primary','disabled')+'</div></section>';
+    }else if(p.pickup){
+        body=pickupPanel(p);
     }else if(p.offering&&p.sending){
         const connecting=p.pairMode==='join'||p.pairMode==='open'&&p.remote;
         body=empty('refresh',connecting?'正在主动连接':'正在准备配对','交换公开身份后还需核对完整指纹。');
@@ -175,7 +184,10 @@ function peer(){
             (p.selected.text?draftToPeer(p):'')+'</section>';
     }else{
         body='<section id="peerSetup" data-source="'+h(p.other?.print)+'" data-mine="'+h(p.mine?.print)+'" data-view="'+activeView+'" data-revision="'+state.revision+'" class="panel stack"><h2>选择方向</h2><div class="cols">'+peerInterface()+peerAddress()+'</div>'+
-            '<p class="small">先在接收端选择权限并开启接收。发送端如同时使用 UU 或其他远控软件，请选「仅传草稿」。</p>'+
+            '<h3>收件电脑不方便开放端口时</h3><p class="small">发送方核对原文后等待，收件方主动取一份。只传文字，不翻页或切窗。</p>'+
+            '<div class="actions">'+btn('offerOne','让对方来取','send')+btn('collectOne','主动收取','download')+'</div>'+
+            '<div class="split"></div><h3>常规收发</h3>'+
+            '<p class="small">常规模式下先在收件端选择权限并开启接收。发送端同时使用远控时，请选「仅传草稿」。</p>'+
             '<div class="cols">'+peerGrant('grantText','本机接收文字到收件区')+peerGrant('grantPages','允许对方切换轻遥页面')+'</div>'+
             '<div class="actions">'+btn('peerReceive','本机接收','download')+btn('peerPrepare','刷新网卡','refresh','quiet')+'</div>'+
             '<div class="split"></div><h3>连接对方</h3><div class="actions">'+btn('peerTextOnly','仅传草稿','note','primary')+btn('peerSelect','更多控制','arrow')+'</div>'+
@@ -188,6 +200,72 @@ function peer(){
     return head+'<div class="stack">'+status+note+(peerReady()?sentSummary(p):'')+'<div id="letterStatus" role="status" '+(help?'':'hidden')+'>'+help+'</div>'+body+'</div>';
 }
 
+let pickupRead=null;
+function clearPickupRead(){
+    clearTimeout(pickupRead?.timer);pickupRead=null;
+}
+function readingPickup(p){
+    return ['collecting','receiving'].includes(p.pickup)&&windowToken(p.pickupStart);
+}
+function watchPickup(p){
+    if(!readingPickup(p)){clearPickupRead();return;}
+    if(pickupRead?.start===p.pickupStart)return;
+    clearPickupRead();
+    const mark=pickupRead={start:p.pickupStart};
+    const left=Number.isInteger(p.remaining)&&p.remaining>=0&&p.remaining<=20?p.remaining:20;
+    mark.timer=setTimeout(()=>{if(pickupRead===mark)void readPickup();},left*1000+1100);
+}
+async function readPickup(){
+    const mark=pickupRead,view=activeView;
+    const current=()=>mark&&mark===pickupRead&&mark.start===peers.pickupStart&&view===activeView&&
+        letterHere()&&!dom.dialog.open&&readingPickup(peers);
+    if(!current()||mark.busy)return;
+    mark.busy=true;
+    const data=await peerApi('state').catch(()=>null);
+    mark.busy=false;
+    if(!current())return;
+    if(data?.type==='peer'&&numberStamp(data.observation)>lastPeerRead)peerState(data);
+    else{
+        mark.unknown=true;
+        render();
+    }
+}
+function pickupPanel(p){
+    const heading=pickupLabels[p.pickup];
+    if(!heading)return empty('lock','未确认本轮状态','请停止连接后重新核对。');
+    const copy={
+        choose:'核对收件电脑和正文后，才允许对方主动取一份。当前尚未开启取件。',
+        opening:'请等待本机就绪。如果提示没有更新，请点「重新核对」。',
+        waiting:'请在对方电脑点「主动收取」。时间从预览开始算，编辑草稿或切走窗口会停止等待。',
+        delivering:'已交出本次文字。收件结果不明时请到对方电脑核对。',
+        collecting:'仅向已核对的电脑请求一份文字。收件前请保持本窗口在前台。',
+        receiving:'身份已核对。只接收这一份，不会自动写入本机草稿。',
+        inbox:'本轮已停止收取。采用或丢弃后结束，失焦时清空未采用内容。'
+    };
+    const review=p.pickup==='choose'?draftToPeer(p):p.pickup==='inbox'&&p.incoming?incomingCard(p.incoming):'';
+    const read=readingPickup(p)?'<div class="actions">'+btn('checkPickup','重新核对收件区','refresh')+'</div>':'';
+    const unknown=read&&pickupRead?.start===p.pickupStart&&pickupRead.unknown;
+    return '<section class="panel stack"><div class="spread"><h2>'+h(unknown?'收件结果未知':heading)+'</h2>'+badge('只传一份')+'</div>'+
+        '<p>'+h(unknown?'请重新核对本机收件区，不会向对方再次请求。停止会清空未采用的来稿。':copy[p.pickup])+'</p>'+read+review+'</section>';
+}
+function pickupFields(){
+    const route=routes();
+    if(!$('#peerSetup')||!peers.paired||peerActive()||!route.local||!route.remote||
+        route.local===route.remote||!peers.other?.name||![route.fingerprint,peers.mine?.print].every(x=>typeof x==='string'&&/^[A-F0-9]{64}$/.test(x)))return null;
+    return {...route,name:peers.other.name,mine:peers.mine.print};
+}
+function oneDraft(action){
+    const args=pickupFields(),offer=action==='offer';
+    if(!args)throw Error('请核对配对身份和双方地址，先停止其他连接');
+    if(offer&&!state.draft.trim())throw Error('请先在语音页准备一份草稿');
+    return peerApproval(action,args,offer?'让对方来取一份':'主动收取一份',
+        fingerprint(offer?'收件电脑':'发送电脑',peers.other)+
+        '<p>'+h(args.local)+(offer?' → ':' ← ')+h(args.remote)+'</p>'+
+        (offer?'<p>先准备这一份文字。核对原文并确认后才开放取件，最多等到原预览的 45 秒期限。</p>':
+        '<p>请确认对方已在等待。本机只主动连接，不开放端口。收件后仍需确认才能放入本机草稿。</p>')+
+        '<p class="small">仅此次文字，不发按键或声音。保持两端在前台，任何一端中断都不自动重试。</p>',
+        offer?'核对草稿':'只收这一份');
+}
 const routes=()=>({local:$('#peerLocal')?.value,remote:$('#peerAddress')?.value.trim(),fingerprint:peers.other?.print});
 function pairProof(p,shown,agreed){
     if(!agreed||!p.candidate||!p.offering||!p.local||!p.remote||shown.length!==2||
@@ -224,18 +302,20 @@ async function peerApproval(action,params,heading,body,accept,danger=false){
 async function preparePeerReview(action,params,heading,body,accept,danger){
     const view=activeView,rev=state.revision,focus=focusCycle,prior=dialogCommit,ctx=contextVersion;
     const pairing=['invite','pair','exchange','trust'].includes(action);
+    const pickup=action==='offer'||action==='collect';
     const sameWindow=()=>action!=='focus'||(!peers.textOnly&&peers.selected&&!peers.sending&&peers.control===params.control&&
         peers.choices?.some(w=>w.ticket===params.ticket&&w.label===params.label));
     const valid=()=>page==='peer'&&view===activeView&&rev===state.revision&&ctx===contextVersion&&!state.private&&!state.locked&&sameWindow()&&
         (!pairing||peerReady()&&sameOpening(params,pairingFields(action,params.mode)))&&
-        document.hasFocus()&&!document.hidden&&(action!=='page'||pageAllowed(peers,params.control)&&params.fingerprint===peers.other?.print);
+        (!pickup||peerReady()&&sameOpening(params,pickupFields()))&&
+        peerForeground()&&(action!=='page'||pageAllowed(peers,params.control)&&params.fingerprint===peers.other?.print);
     const p=await peerApi('review',{action:'peer_'+action,params});
     if(!p.grant||!valid()||focus!==focusCycle||prior!==dialogCommit){
         await peerApi('cancel_review',{grant:p.grant});return;
     }
     if(action==='receive'&&params.windows)sharingList=null;
     peerReview=p.grant;
-    const windowReview=pairing||action==='focus'||(action==='receive'&&params.windows);
+    const windowReview=pairing||pickup||action==='focus'||(action==='receive'&&params.windows);
     confirmDialog(heading,windowReview?'<div class="stack" id="peerWindowReview">'+body+'</div>':body,accept,async()=>{
         if(peerReview!==p.grant||!dom.dialog.open||!valid()||(windowReview&&$('#peerWindowReview')?.innerHTML!==shown))throw Error('许可已过期，请重新操作');
         peerReview='';dismiss();
@@ -266,7 +346,7 @@ async function startPeerAction(action,mark,view,send=peerApi){
         const snapshot=await send('state').catch(()=>null);
         if(!currentPeerStart(mark,view))return;
         peerStartPending=null;peerState(snapshot);
-        if(snapshot?.pairStart!==mark&&!dom.dialog.open)throw e;
+        if(snapshot?.pairStart!==mark&&snapshot?.pickupStart!==mark&&!dom.dialog.open)throw e;
     }finally{if(peerStartPending===mark)peerStartPending=null;}
 }
 function releaseWindowList(){
@@ -402,6 +482,7 @@ function peerActions(){
                 '<p>仅保存身份。传文字、翻页还要单独授权。</p>','保存到系统凭据库');
         },
         pickWindows,chooseWindow:chooseSharedWindow,
+        offerOne:()=>oneDraft('offer'),collectOne:()=>oneDraft('collect'),checkPickup:readPickup,
         peerReceive:()=>paired('receive'),
         peerTextOnly:()=>paired('select',true),peerSelect:()=>paired('select',false),
         sendPage,

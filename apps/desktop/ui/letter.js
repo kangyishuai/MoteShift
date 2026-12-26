@@ -29,7 +29,7 @@ function restoreRoute(saved){
     dom.page.scrollTop=saved.top;
 }
 function letterHere(){
-    return state&&page==='peer'&&peerReady()&&!peerAway&&document.hasFocus()&&!document.hidden&&!locking;
+    return state&&page==='peer'&&peerReady()&&peerForeground()&&!locking;
 }
 function letterSource(p=peers){
     if(!p.other?.print||!p.other.name||!p.local||!p.remote)return null;
@@ -110,7 +110,7 @@ function letterUpdate(p){
 }
 function letterMask(){
     peerAway=true;
-    if(peerStartPending||peers.offering)leavePeerHandshake();
+    if(peerStartPending||peers.offering||peers.pickup&&!peers.receiving)leavePeerHandshake();
     if(letterView)changedLetter(letterView);
     if(reconciliation?.query.operation==='peer_adopt')reconciliation.expected=null;
     if(!peers.incoming&&!peers.receiving?.text)return;

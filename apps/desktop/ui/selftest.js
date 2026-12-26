@@ -747,6 +747,8 @@ async function checkLocalView(){
     await denied('peer_page',{direction:'next',control:'round',revision:state.revision,confirmed:true});
     await denied('peer_prepare',{revision:state.revision});
     await denied('peer_pair',{confirmed:true,mode:'join',revision:state.revision});
+    await denied('peer_offer',{confirmed:true,revision:state.revision});
+    await denied('peer_collect',{confirmed:true,revision:state.revision});
     {
         const saved={page,peers,cards,boundary:state.preferences.boundary,view:activeView,pending:peerStartPending,away:peerAway,read:lastPeerRead};
         try{
@@ -802,11 +804,51 @@ async function checkLocalView(){
             check(!currentPeerStart('first',activeView),'pair-left-before-reply');
             page='peer';
             check(!currentPeerStart('first',activeView+1),'pair-other-view');
+            peerStartPending=null;
+            peers={checked:true,paired:true,mine:peers.mine,other:peers.other,local:join.local,remote:join.remote};
+            render();
+            check($('#peerSetup [data-action="offerOne"]')&&$('#peerSetup [data-action="collectOne"]')&&
+                sameOpening(pickupFields(),{...routes(),name:'同名',mine:peers.mine.print}),'pickup-distinct');
+            peers={...peers,pickup:'choose',textOnly:true,control:'local-only'};
+            render();
+            check(peerActive()&&maySend()&&outgoingTarget(peers).pickup===true&&!pickupFields()&&
+                !pageAllowed(peers,'local-only')&&!$('#peerSetup')&&!$('[data-action="sendPage"]'),'pickup-draft-only');
+            const awaiting={transfer:{turn:'8',phase:'waiting',here:true},pickup:'waiting',remaining:37};
+            check(transferReads(awaiting).join(',')==='7000,38100'&&transferReads({...awaiting,remaining:0}).join(',')==='1100'&&
+                !transferReads({transfer:{turn:'8',phase:'inbox'}}).length&&
+                transferReads({...awaiting,pickup:null}).join(',')==='7000'&&sentSummary(awaiting).includes('上次核对时'),'pickup-bounded-readback');
+            watchTransfer(awaiting);
+            const frozenPoll=transferPoll;
+            watchTransfer({...awaiting,remaining:45});
+            check(transferPoll===frozenPoll&&frozenPoll.timers.length===2,'pickup-readback-fixed');
+            watchTransfer({transfer:{turn:'8',phase:'unknown'}});
+            check(!transferPoll,'pickup-reads-ended');
+            for(const step of ['opening','waiting','delivering','collecting','receiving']){
+                peers={...peers,pickup:step};
+                render();
+                check(!maySend()&&!pickupFields()&&dom.page.textContent.includes(pickupLabels[step])&&
+                    !$('[data-action="peerPreview"]')&&!$('[data-action="collectOne"]'),'one-draft-'+step);
+            }
+            peers={...peers,pickupStart:'c'.repeat(32),remaining:19};
+            watchPickup(peers);render();
+            const reading=pickupRead;
+            check(reading&&$('#page [data-action=checkPickup]'),'pickup-can-read');
+            watchPickup({...peers,remaining:2});
+            check(pickupRead===reading,'pickup-original-timer');
+            reading.unknown=true;render();
+            check(dom.page.textContent.includes('收件结果未知'),'pickup-read-unknown');
+            watchPickup({...peers,pickup:'inbox'});
+            check(!pickupRead,'pickup-final-no-timer');
+            peers={...peers,pickup:'inbox',control:'',receiving:{text:true,pages:false},incoming:{token:'d'.repeat(32),text:'合成 <button>'}};
+            render();
+            check($('#page [data-action="peerAdopt"]')&&$('#page [data-action="peerDiscard"]')&&
+                !$('#page [data-action="collectOne"]')&&dom.page.textContent.includes('合成 <button>'),'pickup-review-only');
         }finally{
             page=saved.page;peers=saved.peers;cards=saved.cards;peerStartPending=saved.pending;peerAway=saved.away;
             activeView=saved.view;lastPeerRead=saved.read;state.preferences.boundary=saved.boundary;render();
         }
     }
+    await checkPickupFlow(check);
     await denied('peer_preview',{review:true,revision:state.revision});
     await denied('peer_confirm',{confirmed:true,token:'never',revision:state.revision});
     await api('peer_decline',{token:'never'});
@@ -816,6 +858,11 @@ async function checkLocalView(){
         const checkSendScope={args:{...args,span:{...span,text:'测试'}},previous:null};
         const proof={...args,span,bytes:6,previous:null};
         const offer={token:'a'.repeat(32),turn:'7',text:'测试',proof,remaining:3000};
+        const reversed={...proof.target,pickup:true};
+        const reversedOffer={...offer,proof:{...proof,target:reversed}};
+        const reversedScope={...checkSendScope,args:{...checkSendScope.args,target:reversed}};
+        check(!sendDecision(checkSendScope,reversedOffer)&&!sendDecision(reversedScope,offer)&&
+            sendDecision(reversedScope,reversedOffer),'pickup-distinct-preview');
         check(sendDecision(checkSendScope,offer)&&!sendDecision(checkSendScope,{...offer,proof:{...proof,bytes:7}})&&
             !sendDecision(checkSendScope,{...offer,proof:{...proof,span:{...span,selected:false}}}),'transfer-proof');
         check(sentSummary({transfer:{phase:'waiting',turn:'7',here:true}}).includes('checkSend')&&
@@ -997,6 +1044,91 @@ function testRecognizerPoint(check){
     state.private=true;
     check(!savePointButton(row)&&!servicePoint(),'recognizer-private');
     state=saved;
+}
+
+// Run the real review, submit and readback handlers. No IPC, addresses or
+// draft contents leave this isolated view. Only visibility and replies are fake.
+async function checkPickupFlow(check){
+    const saved={state,page,peers,cards,api,peerForeground,peerAway,lastPeerRead,rememberedRange,badSelection,peerStartPending};
+    const mark='a'.repeat(32),stamp='b'.repeat(32),control='c'.repeat(32);
+    const local='10.1.2.3',remote='10.1.2.4',word='同词';
+    const base={type:'peer',local,remote,mine:{name:'同名',print:'A'.repeat(64)},other:{name:'同名',print:'B'.repeat(64)},
+        checked:true,paired:true,reviewing:false,previewing:false,sending:false};
+    let signal=0;
+    const snapshot=data=>({...base,...data,observation:String(++signal)});
+    const begin=()=>{
+        resetTransferCheck();clearPickupRead();page='peer';peerAway=false;peerStartPending=null;
+        state={...saved.state,draft:'同词🌱同词',preferences:{...saved.state.preferences,boundary:'lan'}};
+        peers=snapshot({});cards=[local];lastPeerRead=0n;badSelection=null;
+        rememberedRange={edit:state.edit,start:4,end:6};render();
+    };
+    const confirm=async()=>{
+        check(dom.dialog.open&&typeof dialogCommit==='function','pickup-displayed-confirmation');
+        await dialogCommit();
+    };
+    try{
+        peerForeground=()=>true;
+        for(const phase of ['inbox','unknown']){
+            begin();
+            const sent=[];
+            const waiting={pickup:'waiting',remaining:34,textOnly:true,sending:true,
+                transfer:{phase:'waiting',turn:'1',here:true},pickupStart:mark};
+            let reads=0;
+            api=async(kind,data)=>{
+                sent.push(kind);
+                if(kind==='peer_review'){
+                    check(data.action==='peer_offer'&&data.params.remote===remote&&data.params.fingerprint===base.other.print,'pickup-offer-address');
+                    return {grant:mark};
+                }
+                if(kind==='peer_offer'&&data.grant===mark)return snapshot({pickup:'choose',pickupStart:mark,control,textOnly:true});
+                if(kind==='peer_preview'){
+                    const {text,...span}=data.span;
+                    check(data.target.pickup&&text===word&&span.selected&&span.start===4&&span.end===6,'pickup-exact-selection');
+                    return {token:stamp,turn:'1',text,remaining:35000,
+                        proof:{target:data.target,control,textOnly:true,editorView:data.editorView,span,bytes:6,previous:null}};
+                }
+                if(kind==='peer_confirm'){
+                    check(data.confirmed&&data.token===stamp&&data.reviewed===word&&data.proof.target.pickup,'pickup-handoff');
+                    return snapshot(waiting);
+                }
+                if(kind==='peer_state')return snapshot(++reads===1?waiting:{transfer:{turn:'1',phase,here:false}});
+                throw new CheckFailure('pickup-unexpected-request');
+            };
+            await actions.offerOne();
+            await confirm();
+            const send=$('#page [data-action="peerPreview"][data-origin="range"]');
+            check(send&&!send.disabled,'pickup-offer-button');
+            await actions.peerPreview(send);
+            await confirm();
+            check(peers.pickup==='waiting','pickup-await-receipt');
+            await checkSend();await checkSend();
+            check(peers.transfer?.phase===phase&&!checkingSend&&!transferPoll&&
+                sent.join(',')==='peer_review,peer_offer,peer_preview,peer_confirm,peer_state,peer_state','pickup-only-reads-after-write');
+        }
+        begin();
+        const calls=[];
+        api=async(kind,data)=>{
+            calls.push(kind);
+            if(kind==='peer_review'&&data.action==='peer_collect')return {grant:mark};
+            if(kind==='peer_collect'&&data.grant===mark)throw new BridgeFailure('timeout',23,'lost');
+            if(kind==='peer_state'){
+                const event={pickupStart:mark,remaining:12,receiving:{text:true,pages:false}};
+                if(calls.length===3)return snapshot({...event,pickup:'collecting'});
+                return snapshot({...event,pickup:'inbox',incoming:{token:stamp,text:word}});
+            }
+            throw new CheckFailure('pickup-collect-no-retry');
+        };
+        await actions.collectOne();
+        await confirm();
+        check(peers.pickup==='collecting'&&!!$('#page [data-action="checkPickup"]'),'pickup-after-start-lost');
+        await actions.checkPickup();
+        check(peers.pickup==='inbox'&&peers.incoming.text===word&&state.draft==='同词🌱同词'&&
+            calls.join(',')==='peer_review,peer_collect,peer_state,peer_state','pickup-read-without-apply');
+    }finally{
+        resetTransferCheck();clearPickupRead();dismiss();peerReview='';
+        ({state,page,peers,cards,api,peerForeground,peerAway,lastPeerRead,rememberedRange,badSelection,peerStartPending}=saved);
+        render();
+    }
 }
 
 async function checkFlows(check,denied){

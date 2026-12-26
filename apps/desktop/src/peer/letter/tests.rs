@@ -76,6 +76,40 @@ fn query(r: &Value) -> Value {
 }
 
 #[test]
+fn pickup_preserves_a_stored_copy_after_reply_loss_until_a_review_or_stop() -> Result<()> {
+    for take in [false, true] {
+        fixture(|p, s, m| {
+            p.pickup = pickup::State::Inbox;
+            p.pickup_notice(s, pickup::Notice::Collected(Err("lost")));
+            assert_eq!(p.state()["pickup"], "inbox");
+            assert!(p.status.contains("未确认"));
+            assert!(p.received.is_some());
+            let command = prepare(p, s, take)?;
+            let result = if take {
+                apply(p, s, m, &command)?["letter"].take()
+            } else {
+                p.settle_letter(s, &command, source(), |_| true)?
+            };
+            assert!(result["peer"].is_object() && result["peer"]["incoming"].is_null());
+            assert!(p.gate.is_none() && p.receiver.is_none() && p.pickup.name().is_none());
+            assert_eq!(
+                s.scratch,
+                if take {
+                    "本机原文\n来自另一端 🪶"
+                } else {
+                    "本机原文"
+                }
+            );
+            assert!(apply(p, s, m, &command).is_err());
+            p.pickup_notice(s, pickup::Notice::Collected(Ok(Receipt::Stored)));
+            assert!(p.gate.is_none() && p.received.is_none());
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn one_local_append_and_undo_survive_reply_loss_without_a_network_action() -> Result<()> {
     fixture(|p, s, m| {
         let r = prepare(p, s, true)?;

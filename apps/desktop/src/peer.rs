@@ -3,6 +3,7 @@
 mod letter;
 mod outgoing;
 mod pairing;
+mod pickup;
 use outgoing::Pending;
 mod roster;
 use crate::session::Session;
@@ -30,6 +31,7 @@ const WINDOW: Duration = Duration::from_secs(900);
 
 pub enum Event {
     Roster(roster::Notice),
+    Pickup(pickup::Notice),
     Listening,
     Candidates(Vec<Ipv4Addr>),
     Offer(Ipv4Addr, Candidate),
@@ -71,6 +73,7 @@ struct Live {
     letter: Option<String>,
     outgoing: Option<String>,
     roster: bool,
+    holding: bool,
 }
 /// Allows the platform ingress to invalidate an enrolled route before
 /// slower UI events, discovery, review or transport receipts are dispatched.
@@ -106,8 +109,19 @@ impl Interlock {
             s.letter = None;
             s.outgoing = None;
             s.roster = roster;
+            s.holding = false;
             s.route = Some(gate.clone());
         } else {
+            gate.stop();
+        }
+    }
+    pub fn editor_changed(&self) {
+        let mut live = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        live.letter = None;
+        live.outgoing = None;
+        if live.holding
+            && let Some(gate) = live.route.take()
+        {
             gate.stop();
         }
     }
@@ -126,11 +140,12 @@ impl Interlock {
                     | "voice_adopt"
                     | "voice_group_adopt"
                     | "undo_draft"
+                    | "clear_draft"
+                    | "rollback"
+                    | "import_apply"
             )
         ) {
-            let mut live = self.0.lock().unwrap_or_else(|p| p.into_inner());
-            live.letter = None;
-            live.outgoing = None;
+            self.editor_changed();
         }
         if r["type"] == "peer_decline"
             && let Some(token) = r["token"].as_str()
@@ -219,6 +234,8 @@ pub struct Peer {
     scope: Scope,
     control: String,
     pending: Option<Pending>,
+    pickup: pickup::State,
+    pickup_start_id: Option<String>,
     outbox: moteshift_core::draft::outbox::Outbox,
     same_receiving_route: bool,
     review: Option<Review>,
@@ -375,6 +392,8 @@ fn receive(
 impl Peer {
     pub fn stop(&mut self, forget: bool) {
         self.forget_letter();
+        self.stop_pickup();
+        self.pickup_start_id = None;
         self.outbox.stop();
         self.same_receiving_route = false;
         if let Some(s) = self.gate.take() {
@@ -422,6 +441,7 @@ impl Peer {
             self.shared.as_ref().and_then(WindowSet::deadline),
             self.selected.as_ref().map(Selection::expires),
             self.pending.as_ref().map(|p| p.expires),
+            self.pickup.deadline(),
             self.letter.as_ref().map(letter::Choice::deadline),
             self.review.as_ref().map(|v| v.deadline),
         ]
@@ -430,6 +450,22 @@ impl Peer {
         .min()
     }
     pub fn expire(&mut self) -> bool {
+        if self
+            .pickup
+            .deadline()
+            .is_some_and(|t| t <= Instant::now() || self.gate().is_err())
+        {
+            let note = match self.pickup {
+                pickup::State::Released { .. } => pickup::CHECK,
+                pickup::State::Collecting(_) | pickup::State::Selected(_) => {
+                    "取件已结束，未核实来稿。请到发送端核对。"
+                }
+                _ => "等待已停止，未交出文字",
+            };
+            self.stop(false);
+            self.status = note;
+            return true;
+        }
         if self
             .letter
             .as_ref()
@@ -511,12 +547,13 @@ impl Peer {
             "mine":this.map(describe),"other":other.map(describe),"nearby":self.nearby,
             "candidate":offer.is_some(),"incoming":self.received.as_ref().filter(|_|self.gate().is_ok()).map(|p|json!({"token":p.token,"text":p.text})),
             "listing":self.listing.is_some(),"choices":self.selected.as_ref().filter(|_|self.scope==Scope::Reviewed).map(Selection::choices),"sharing":self.shared.as_ref().map(|v|&v.public),
+            "pickup":self.pickup.name(),"pickupStart":self.pickup_start_id,
             "transfer":self.transfer_status(),"previewing":self.pending.is_some(),"reviewing":self.review.is_some(),"receiving":self.receiver,"selected":self.selected.as_ref().map(|choice|self.scope.grants(choice.grants())),
             "endedRoster":if self.roster.is_none(){self.last_roster.as_ref()}else{None},
             "roster":self.roster.as_ref().filter(|_|self.gate().is_ok()).map(roster::Roster::state),
             "textOnly":self.scope==Scope::Text,
             "control":self.control,"sending":self.sending,"status":self.status,
-            "remaining":self.roster.as_ref().map(|v|seconds(v.deadline())).or_else(||self.selected.as_ref().map(|s|seconds(s.expires()))).or_else(||self.gate.as_ref().map(|g|seconds(g.expires())))})
+            "remaining":self.pickup.deadline().map(seconds).or_else(||self.roster.as_ref().map(|v|seconds(v.deadline()))).or_else(||self.selected.as_ref().map(|s|seconds(s.expires()))).or_else(||self.gate.as_ref().map(|g|seconds(g.expires())))})
     }
 
     fn gate(&self) -> Result<&Switch> {
@@ -602,6 +639,7 @@ impl Peer {
         }
         match event {
             Event::Roster(notice) => self.roster_notice(s, &gate, notice),
+            Event::Pickup(notice) => self.pickup_notice(s, notice),
             Event::Listening => {
                 if self.invitation.is_none() || self.candidate.is_some() || !self.sending {
                     return None;
@@ -657,17 +695,28 @@ impl Peer {
                             .shared
                             .as_mut()
                             .is_some_and(|list| list.reserve(ticket, until)),
-                        Command::Select {} => {
+                        Command::Select {} if let pickup::State::Collecting(until)=self.pickup && Instant::now()<until => {
+                            self.pickup = pickup::State::Selected(until);
+                            self.status = "已核对对方，正在收取这一份草稿";
+                            true
+                        }
+                        Command::Select {} if matches!(self.pickup, pickup::State::Off) => {
                             self.status = "对方已连接，可在允许范围内操作";
                             true
                         }
                         Command::Draft { text }
-                            if self.received.is_none() && self.receiver.is_some_and(|g| g.text) =>
+                            if self.received.is_none()
+                                && self.receiver.is_some_and(|g| g.text)
+                                && (matches!(self.pickup,pickup::State::Off) ||
+                                    matches!(self.pickup,pickup::State::Selected(until) if Instant::now()<until)) =>
                         {
                             let Some(id) = next_id else {
                                 return false;
                             };
                             self.received = Some(Parcel { token: id, text });
+                            if matches!(self.pickup, pickup::State::Selected(_)) {
+                                self.pickup = pickup::State::Inbox;
+                            }
                             self.status = "收到一份文字，尚未写入草稿";
                             true
                         }
@@ -856,6 +905,8 @@ impl Peer {
         if matches!(action, "peer_invite" | "peer_pair" | "peer_exchange") {
             // This consumed token only correlates the UI with a local event.
             restored["pairStart"] = json!(v.token);
+        } else if matches!(action, "peer_offer" | "peer_collect") {
+            restored["pickupStart"] = json!(v.token);
         }
         restored["confirmed"] = json!(true);
         restored["revision"] = json!(revision);
@@ -996,7 +1047,7 @@ impl Peer {
         }
         if kind == "peer_state" {
             if self.roster.is_some() && (!self.current(s) || !s.monitored)
-                || self.received.is_some() && !self.current(s)
+                || (self.received.is_some() || self.pickup.name().is_some()) && !self.current(s)
             {
                 self.stop(false);
             }
@@ -1019,6 +1070,8 @@ impl Peer {
                 action,
                 "peer_invite"
                     | "peer_pair"
+                    | "peer_offer"
+                    | "peer_collect"
                     | "peer_exchange"
                     | "peer_receive"
                     | "peer_focus"
@@ -1050,6 +1103,7 @@ impl Peer {
                 Scope::choose(&r["params"])?;
             }
             match action {
+                "peer_offer" | "peer_collect" => self.review_pickup(&r["params"])?,
                 "peer_pair" | "peer_invite" => {
                     self.offer_plan(action, &r["params"])?;
                 }
@@ -1100,6 +1154,8 @@ impl Peer {
             kind,
             "peer_invite"
                 | "peer_pair"
+                | "peer_offer"
+                | "peer_collect"
                 | "peer_exchange"
                 | "peer_receive"
                 | "peer_focus"
@@ -1177,6 +1233,7 @@ impl Peer {
                 return Ok(Some(state));
             }
             "peer_invite" | "peer_pair" => self.start_pairing(kind, s, r, post)?,
+            "peer_offer" | "peer_collect" => self.pickup_start(kind, s, r, post)?,
             "peer_exchange" => self.exchange_open(s, r, post)?,
             "peer_trust" => self.set_pair(s, r)?,
             "peer_receive" | "peer_select" => {
@@ -1535,6 +1592,8 @@ mod tests {
             "peer_focus",
             "peer_review",
             "peer_pair",
+            "peer_offer",
+            "peer_collect",
             "peer_invite",
             "peer_exchange",
             "peer_forget",
