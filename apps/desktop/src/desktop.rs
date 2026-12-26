@@ -1142,6 +1142,7 @@ pub fn launch() -> Result<()> {
         if let Event::WindowEvent{window_id,event:WindowEvent::Focused(false)|WindowEvent::CloseRequested,..}=&event
             && view.as_ref().is_some_and(|v|v.window.id()==*window_id){
             // Revoke before any cleanup which might have to wait on the OS.
+            audio_guard.revoke();
             peer.cancel.revoke();
             service_gate.revoke();
             session.inventory.end();
@@ -1161,11 +1162,12 @@ pub fn launch() -> Result<()> {
                 if testing{eprintln!("Hidden view: retired ID reused, current view preserved");}
                 return;
             }
-            if view.as_ref().is_some_and(|v|v.window.id()==*window_id){peer.cancel.revoke();service_gate.revoke();inbox.abort.stop();let _=media.stop_reading(session);}
+            if view.as_ref().is_some_and(|v|v.window.id()==*window_id){audio_guard.revoke();peer.cancel.revoke();service_gate.revoke();inbox.abort.stop();let _=media.stop_reading(session);}
         }
         // Drain before handling any queued release, prompt or PCM result.
         // A same-model replacement is a new generation even if the count is one.
         if let Some(change)=session.inventory.pending(){
+            audio_guard.revoke();
             media.clear_switch();
             session.cancel_unlock();
             if let Some(p)=panel.as_mut(){p.interrupt_press();}

@@ -489,6 +489,28 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn foreground_revocation_closes_the_transport_and_silences_a_partial_packet() -> Result<()> {
+        let feed = crate::cable::Feed::default();
+        let pipe = Pipe::new();
+        let grant = moteshift::link::Switch::window(std::time::Duration::from_secs(2));
+        pipe.0.gate.set(grant.clone()).map_err(|_| "gate")?;
+        feed.set(Some(("fixture".into(), pipe.clone())))?;
+        pipe.push(0, Frame([1250; PACKET]))?;
+        pipe.push(1, Frame([1250; PACKET]))?;
+        let mut reader = Renderer::new(pipe.clone(), 16000);
+        assert_ne!(reader.sample(), 0.);
+        assert!(reader.current.is_some() && !pipe.0.queue.is_empty());
+        feed.revoke();
+        assert!(grant.check().is_err());
+        for _ in 0..PACKET * 2 {
+            assert_eq!(reader.sample(), 0.);
+        }
+        assert!(!pipe.alive() && !pipe.completed() && reader.current.is_none());
+        assert_eq!(pipe.0.consumed.load(Ordering::Acquire), 0);
+        Ok(())
+    }
+
+    #[test]
     fn cancelling_while_draining_removes_pending_samples_and_cannot_reopen() -> Result<()> {
         let p = Pipe::new();
         p.push(0, Frame([1000; PACKET]))?;

@@ -35,7 +35,7 @@ const postNative=(type,data,retire)=>new Promise((resolve,reject)=>{
     if(!window.ipc){reject(new Error('请在轻遥客户端中打开'));return;}
     const urgent=['lock','private','emergency','voice_unlist','live_drop','editor_drop','battery_drop','soundcheck_drop','equipment_drop','dictionary_drop','hotwords_drop','voice_offer_drop','restore_drop','switch_drop','peer_decline','segments_drop','history_drop','prompt_drop','tts_unlist','tts_drop','ime_drop','voice_cancel','voice_discard','destination_cancel','diagnostic_drop','update_drop','speech_stop','service_stop','vault_remove','cable_stop','pointer_stop','player_stop','routine_stop','practice_stop','task_command_drop','task_window_drop','task_open_drop','task_abort','task_watch_cancel','task_watch_stop','task_watch_end','peer_stop_letter','peer_letter_drop','peer_stop'].includes(type);
     if(!retire&&!['practice_stop','routine_stop','player_stop','speech_stop','emergency','lock','task_abort'].includes(type)&&calls.size>=(urgent?32:24)){reject(new Error('正在处理之前的操作，请稍后重试'));return;}
-    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new BridgeFailure('timeout',id,'请求未收到回执，请核对状态。'));},retire?3500:['practice_summary','soundcheck_prepare','soundcheck_confirm','voice_adopt','voice_group_adopt','undo_draft','clear_draft','private_erase','correct_apply','draft_check','draft','save','private','resident_save','resident_status','task_open_prepare','task_open_confirm','segments_review','segments_apply','voice_state','peer_letter_review','peer_adopt','peer_discard','peer_state','peer_stop_letter','peer_preview','peer_confirm','peer_review','peer_pair','peer_invite','peer_exchange','peer_trust','peer_offer','peer_collect'].includes(type)?6000:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
+    const id=++seq,timeout=setTimeout(()=>{calls.delete(id);reject(new BridgeFailure('timeout',id,'请求未收到回执，请核对状态。'));},retire?3500:['practice_summary','soundcheck_prepare','soundcheck_confirm','voice_adopt','voice_group_adopt','undo_draft','clear_draft','private_erase','correct_apply','draft_check','draft','save','private','resident_save','resident_status','task_open_prepare','task_open_confirm','segments_review','segments_apply','voice_state','peer_letter_review','peer_adopt','peer_discard','peer_state','peer_stop_letter','peer_preview','peer_confirm','peer_review','peer_pair','peer_invite','peer_exchange','peer_trust','peer_offer','peer_collect','cable_plan','cable_state','cable_start','cable_link','cable_list','cable_network','cable_stop','cable_dismiss'].includes(type)?6000:type.startsWith('history_')||type.startsWith('prompt_')?8000:['pointer_list','pointer_action','pointer_stop'].includes(type)?5500:type==='backup_export'?195000:['switch_list','switch_focus','restore_preview','restore_page','restore_review','restore_apply','recognizer_point'].includes(type)?8000:['voice_offer','voice_handoff','voice_start','voice_retry','voice_retake'].includes(type)?12000:120000);
     calls.set(id,{resolve,reject,timeout});
     window.ipc.postMessage(JSON.stringify({...data,inventory:inventoryVersion.toString(),type,seq:id}));
 });
@@ -276,6 +276,7 @@ function go(key){
         if(letterPending)void checkLetter();else peerDo('state').catch(report);
         if(reconciliation?.query.operation==='peer_adopt')void reconcileEditor();
     }
+    if(page==='cable')resumeCable();
     if(page==='routines')listRoutines().catch(report);
     if(page==='agents'&&!state.private){apps().catch(report);loadBoard().catch(report);remindOpening();}
 }
@@ -690,7 +691,7 @@ document.addEventListener('keydown',e=>{
     if(e.key==='Escape'&&page==='peer'&&peerActive()&&!dom.dialog.open){
         e.preventDefault();if(!e.repeat)actions.peerStop().catch(report);return;
     }
-    if(page==='cable'&&patch.active&&e.key==='Escape'&&!dom.dialog.open){
+    if(page==='cable'&&(patch.active||cableAction||cableUncertain)&&e.key==='Escape'&&!dom.dialog.open){
         e.preventDefault();if(!e.repeat)actions.stopCable().catch(report);return;
     }
     if(pointerKey(e,true)||playerKey(e,true))return;
