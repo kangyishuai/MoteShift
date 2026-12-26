@@ -3,6 +3,7 @@
 mod conversations;
 mod drafts;
 mod meter;
+mod peer;
 mod practice;
 mod presses;
 mod release;

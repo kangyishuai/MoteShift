@@ -11,6 +11,7 @@ pub mod draft;
 pub mod handoff;
 pub mod input;
 pub mod live;
+pub mod peer;
 pub mod practice;
 pub mod soundcheck;
 pub mod standby;

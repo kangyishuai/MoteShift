@@ -527,7 +527,10 @@ function peerActions(){
             if(peers.incoming)return stopIncoming();
             peerStartPending=null;cancelTransfer();await peerDo('stop');
         },
-        peerForget:()=>peerApproval('forget',{},'移除本机配对','<p>停止双机操作并删除本机保存的配对身份。对方以后必须与本机重新配对，未采用的来稿会清除。</p>','停止并移除',true),
+        peerForget:()=>{
+            if(peerActive()||sharingList)throw Error('请先处理来稿并停止当前双机操作');
+            return peerApproval('forget',{},'移除本机配对','<p>将删除本机保存的配对身份。以后需要两台电脑重新配对。</p>','移除本机配对',true);
+        },
         peerWait:()=>directPair('wait'),peerJoin:()=>directPair('join'),
         peerInvite:()=>{
             const data=pairingFields('invite');

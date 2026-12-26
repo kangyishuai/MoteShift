@@ -16,6 +16,7 @@ use moteshift::{
     },
     storage::{Result, local_ref},
 };
+use moteshift_core::peer::{Action, Confirmation};
 use serde_json::{Value, json};
 use std::{
     net::Ipv4Addr,
@@ -45,13 +46,24 @@ pub enum Event {
 pub struct Envelope(Switch, Event);
 type Notify = Arc<dyn Fn(Envelope) + Send + Sync + 'static>;
 
-struct Review {
-    epoch: u64,
-    token: String,
-    action: String,
-    parameters: Value,
-    revision: u64,
-    deadline: Instant,
+type Review = moteshift_core::peer::Review<Value>;
+
+// Preparation and redemption must recognize exactly the same commands.
+fn reviewed_action(kind: &str) -> Option<Action> {
+    Some(match kind {
+        "peer_invite" => Action::Invite,
+        "peer_pair" => Action::Pair,
+        "peer_exchange" => Action::Exchange,
+        "peer_trust" => Action::Trust,
+        "peer_forget" => Action::Forget,
+        "peer_receive" => Action::Receive,
+        "peer_select" => Action::Select,
+        "peer_offer" => Action::Offer,
+        "peer_collect" => Action::Collect,
+        "peer_page" => Action::Page,
+        "peer_focus" => Action::Focus,
+        _ => return None,
+    })
 }
 
 // An expired token is never allowed to evict its successor.
@@ -170,7 +182,7 @@ impl Interlock {
         }
         if matches!(
             r["type"].as_str(),
-            Some("peer_stop" | "lock" | "private" | "emergency" | "peer_forget")
+            Some("peer_stop" | "lock" | "private" | "emergency")
         ) {
             self.revoke();
         }
@@ -502,12 +514,7 @@ impl Peer {
             self.status = "一次切窗已过期，请重新选择";
             return true;
         }
-        if self
-            .review
-            .as_ref()
-            .is_some_and(|x| x.deadline <= Instant::now())
-        {
-            self.review = None;
+        if Review::expire(&mut self.review, Instant::now()) {
             self.status = "确认已过期，请重新选择";
             return true;
         }
@@ -827,7 +834,7 @@ impl Peer {
         self.restore_pair(s.call(json!({"type":"vaultGet","slot":Pair::slot()}))?)
     }
 
-    fn set_pair(&mut self, s: &Session, r: &Value) -> Result<()> {
+    fn set_pair(&mut self, s: &Session, r: &Value, deadline: Instant) -> Result<()> {
         confirm(r)?;
         let fingerprint = r["fingerprint"].as_str().ok_or(CHANGED)?;
         self.trust_proof(r)?;
@@ -840,7 +847,10 @@ impl Peer {
         let saved = approved.and_then(|pair| pair.seal_for_vault().map(|data| (pair, data)));
         // Stop advertising before any credential manager prompt. A failed
         // confirmation cannot leave an invitation open for a second try.
-        let allowed = self.current(s) && self.cancel.commit_pairing(self.entered, &gate);
+        let allowed = self.current(s)
+            && self
+                .cancel
+                .commit_pairing(self.entered, &gate, deadline, Instant::now);
         self.stop(false);
         if !allowed {
             return Err(CHANGED);
@@ -896,38 +906,40 @@ impl Peer {
         serde_json::from_value::<Direction>(r["direction"].clone()).map_err(|_| CHANGED)
     }
 
+    // A late list dismissal must not retire the current text receiver.
+    fn dismiss_window_review(&mut self, list: &Value) {
+        self.review.take_if(|review| {
+            review.action == Action::Receive
+                && list.is_string()
+                && review.parameters["list"] == *list
+                && review.parameters["windows"].is_array()
+        });
+    }
+
     fn take_draft(&mut self, r: &Value) -> Option<Pending> {
         self.pending.take_if(|p| p.token == r["token"])
     }
 
     fn authorize(&mut self, action: &str, r: &Value, revision: u64) -> Result<Value> {
-        let v = self
-            .review
-            .take_if(|v| r["grant"] == v.token)
-            .ok_or(CHANGED)?;
-        // Forget revokes access itself at ingress. All other operations
-        // require exactly the same uninterrupted foreground authorization.
-        let required = v.epoch.checked_add(u64::from(action == "peer_forget"));
-        if required != Some(self.entered)
-            || self.entered == u64::MAX
-            || self.entered != self.cancel.epoch()
-            || v.deadline <= Instant::now()
-            || v.revision != revision
-            || v.action != action
-            || r["confirmed"] != true
-        {
-            return Err(CHANGED);
-        }
-        // Ignore all parameters supplied at redemption. Restore the frozen
-        // operation exactly as it was presented for confirmation.
-        let mut restored = v.parameters;
-        if matches!(action, "peer_invite" | "peer_pair" | "peer_exchange") {
-            // This consumed token only correlates the UI with a local event.
-            restored["pairStart"] = json!(v.token);
-        } else if matches!(action, "peer_receive" | "peer_select") {
-            restored["connectionStart"] = json!(v.token);
-        } else if matches!(action, "peer_offer" | "peer_collect") {
-            restored["pickupStart"] = json!(v.token);
+        let kind = reviewed_action(action).ok_or(CHANGED)?;
+        let proof = Confirmation {
+            action: kind,
+            token: r["grant"].as_str().ok_or(CHANGED)?,
+            entered: self.entered,
+            current: self.cancel.epoch(),
+            now: Instant::now(),
+            revision,
+            confirmed: r["confirmed"] == true,
+        };
+        let (marker, mut restored) = Review::consume(&mut self.review, proof).ok_or(CHANGED)?;
+        // A consumed token correlates the UI with a local event only.
+        match kind {
+            Action::Invite | Action::Pair | Action::Exchange => {
+                restored["pairStart"] = json!(marker)
+            }
+            Action::Receive | Action::Select => restored["connectionStart"] = json!(marker),
+            Action::Offer | Action::Collect => restored["pickupStart"] = json!(marker),
+            Action::Page | Action::Focus | Action::Trust | Action::Forget => {}
         }
         restored["confirmed"] = json!(true);
         restored["revision"] = json!(revision);
@@ -943,6 +955,14 @@ impl Peer {
     ) -> Result<Option<Value>> {
         let before = self.gate.is_some();
         let ans = self.process(s, r, post, recording);
+        // An early refusal (busy, revoked, private) can precede authorize.
+        // Consume that exact review, never another sheet or its connection.
+        if ans.is_err()
+            && r["type"].as_str().and_then(reviewed_action).is_some()
+            && let Some(id) = r["grant"].as_str()
+        {
+            Review::dismiss(&mut self.review, id);
+        }
         if ans.is_err() && !before && self.gate.is_some() {
             self.stop(false);
             self.status = "连接未开启，请检查所选地址和端口后重试";
@@ -958,6 +978,13 @@ impl Peer {
         recording: bool,
     ) -> Result<Option<Value>> {
         let kind = r["type"].as_str().unwrap_or("");
+        // A delayed removal must not enter the generic cleanup path and
+        // cancel a newer connection or list. Only an idle pair can be removed.
+        if (kind == "peer_forget" || (kind == "peer_review" && r["action"] == "peer_forget"))
+            && !self.idle_for_removal()
+        {
+            return Err("请先处理来稿并停止当前双机操作");
+        }
         if self.roster.is_some()
             && !kind.starts_with("peer_roster_")
             && !matches!(
@@ -1087,23 +1114,8 @@ impl Peer {
         if kind == "peer_review" {
             let action = r["action"].as_str().ok_or(CHANGED)?;
             self.review = None;
-            if !matches!(
-                action,
-                "peer_invite"
-                    | "peer_pair"
-                    | "peer_offer"
-                    | "peer_collect"
-                    | "peer_exchange"
-                    | "peer_receive"
-                    | "peer_focus"
-                    | "peer_page"
-                    | "peer_select"
-                    | "peer_forget"
-                    | "peer_trust"
-            ) || !r["params"].is_object()
-                || self.sending
-                || r["params"].to_string().len() > 1200
-            {
+            let reviewed = reviewed_action(action).ok_or(CHANGED)?;
+            if !r["params"].is_object() || self.sending || r["params"].to_string().len() > 1200 {
                 return Err(CHANGED);
             }
             if action != "peer_forget" {
@@ -1139,10 +1151,15 @@ impl Peer {
                 _ => {}
             }
             let grant = token()?;
+            // A new unrelated sheet supersedes the old window inventory.
+            // Its later timeout must not evict this new review.
+            if reviewed != Action::Receive || !r["params"]["windows"].is_array() {
+                self.listing = None;
+            }
             self.review = Some(Review {
                 epoch: self.entered,
                 token: grant.clone(),
-                action: action.to_string(),
+                action: reviewed,
                 parameters: r["params"].clone(),
                 revision: s.revision,
                 deadline,
@@ -1154,37 +1171,21 @@ impl Peer {
                 return Ok(Some(self.state()));
             }
             self.listing = None;
-            if self
-                .review
-                .as_ref()
-                .is_some_and(|r| r.action == "peer_receive")
-            {
-                self.review = None;
-            }
+            self.dismiss_window_review(&r["list"]);
             return Ok(Some(self.state()));
         }
         if kind == "peer_cancel_review" {
-            if self.review.as_ref().is_some_and(|v| r["grant"] == v.token) {
-                self.review = None;
+            if r["grant"]
+                .as_str()
+                .is_some_and(|id| Review::dismiss(&mut self.review, id))
+            {
                 self.listing = None;
             }
             return Ok(Some(self.state()));
         }
+        let deadline = self.review.as_ref().map(|v| v.deadline);
         let verified;
-        let r = if matches!(
-            kind,
-            "peer_invite"
-                | "peer_pair"
-                | "peer_offer"
-                | "peer_collect"
-                | "peer_exchange"
-                | "peer_receive"
-                | "peer_focus"
-                | "peer_page"
-                | "peer_select"
-                | "peer_forget"
-                | "peer_trust"
-        ) {
+        let r = if reviewed_action(kind).is_some() {
             verified = self.authorize(kind, r, s.revision)?;
             &verified
         } else {
@@ -1195,6 +1196,12 @@ impl Peer {
                 return Err(CHANGED);
             }
             confirm(r)?;
+            if !self
+                .cancel
+                .commit_removal(self.entered, deadline.ok_or(CHANGED)?, Instant::now)
+            {
+                return Err(CHANGED);
+            }
             self.stop(true);
             self.pair_write(|| s.call(json!({"type":"vaultForget","slot":Pair::slot()})))?;
             self.status = "本机身份和信任关系已删除。下次须重新配对。";
@@ -1256,7 +1263,7 @@ impl Peer {
             "peer_invite" | "peer_pair" => self.start_pairing(kind, s, r, post)?,
             "peer_offer" | "peer_collect" => self.pickup_start(kind, s, r, post)?,
             "peer_exchange" => self.exchange_open(s, r, post)?,
-            "peer_trust" => self.set_pair(s, r)?,
+            "peer_trust" => self.set_pair(s, r, deadline.ok_or(CHANGED)?)?,
             "peer_receive" | "peer_select" => {
                 confirm(r)?;
                 let pair = self.pair.clone().ok_or("请先配对")?;
@@ -1346,7 +1353,7 @@ mod tests {
     fn proof() -> Review {
         Review {
             epoch: 0,
-            action: "peer_receive".into(),
+            action: Action::Receive,
             parameters: json!({"text":true,"pages":false}),
             revision: 4,
             deadline: Instant::now() + Duration::from_secs(2),
@@ -1464,7 +1471,7 @@ mod tests {
             json!({"type":"peer_page","direction":"previous","control":"fresh","confirmed":true});
         assert!(p.authorize("peer_page", &r, 4).is_err());
         p.review = Some(Review {
-            action: "peer_page".into(),
+            action: Action::Page,
             parameters: json!({"control":"orig","direction":"next","fingerprint":"exact"}),
             ..proof()
         });
@@ -1580,7 +1587,7 @@ mod tests {
         for action in ["peer_receive", "peer_select"] {
             let mut p = Peer::default();
             p.review = Some(Review {
-                action: action.into(),
+                action: reviewed_action(action).ok_or(CHANGED)?,
                 parameters: json!({"connectionStart":"not-the-issued-id"}),
                 ..proof()
             });
@@ -1611,6 +1618,56 @@ mod tests {
     }
 
     #[test]
+    fn every_confirmed_peer_operation_uses_its_exact_command() -> Result<()> {
+        let commands = [
+            "peer_invite",
+            "peer_pair",
+            "peer_exchange",
+            "peer_trust",
+            "peer_forget",
+            "peer_receive",
+            "peer_select",
+            "peer_offer",
+            "peer_collect",
+            "peer_page",
+            "peer_focus",
+        ];
+        let answer = json!({"grant":"once","confirmed":true,"text":false,"pages":true});
+        for original in commands {
+            for dispatch in commands {
+                let mut peer = Peer::default();
+                let action = reviewed_action(original).ok_or(CHANGED)?;
+                peer.review = Some(Review { action, ..proof() });
+                peer.cancel.incoming(&json!({"type":dispatch}));
+                peer.entered = peer.cancel.epoch();
+                let received = peer.authorize(dispatch, &answer, 4);
+                assert_eq!(
+                    received.is_ok(),
+                    original == dispatch,
+                    "{original} -> {dispatch}"
+                );
+                if let Ok(frozen) = received {
+                    assert_eq!(frozen["text"], true);
+                    assert_eq!(frozen["pages"], false);
+                }
+                assert!(peer.review.is_none());
+                assert!(peer.authorize(original, &answer, 4).is_err());
+            }
+        }
+        for kind in [
+            "peer_state",
+            "peer_stop",
+            "peer_review",
+            "peer_preview",
+            "peer_unknown",
+            "",
+        ] {
+            assert!(reviewed_action(kind).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn required_grant_can_only_redeem_the_reviewed_operation() -> Result<()> {
         let mut p = Peer::default();
         p.review = Some(proof());
@@ -1633,6 +1690,54 @@ mod tests {
         assert!(p.expire());
         assert!(p.authorize("peer_receive", &r, 4).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn list_dismissal_only_retires_the_corresponding_window_review() {
+        let mut p = Peer::default();
+        for (parameters, removed) in [
+            (json!({"text":true,"pages":false}), false),
+            (json!({"list":"old","text":true}), false),
+            (json!({"list":"new","windows":[{"label":"one"}]}), false),
+            (json!({"list":"old","windows":[{"label":"one"}]}), true),
+        ] {
+            p.review = Some(Review {
+                parameters,
+                ..proof()
+            });
+            p.dismiss_window_review(&json!("old"));
+            assert_eq!(p.review.is_none(), removed);
+        }
+    }
+
+    #[test]
+    fn early_rejection_retires_only_a_matching_review_and_never_the_connection() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("mote-review-{}", token()?));
+        let mut session = Session::new(moteshift::storage::Store::open(&dir)?, true)?;
+        let mut peer = Peer::default();
+        let gate = peer.begin(&session, Ipv4Addr::LOCALHOST, None, WINDOW, false);
+        peer.review = Some(Review {
+            action: Action::Page,
+            ..proof()
+        });
+        for grant in ["earlier", "once"] {
+            let request = json!({"type":"peer_forget","grant":grant,"confirmed":true});
+            peer.cancel.incoming(&request);
+            peer.entered = peer.cancel.epoch();
+            assert!(
+                peer.handle(&mut session, &request, Arc::new(|_| {}), false)
+                    .is_err()
+            );
+            assert!(gate.check().is_ok());
+            assert_eq!(peer.review.is_some(), grant == "earlier");
+        }
+        assert!(
+            peer.authorize("peer_page", &json!({"grant":"once","confirmed":true}), 4)
+                .is_err()
+        );
+        drop(peer);
+        drop(session);
+        std::fs::remove_dir_all(dir).map_err(|_| "cleanup")
     }
 
     #[test]

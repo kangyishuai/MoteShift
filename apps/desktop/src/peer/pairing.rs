@@ -75,9 +75,40 @@ impl Plan {
 }
 
 impl Interlock {
+    // Removal is not an emergency stop. Claim it only on a still-idle
+    // generation after validating the user review and foreground again.
+    pub(super) fn commit_removal(
+        &self,
+        epoch: u64,
+        deadline: Instant,
+        clock: impl FnOnce() -> Instant,
+    ) -> bool {
+        let Ok(mut live) = self.0.lock() else {
+            return false;
+        };
+        if live.epoch != epoch
+            || epoch >= u64::MAX - 1
+            || live.route.as_ref().is_some_and(|gate| gate.check().is_ok())
+            || clock() >= deadline
+        {
+            return false;
+        }
+        live.epoch += 1;
+        live.letter = None;
+        live.outgoing = None;
+        live.route = None;
+        true
+    }
+
     // Claim the handoff once under the same lock as ingress cancellation.
     // The credential manager call itself runs afterwards, outside the lock.
-    pub(super) fn commit_pairing(&self, epoch: u64, gate: &Switch) -> bool {
+    pub(super) fn commit_pairing(
+        &self,
+        epoch: u64,
+        gate: &Switch,
+        deadline: Instant,
+        clock: impl FnOnce() -> Instant,
+    ) -> bool {
         let Ok(mut live) = self.0.lock() else {
             return false;
         };
@@ -85,6 +116,7 @@ impl Interlock {
             || live.epoch != epoch
             || gate.check().is_err()
             || !live.route.as_ref().is_some_and(|g| g.same(gate))
+            || clock() >= deadline
         {
             return false;
         }
@@ -95,6 +127,20 @@ impl Interlock {
 }
 
 impl Peer {
+    pub(super) fn idle_for_removal(&self) -> bool {
+        !self.pair_unconfirmed
+            && self.gate.is_none()
+            && !self.sending
+            && self.received.is_none()
+            && self.receiver.is_none()
+            && self.selected.is_none()
+            && self.listing.is_none()
+            && self.shared.is_none()
+            && self.roster.is_none()
+            && self.invitation.is_none()
+            && self.pickup.name().is_none()
+    }
+
     pub(super) fn pair_write(&mut self, apply: impl FnOnce() -> Result<Value>) -> Result<()> {
         if self.pair_unconfirmed || self.pair.is_some() || self.gate.is_some() {
             return Err(CHANGED);
@@ -289,7 +335,7 @@ mod tests {
     fn pairing_keeps_the_approved_direction_and_never_accepts_a_different_source() -> Result<()> {
         let mut p = Peer::default();
         p.review = Some(Review {
-            action: "peer_pair".into(),
+            action: Action::Pair,
             token: "this".into(),
             epoch: 0,
             revision: 4,
@@ -356,28 +402,81 @@ mod tests {
     #[test]
     fn revoked_expired_or_older_contacts_never_claim_the_pairing_handoff() {
         let lock = Interlock::default();
+        let deadline = Instant::now() + Duration::from_secs(3);
         let old = Switch::window(Duration::from_secs(10));
         lock.bind(0, &old, false);
         lock.revoke();
-        assert!(!lock.commit_pairing(0, &old));
+        assert!(!lock.commit_pairing(0, &old, deadline, Instant::now));
         let expired = Switch::window(Duration::ZERO);
         lock.bind(1, &expired, false);
-        assert!(!lock.commit_pairing(1, &expired));
+        assert!(!lock.commit_pairing(1, &expired, deadline, Instant::now));
         let now = Switch::window(Duration::from_secs(10));
         lock.bind(1, &now, false);
-        assert!(!lock.commit_pairing(1, &Switch::window(Duration::from_secs(10))));
-        assert!(!lock.commit_pairing(0, &now));
-        assert!(lock.commit_pairing(1, &now));
+        assert!(!lock.commit_pairing(
+            1,
+            &Switch::window(Duration::from_secs(10)),
+            deadline,
+            Instant::now
+        ));
+        assert!(!lock.commit_pairing(0, &now, deadline, Instant::now));
+        assert!(lock.commit_pairing(1, &now, deadline, Instant::now));
         assert!(now.check().is_err());
-        assert!(!lock.commit_pairing(1, &now));
+        assert!(!lock.commit_pairing(1, &now, deadline, Instant::now));
     }
 
     #[test]
-    fn only_forgetting_itself_may_advance_the_epoch_for_a_review() {
+    fn both_vault_changes_recheck_the_original_deadline_after_the_last_lookup() {
+        let limit = Instant::now() + Duration::from_secs(3);
+        for now in [limit, limit + Duration::from_nanos(1)] {
+            let lock = Interlock::default();
+            assert!(!lock.commit_removal(0, limit, || now));
+            assert_eq!(lock.epoch(), 0);
+            let gate = Switch::window(Duration::from_secs(5));
+            lock.bind(0, &gate, false);
+            assert!(!lock.commit_pairing(0, &gate, limit, || now));
+            assert!(gate.check().is_ok());
+            lock.revoke();
+        }
+        let live = Interlock::default();
+        assert!(live.commit_removal(0, limit, || limit - Duration::from_nanos(1)));
+    }
+
+    #[test]
+    fn a_stale_forget_cannot_interrupt_a_new_route_or_a_pending_review() {
+        let active = Interlock::default();
+        let current = Switch::window(Duration::from_secs(10));
+        active.bind(0, &current, false);
+        active.incoming(&json!({"type":"peer_forget","grant":"old","confirmed":true}));
+        assert!(current.check().is_ok());
+        assert_eq!(active.epoch(), 0);
+        active.incoming(&json!({"type":"peer_stop"}));
+        assert!(current.check().is_err());
+        assert_eq!(active.epoch(), 1);
+
+        let mut p = Peer::default();
+        p.review = Some(Review {
+            action: Action::Receive,
+            token: "first".into(),
+            epoch: 0,
+            revision: 4,
+            deadline: Instant::now() + Duration::from_secs(3),
+            parameters: json!({"text":true}),
+        });
+        let wrong = json!({"type":"peer_forget","grant":"second","confirmed":true});
+        p.cancel.incoming(&wrong);
+        p.entered = p.cancel.epoch();
+        assert!(p.authorize("peer_forget", &wrong, 4).is_err());
+        let original = json!({"grant":"first","confirmed":true});
+        assert!(p.authorize("peer_receive", &original, 4).is_ok());
+    }
+
+    #[test]
+    fn only_an_idle_current_review_can_advance_the_epoch_for_removal() {
+        let deadline = Instant::now() + Duration::from_secs(3);
         for revoked in 0..3 {
             let mut p = Peer::default();
             p.review = Some(Review {
-                action: "peer_forget".into(),
+                action: Action::Forget,
                 token: "remove".into(),
                 epoch: 0,
                 revision: 4,
@@ -385,11 +484,39 @@ mod tests {
                 parameters: json!({}),
             });
             for _ in 0..revoked {
-                p.cancel.incoming(&json!({"type":"peer_forget"}));
+                p.cancel.incoming(&json!({"type":"emergency"}));
             }
             p.entered = p.cancel.epoch();
             let r = json!({"grant":"remove","confirmed":true});
-            assert_eq!(p.authorize("peer_forget", &r, 4).is_ok(), revoked == 1);
+            p.cancel
+                .incoming(&json!({"type":"peer_forget","grant":"remove","confirmed":true}));
+            assert_eq!(p.authorize("peer_forget", &r, 4).is_ok(), revoked == 0);
+            if revoked == 0 {
+                assert!(p.cancel.commit_removal(0, deadline, Instant::now));
+                assert!(!p.cancel.commit_removal(0, deadline, Instant::now));
+            }
+        }
+    }
+
+    #[test]
+    fn removal_rechecks_after_foreground_and_never_cancels_a_live_gate() {
+        let live = Interlock::default();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let gate = Switch::window(Duration::from_secs(5));
+        live.bind(0, &gate, false);
+        assert!(!live.commit_removal(0, deadline, Instant::now));
+        assert!(gate.check().is_ok());
+        gate.stop();
+        let approved = live.epoch();
+        live.revoke();
+        assert!(!live.commit_removal(approved, deadline, Instant::now));
+        assert!(live.commit_removal(live.epoch(), deadline, Instant::now));
+        assert_eq!(live.epoch(), 2);
+        for request in ["lock", "private", "emergency", "peer_stop"] {
+            let gate = Switch::window(Duration::from_secs(5));
+            live.bind(live.epoch(), &gate, false);
+            live.incoming(&json!({"type":request}));
+            assert!(gate.check().is_err());
         }
     }
 }

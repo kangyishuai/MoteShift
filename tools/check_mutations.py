@@ -24,6 +24,11 @@ class Fault:
     after: str
     violation: str
     trigger: str | None = None
+    path: str | None = None
+
+
+PEER_REVIEW = "peer::a_review_can_only_release_its_own_frozen_action"
+BAD_APPROVAL = "incorrect approval or original arguments"
 
 
 CASES = (
@@ -87,6 +92,27 @@ CASES = (
     Fault("agent", "conversations::loss_of_receipt_never_authorizes_a_retry",
           "if self.blocked(target)", "if !target.known()",
           "new outbound permission with no durable authority"),
+    Fault("peer", PEER_REVIEW, "pending.token == reply.token", "!pending.token.is_empty()",
+          BAD_APPROVAL, "Confirm(2, Receive)", "Offer(Receive)"),
+    Fault("peer", PEER_REVIEW, "review.action != reply.action", "false",
+          BAD_APPROVAL, "Confirm(1, Select)", "Offer(Receive)"),
+    Fault("peer", PEER_REVIEW, "!reply.confirmed", "false",
+          BAD_APPROVAL, "Decline(1)", "Offer(Receive)"),
+    Fault("peer", PEER_REVIEW, "reply.entered != reply.current", "false",
+          BAD_APPROVAL, "Interrupt(1)", "Offer(Receive)"),
+    Fault("peer", PEER_REVIEW, "review.revision != reply.revision", "false",
+          BAD_APPROVAL, "Confirm(1, Receive)", "Offer(Receive), Reconfigure"),
+    Fault("peer", PEER_REVIEW, "reply.entered != review.epoch", "false",
+          BAD_APPROVAL, "Confirm(1, Receive)", "Offer(Receive), Interrupt(2)"),
+    Fault("peer", PEER_REVIEW, "reply.now >= review.deadline", "reply.now > review.deadline",
+          BAD_APPROVAL, "Confirm(1, Receive)", "Offer(Receive), Tick"),
+    Fault("peer", PEER_REVIEW, "reply.entered != review.epoch",
+          "reply.entered != review.epoch && reply.action != Action::Forget",
+          BAD_APPROVAL, "Confirm(1, Forget)", "Offer(Forget), Interrupt(2)"),
+    Fault("peer", PEER_REVIEW, "pending.token == token", "!pending.token.is_empty()",
+          "dismissed another review", "Dismiss(2)", "Offer(Receive)"),
+    Fault("peer", PEER_REVIEW, "pending.deadline <= now", "pending.deadline < now",
+          "wrong timer expiration", "Sweep", "Offer(Receive), Tick"),
 )
 
 
@@ -108,13 +134,21 @@ MODELS = {
     "press": (26, 0x1f), "practice": (33, 0xff), "tx-same": (22, 0x1ff), "tx-new": (22, 0x1ff),
     "rx": (11, 0x1f), "draft": (17, 0x7f), "journal": (52, 0x7f),
     "standby-short": (48, 0x3ffe), "standby-hour": (48, 0x3ffe), "standby-night": (48, 0x7ffd),
-    "meter": (105, 0x3fffff), "meter-release": (17, 0x7fff),
+    "meter": (105, 0x3fffff), "meter-release": (17, 0x7fff), "peer-review": (20, 0xffff),
 }
 
 
-def model_totals(lines: str) -> tuple[int, int]:
+def model_totals(lines: str, report: str | None = None) -> tuple[int, int]:
     """Combine independent finite graphs only if every named graph is present."""
     seen = set()
+    published = {}
+    if report is not None:
+        for line in report.splitlines():
+            row = re.fullmatch(r"\| [^|]+ `([a-z-]+)` \| (.+) \|", line)
+            if row and row[1] in MODELS:
+                if row[1] in published:
+                    raise ValueError("Duplicate published graph")
+                published[row[1]] = row[2]
     nodes = edges = 0
     for line in lines.splitlines():
         if not line.startswith("contract "):
@@ -130,10 +164,14 @@ def model_totals(lines: str) -> tuple[int, int]:
         if not (1 < states <= 100000 and 0 < depth < states and choices == expected
                 and transitions == states * choices and witnesses < 2**32 and witnesses & required == required):
             raise ValueError("Incomplete state graph")
+        if report is not None and published.get(match[1]) != f"{choices:,} | {states:,} | {transitions:,} | {depth:,}":
+            raise ValueError(f"Published graph differs from run: {match[1]}")
         nodes += states
         edges += transitions
     if seen != MODELS.keys():
         raise ValueError("Missing state graph")
+    if report is not None and f"合计 {nodes:,} 个状态、{edges:,} 次转换。" not in report:
+        raise ValueError("Published graph totals differ from run")
     return nodes, edges
 
 
@@ -149,6 +187,9 @@ def witness(result: subprocess.CompletedProcess, fault: Fault) -> str:
     # or trace must not count as evidence for a different injection.
     if fault.trigger and not match[1].endswith(f" -> {fault.trigger}: {fault.violation}"):
         raise ValueError(f"{fault.file}: wrong counterexample event")
+    if fault.path is not None and match[1] != (
+            f"counterexample [{fault.path}] -> {fault.trigger}: {fault.violation}"):
+        raise ValueError(f"{fault.file}: wrong counterexample path: {match[1]}")
     return match[1]
 
 
@@ -183,7 +224,8 @@ def verify(root: Path, environment: dict) -> None:
         baseline = run(*command, "contracts::", "--", "--show-output", "--test-threads=1")
         if baseline.returncode or any(f"contracts::{f.test} ... ok" not in baseline.stdout for f in CASES):
             raise ValueError("Baseline contracts did not pass")
-        states, transitions = model_totals(baseline.stdout)
+        report = (root / "docs/verification/model-checks.md").read_text(encoding="utf-8")
+        states, transitions = model_totals(baseline.stdout, report)
         print(f"{len(MODELS)} independent graphs, {states} states, {transitions} transitions")
         for fault in CASES:
             with mutate(src / f"{fault.file}.rs", fault):
