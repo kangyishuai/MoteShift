@@ -101,7 +101,7 @@ impl Source for Worker {
         loop {
             self.check()?;
             if let Some((born, frame)) = self.pipe.0.queue.pop() {
-                if born.elapsed() >= Duration::from_millis(160) || self.tail {
+                if !fresh_frame(born, Instant::now()) || self.tail {
                     return Err(STOPPED);
                 }
                 let mut block = Box::new([0u8; 480]);
