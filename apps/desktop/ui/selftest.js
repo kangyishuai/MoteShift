@@ -509,7 +509,7 @@ async function checkLocalView(){
             await Promise.resolve();
             state.revision=mark+1;
             state.preferences={...rememberPrefs,...(part==='binding'?{bindings:pending}:{hold_ms:713,double_ms:321})};
-            render();
+            render();return true;
         });
         check($('#bind-tap').value==='lock'&&$('#hold').value==='713'&&$('#double').value==='321','separate-key-saves');
         state.revision=mark;state.preferences=rememberPrefs;render();
@@ -1213,10 +1213,10 @@ async function checkPreferenceReplies(check,denied){
     const next={...old,draft:'较早的内容',revision:c.revision+1};
     for(const change of [{private:true},{locked:true},{editorView:'0'},{revision:next.revision},{enforced:true}]){
         state={...old,...change,draft:''};
-        check(!residenceReceipt(c,reply)&&!applyPreferenceReceipt(c,next,false)&&!state.draft,'settings-stale');
+        check(!residenceReceipt(c,reply)&&!applyPreferenceReceipt(c,next,false,old.preferences)&&!state.draft,'settings-stale');
     }
     state={...old,draft:'稍后的输入',edit:String(BigInt(c.edit)+1n),undo:true};
-    check(applyPreferenceReceipt(c,next,false)&&state.draft==='稍后的输入'&&state.undo&&state.edit!==c.edit,'settings-new-edit');
+    check(applyPreferenceReceipt(c,next,false,old.preferences)&&state.draft==='稍后的输入'&&state.undo&&state.edit!==c.edit,'settings-new-edit');
     state=old;
     const fields=settingsEdits(state.preferences);
     render();restoreSettingsEdits(fields);
@@ -1230,6 +1230,119 @@ async function checkPreferenceReplies(check,denied){
     render();restoreSettingsEdits(writing);
     check($('#customPrompt')?.value!=='尚未保存的提示','settings-protected-form');
     state=old;render();
+    await checkSaveReconciliation(check);
+}
+
+// Exercise the page's real save/receipt logic. Mock only transport and
+// deliberate focus/response races. No additional write reaches the host.
+async function checkSaveReconciliation(check){
+    const saved={state,page,tab,activeView,contextVersion,api,native,seq,chosen,keyScope,lastBindings,bindingContext};
+    const original=state.preferences,theme=original.theme==='dark'?'light':'dark';
+    const desired={...original,theme};
+    const makeReply=preferences=>({...saved.state,undo:false,revision:saved.state.revision+1,preferences});
+    const stream={id:'s',kind:'stream'},a={id:'a',kind:'llm'},b={id:'b',kind:'asr'};
+    const special={services:[stream,a,b],dictionaries:{['__proto__']:[{source:'x',replacement:'y'}],constructor:[]}};
+    const ordered={dictionaries:{constructor:[],['__proto__']:[{replacement:'y',source:'x'}]},services:[a,b,stream]};
+    check(matchesPreferences(special,ordered)&&!matchesPreferences(special,{...ordered,services:[b,a,stream]})&&
+        !matchesPreferences(special,{...ordered,dictionaries:{constructor:[]}})&&
+        !matchesPreferences(special,{...ordered,extra:false})&&!matchesPreferences(desired,{...desired,scale:String(desired.scale)})&&
+        !matchesPreferences(desired,{...desired,private_apps:['changed']}),'settings-wire-comparison');
+    const begin=()=>{
+        state={...saved.state,draft:'稍后输入',undo:true};
+        page='settings';tab='general';render();
+        $('#theme').value=theme;
+    };
+    try{
+        for(const kind of ['mismatch','lost-other','lost-same','lost-undo','refused','discarded','direct']){
+            begin();
+            const sent={...desired};
+            let writes=0,reads=0;
+            const reply=makeReply({...desired});
+            const wrong=makeReply({...desired,theme:original.theme});
+            api=async(method,payload)=>{
+                if(method==='voice_state')return null;
+                check(method==='save'&&payload.preferences!==sent,'settings-one-submit');
+                writes++;
+                if(kind==='discarded'){state.revision++;return reply;}
+                if(kind==='mismatch')return wrong;
+                if(kind==='direct')return reply;
+                sent.theme=original.theme;
+                throw new BridgeFailure(kind==='refused'?'refused':'timeout',18,'synthetic');
+            };
+            native=async method=>{
+                check(method==='snapshot','settings-read-only');
+                reads++;
+                return {data:['lost-other','mismatch'].includes(kind)?wrong:
+                    kind==='lost-undo'?{...reply,undo:true}:reply};
+            };
+            const confirmed=await save(sent);
+            const applies=['direct','lost-same','lost-undo'].includes(kind);
+            check((confirmed===true)===(kind==='direct')&&writes===1&&
+                reads===(['direct','discarded'].includes(kind)?0:1)&&!savingPrefs,'settings-ack-owner');
+            check(state.draft==='稍后输入'&&state.undo===(!applies||kind==='lost-undo')&&
+                state.preferences.theme===(applies?theme:original.theme),'settings-no-stale-apply');
+        }
+        for(const route of ['new-view','new-controls','edited-again','blur-after-confirm']){
+            begin();
+            const changed=String(original.scale===125?150:125);
+            api=async method=>{
+                if(method==='voice_state'){
+                    if(route==='blur-after-confirm')contextVersion++;
+                    return null;
+                }
+                check(method==='save','settings-only-save');
+                if(route!=='edited-again'){
+                    if(route==='new-view')activeView++;
+                    tab='privacy';render();tab='general';render();
+                }else $('#theme').value=original.theme;
+                $('#scale').value=changed;
+                return makeReply(desired);
+            };
+            await save(desired);
+            check($('#theme').value===(route==='edited-again'?original.theme:theme)&&
+                $('#scale').value===changed,'settings-preserve-only-new-edits');
+        }
+        begin();
+        const stamp=prefStamp(),cleared=String(BigInt(stamp.edit)+2n);
+        const rejected={...makeReply(original),edit:cleared,wipe:cleared,draft:''};
+        check(!applyPreferenceReceipt(stamp,rejected,true,desired)&&state.draft==='稍后输入'&&state.undo,
+            'settings-no-unrelated-wipe');
+        page='remote';chosen='ok';keyScope='global';render();
+        const marker=lastBindings={scope:'unrelated',revision:-1};
+        const bindings={...state.preferences.bindings,'global:ok:tap':state.preferences.bindings['global:ok:tap']==='home'?'lock':'home'};
+        bindingContext=()=>()=>true;
+        api=async method=>{
+            check(method==='save','settings-binding-submit');
+            // An intervening refresh has already moved to the same revision.
+            state.revision++;
+            state.preferences={...original,bindings};
+            return makeReply(state.preferences);
+        };
+        const previous=$('#hold');
+        previous.value='753';
+        await saveKeys('global',bindings);
+        check(lastBindings===marker&&!savingKeyForm&&previous.isConnected&&!previous.disabled&&
+            !savingPrefs&&seq===saved.seq,'settings-no-inferred-undo');
+        // Leaving a protected application may keep the WebView alive.
+        // Never copy transient fields from its old page into the normal one.
+        state={...saved.state,private:true,enforced:true,draft:''};
+        page='settings';tab='privacy';render();
+        api=async(method,payload)=>{
+            check(method==='save'&&payload.clear_session,'settings-protected-save');
+            tab='service';render();
+            $('#customPrompt').value='私密页临时输入';
+            const wiped=String(BigInt(state.edit)+2n);
+            return {...makeReply(desired),private:false,enforced:false,draft:'',edit:wiped,wipe:wiped};
+        };
+        await save(desired,true);
+        check(!state.private&&!state.enforced&&!savingPrefs&&seq===saved.seq&&
+            $('#customPrompt').value===desired.custom_prompt,'settings-no-private-field-transfer');
+    }finally{
+        api=saved.api;native=saved.native;bindingContext=saved.bindingContext;
+        state=saved.state;page=saved.page;tab=saved.tab;activeView=saved.activeView;contextVersion=saved.contextVersion;
+        chosen=saved.chosen;keyScope=saved.keyScope;lastBindings=saved.lastBindings;
+        appearance();render();
+    }
 }
 
 // Invalidating an identical edit and reading a result both use the real

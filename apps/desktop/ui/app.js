@@ -400,6 +400,7 @@ function residentSetting(){
       '<div class="row"><span class="body"><b>结束本次使用</b><small>退出前请处理没有保存的草稿。</small></span>'+btn('quitDesktop','退出轻遥','','chip')+'</div></section>';
 }
 function settings(){
+    settingsRender++;settingsRevision=state.revision;
     const p=state.preferences;
     const sections={general:'通用',service:'服务',terms:'词表',privacy:'隐私',data:'数据'};
     const menu='<div class="pillbar" role="group" aria-label="设置分类">'+Object.entries(sections).map(([key,label])=>

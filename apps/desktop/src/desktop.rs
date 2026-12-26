@@ -1607,6 +1607,8 @@ pub fn launch() -> Result<()> {
                     trace.note(Phase::Mounted);
                 }
                 if testing{eprintln!("Offline IPC step {seq}");}
+                // Keep console blocking separate from the timed work.
+                let after_step=first_save.then(Instant::now);
                 if testing && request["type"]=="failed_test"{
                     eprintln!("Offline WebView check failed at {}",request["step"].as_str()
                         .filter(|s|s.len()<64&&s.bytes().all(|x|x.is_ascii_alphanumeric()||x==b'-'||x==b'_')).unwrap_or("ipc"));
@@ -2069,6 +2071,9 @@ pub fn launch() -> Result<()> {
                 // if there is still exactly one candidate in the inventory.
                 if (cmd=="device" || (media.battery_busy()&&!matches!(cmd,"battery_prepare"|"battery_read"|"voice_state"|"snapshot"|"key_profile"|"shortcut_state"|"task_list"|"practice_summary")))
                     &&media.forget_battery(session)&&!session.private_context(){tell(&view,media.state());}
+                if let Some(dispatch)=after_step{
+                    session.save_marks=Some(crate::session::SaveMarks{dispatch:Some(dispatch),..Default::default()});
+                }
                 let result = (|| {
                     if closing==Some(epoch)&&!matches!(cmd,"draft"|"private"|"private_clear"|"lock"|"emergency"|"voice_cancel"|"voice_discard"|"service_stop"|"cable_stop"|"routine_stop"|"pointer_stop"|"player_stop"|"speech_stop"|"practice_stop"|"task_abort"|"peer_stop"){
                         return Err("正在关闭，本次操作未开始");
@@ -2247,6 +2252,7 @@ pub fn launch() -> Result<()> {
                         return media.draft_action(session,&request,permit,||entered==barrier.current()&&
                             service_epoch==service_gate.epoch()&&closing!=Some(epoch),complete);
                     }
+                    if let Some(marks)=session.save_marks.as_mut(){marks.media=Some(Instant::now());}
                     if let Some(value) = media.handle(session, &request, complete)? {
                         return Ok(value);
                     }
@@ -2272,14 +2278,16 @@ pub fn launch() -> Result<()> {
                 if before && peer.deadline().is_none() {
                     tell(&view, peer.state());
                 }
-                if first_save{trace.note(if result.is_ok(){Phase::SaveAccepted}else{Phase::SaveRefused});}
+                let outcome=first_save.then(||(Instant::now(),result.is_ok()));
                 let mut event = match result {
                     Ok(data) => json!({"seq":seq,"data":data,"page":opening}),
                     Err(reason) => json!({"seq":seq,"error":reason}),
                 };
                 media.flag_sound_warning(session,&mut event);
                 let queued=queue_reply(&view, event);
-                if first_save{trace.note(if queued{Phase::ReplyQueued}else{Phase::QueueFailed});}
+                if let Some((at,accepted))=outcome{
+                    trace.save_report(session.save_marks.take(),at,accepted,queued);
+                }
             }
             Event::UserEvent(Message::Peer(env)) => {
                 if let Some(value) = peer.event(session, *env)

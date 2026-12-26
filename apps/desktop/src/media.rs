@@ -1067,6 +1067,9 @@ impl Media {
             }
             self.stop(session, session.no_retention() || cmd == "private");
             if cmd == "save" {
+                if let Some(marks) = session.save_marks.as_mut() {
+                    marks.stopped = Some(Instant::now());
+                }
                 let previous = session.preferences.private_apps.clone();
                 let saved = match session.handle(r) {
                     Ok(v) => v,
@@ -1963,6 +1966,47 @@ mod sequence_tests {
             Ok(())
         })
     }
+    #[test]
+    fn settings_timing_brackets_only_an_attempted_write_and_readback() -> Result<()> {
+        exercise(|m, s| {
+            assert!(s.save_marks.is_none());
+            let first = s.revision;
+            let mut next = s.preferences.clone();
+            next.theme = "dark".to_owned();
+            let request = json!({"type":"save","revision":first,"preferences":next});
+            s.save_marks = Some(crate::session::SaveMarks::default());
+            let response = m.handle(s, &request, |_| {})?.ok_or("missing result")?;
+            assert_eq!(response["revision"], first + 1);
+            assert_eq!(s.store.settings()?.1, next);
+            let times = s.save_marks.take().ok_or("missing timing")?;
+            let points = [times.stopped, times.writing, times.written, times.snapshot];
+            assert!(points.iter().all(Option::is_some) && points.is_sorted());
+            s.save_marks = Some(crate::session::SaveMarks::default());
+            assert!(m.handle(s, &request, |_| {}).is_err());
+            let stale = s.save_marks.take().ok_or("missing timing")?;
+            assert!(
+                stale.stopped.is_some()
+                    && stale.writing.is_none()
+                    && stale.written.is_none()
+                    && stale.snapshot.is_none()
+            );
+            assert_eq!(s.store.settings()?.0, first + 1);
+            let mut invalid = request;
+            invalid["revision"] = json!(s.revision);
+            invalid["preferences"]["theme"] = json!("not-a-theme");
+            s.save_marks = Some(crate::session::SaveMarks::default());
+            assert!(m.handle(s, &invalid, |_| {}).is_err());
+            let invalid = s.save_marks.take().ok_or("missing timing")?;
+            assert!(
+                invalid.writing.is_some()
+                    && invalid.written.is_some()
+                    && invalid.snapshot.is_none()
+            );
+            assert_eq!(s.store.settings()?, (first + 1, next));
+            Ok(())
+        })
+    }
+
     #[test]
     fn invalid_preferences_and_ordinary_lock_preserve_reviewable_text() -> Result<()> {
         exercise(|m, s| {
