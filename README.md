@@ -10,6 +10,8 @@
 
 在一台保持安全启动的 Windows 电脑上，客户端收到了遥控器五键。另起一轮只按直连键盘 ↑，窗口计 1 次，遥控器计 0 次。此前独立工具有一次来源异常，原因仍待复查。Windows 试音曾在准备时中断。后续两轮分别收到 199 和 240 包声音，都确认了松键，另一次按住取消未见报告。两轮首包分别等待 99.3 和 175.912 毫秒，首尾词及稳定性仍待查。
 
+在这两台电脑之间，用独立工具完成一轮[双向合成传输](docs/verification/m0.md#双机现场核对)。Windows 主动建立所有连接。每边都收到 1 份假草稿和 67 包合成标记，发送方收齐回执。客户端实机收件、真实音频播放和远程按键防重仍须单独验收。
+
 [阅读本轮证据](docs/verification/m0.md) · [复测方法与限制](docs/verification/m0-runbook.md) · [当前技术决定](docs/decisions/0004-m0.md)
 
 [构建和使用桌面客户端](docs/engineering/desktop.md)。支持前台窗口选择、[遥控器本地试音](docs/engineering/dictation.md)、[听写与校对](docs/engineering/dictation.md)、[可选的 VS Code 接收端](docs/engineering/editor.md)、草稿、[助手待办与受限入队](docs/decisions/0007-assistants.md)、[本机状态提示](docs/engineering/activity.md)、[双机前台互联与临时待办](docs/engineering/link.md)、提示词、可迁移设置和[阶段诊断](docs/engineering/diagnostics.md)。硬件兼容性按实测范围判断。无正式发行。后台改键与自动审批保持关闭。
