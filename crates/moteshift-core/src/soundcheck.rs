@@ -25,6 +25,11 @@ pub struct Reading {
     pub clipped: u64,
     /// Control start to first accepted audio notification.
     pub first_us: Option<u64>,
+    /// Control start to the last accepted notification, including drain.
+    pub last_us: Option<u64>,
+    /// Largest separation of consecutive callbacks. None with fewer than
+    /// two packets. Simultaneous callbacks have a real gap of zero.
+    pub max_gap_us: Option<u64>,
     /// Control start to physical release notification, excluding drain.
     pub held_us: u64,
     /// The adapter observed the exact normal release and closed the stream.
@@ -44,10 +49,26 @@ impl Reading {
         {
             return false;
         }
-        match self.first_us {
-            None => self.packets == 0 && self.peak == 0,
-            Some(at) => self.packets > 0 && at < MAX_US && at < self.held_us + TAIL_US,
+        if self.packets == 0 {
+            return self.peak == 0
+                && self.first_us.is_none()
+                && self.last_us.is_none()
+                && self.max_gap_us.is_none();
         }
+        let (Some(first), Some(last)) = (self.first_us, self.last_us) else {
+            return false;
+        };
+        if last < first || last >= MAX_US || last >= self.held_us + TAIL_US {
+            return false;
+        }
+        if self.packets == 1 {
+            return first == last && self.max_gap_us.is_none();
+        }
+        // There are exactly n-1 nonnegative gaps summing to the span.
+        // Their maximum must be attainable, even for simultaneous arrivals.
+        let span = last - first;
+        self.max_gap_us
+            .is_some_and(|gap| gap <= span && gap >= span.div_ceil(self.packets - 1))
     }
 }
 
@@ -164,9 +185,94 @@ mod tests {
             peak: 712,
             clipped: 0,
             first_us: Some(125_000),
+            last_us: Some(200_000),
+            max_gap_us: Some(15_000),
             held_us: 230_000,
             released: true,
         }
+    }
+
+    #[test]
+    fn packet_timings_are_exactly_the_summaries_of_ordered_callbacks() {
+        // Independent, small oracle: enumerate actual callback lists, not
+        // inequalities derived from the policy. Seven possible tick values.
+        let mut cases = 0;
+        let ticks: Vec<_> = [None].into_iter().chain((0..=6_u64).map(Some)).collect();
+        for packets in 0..=5_u32 {
+            let mut summaries = std::collections::HashSet::new();
+            for mut index in 0..7_u64.pow(packets) {
+                let times: Vec<_> = (0..packets)
+                    .map(|_| {
+                        let tick = index % 7;
+                        index /= 7;
+                        tick
+                    })
+                    .collect();
+                if times.is_sorted() {
+                    let maximum = times.windows(2).map(|pair| pair[1] - pair[0]).max();
+                    summaries.insert((times.first().copied(), times.last().copied(), maximum));
+                }
+            }
+            for &first_us in &ticks {
+                for &last_us in &ticks {
+                    for &max_gap_us in &ticks {
+                        let r = Reading {
+                            packets: u64::from(packets),
+                            samples: u64::from(packets) * 240,
+                            first_us,
+                            last_us,
+                            max_gap_us,
+                            held_us: 6,
+                            peak: 0,
+                            ..numbers()
+                        };
+                        assert_eq!(
+                            r.consistent(),
+                            summaries.contains(&(first_us, last_us, max_gap_us)),
+                            "{r:?}"
+                        );
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 3072);
+        let valid = numbers();
+        for r in [
+            Reading {
+                first_us: Some(u64::MAX),
+                ..valid
+            },
+            Reading {
+                last_us: Some(u64::MAX),
+                ..valid
+            },
+            Reading {
+                max_gap_us: Some(u64::MAX),
+                ..valid
+            },
+            Reading {
+                last_us: Some(310_000),
+                max_gap_us: Some(50_000),
+                ..valid
+            },
+            Reading {
+                last_us: Some(6_000_000),
+                held_us: 5_999_999,
+                max_gap_us: Some(2_000_000),
+                ..valid
+            },
+        ] {
+            assert!(!r.consistent(), "{r:?}");
+        }
+        assert!(
+            Reading {
+                last_us: Some(309_999),
+                max_gap_us: Some(50_000),
+                ..valid
+            }
+            .consistent()
+        );
     }
 
     #[test]
@@ -176,12 +282,17 @@ mod tests {
             packets: 0,
             samples: 0,
             first_us: None,
+            last_us: None,
+            max_gap_us: None,
             peak: 0,
             ..valid
         };
         let full = Reading {
             packets: 400,
             samples: 96_000,
+            first_us: Some(0),
+            last_us: Some(5_985_000),
+            max_gap_us: Some(15_000),
             held_us: MAX_US - 1,
             peak: 32768,
             clipped: 1,
@@ -194,6 +305,8 @@ mod tests {
             Reading { peak: 0, ..valid },
             Reading {
                 first_us: Some(valid.held_us + TAIL_US - 1),
+                last_us: Some(valid.held_us + TAIL_US - 1),
+                max_gap_us: Some(0),
                 ..valid
             },
         ] {
@@ -239,10 +352,15 @@ mod tests {
             },
             Reading {
                 first_us: Some(valid.held_us + TAIL_US),
+                last_us: Some(valid.held_us + TAIL_US),
+                max_gap_us: Some(0),
                 ..valid
             },
             Reading {
                 first_us: Some(MAX_US),
+                last_us: Some(MAX_US),
+                max_gap_us: Some(0),
+                held_us: MAX_US - 1,
                 ..full
             },
             Reading {

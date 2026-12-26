@@ -88,13 +88,39 @@ async function checkLocalView(){
     soundPanel=null;
     check(soundKey(false)&&!soundKey(false),'sound-release');
     checkSoundRecovery(check);
-    const sampleCheck={released:true,first_us:165100,held_us:3705000,packets:236,samples:56640,peak:32768,clipped:1};
+    const sampleCheck={released:true,first_us:165100,last_us:3690100,max_gap_us:15000,
+        held_us:3705000,packets:236,samples:56640,peak:32768,clipped:1};
     check(soundReading(sampleCheck)&&soundResult(sampleCheck).includes('3.540 秒')&&
         soundResult(sampleCheck).includes('165.1 毫秒'),'meter-local-facts');
     check(!soundReading({...sampleCheck,held_us:6000000})&&!soundReading({...sampleCheck,released:false})&&
         !soundReading({...sampleCheck,body:'not permitted'})&&!soundReading({...sampleCheck,packets:235}),'meter-failed-shape');
     const quietCheck={...sampleCheck,peak:0,clipped:0};
-    const emptyCheck={...quietCheck,first_us:null,packets:0,samples:0};
+    const emptyCheck={...quietCheck,first_us:null,last_us:null,max_gap_us:null,packets:0,samples:0};
+    const singleCheck={...quietCheck,packets:1,samples:240,first_us:10000,last_us:10000,max_gap_us:null,held_us:10000};
+    const tiedCheck={...singleCheck,packets:2,samples:480,max_gap_us:0};
+    const tailCheck={...tiedCheck,last_us:89999,max_gap_us:79999};
+    check(soundReading(singleCheck)&&soundResult(singleCheck).includes('仅一包')&&
+        soundResult(singleCheck).includes('与松键通知同一微秒')&&soundDurations(singleCheck).includes('少 5.0 毫秒')&&
+        soundReading(tiedCheck)&&soundResult(tiedCheck).includes('0.0 毫秒')&&
+        soundReading(tailCheck)&&lastPacket(tailCheck)==='松键通知后 79.999 毫秒'&&
+        lastPacket(sampleCheck)==='松键通知前 14.9 毫秒'&&soundDurations(sampleCheck).includes('多 165.0 毫秒')&&
+        soundDurations(emptyCheck)===''&&lastPacket(emptyCheck)==='未收到'&&
+        soundMillis(1)==='0.001 毫秒','meter-gap-cases');
+    const lastTick={...quietCheck,first_us:0,last_us:5985000,max_gap_us:15000,
+        packets:400,samples:96000,held_us:5999999};
+    const plusOne={...singleCheck,held_us:15001};
+    check(soundReading(lastTick)&&soundResult(lastTick).includes('5.999999 秒')&&
+        soundResult(lastTick).includes('6.000 秒')&&soundDurations(lastTick).includes('少 0.001 毫秒')&&
+        soundReading(plusOne)&&soundResult(plusOne).includes('0.015001 秒')&&
+        soundDurations(plusOne).includes('多 0.001 毫秒'),'meter-no-rounding-at-cutoff');
+    const edgeCheck={...tiedCheck,packets:3,samples:720,last_us:40001,max_gap_us:15001};
+    check(soundReading(edgeCheck)&&!soundReading({...edgeCheck,max_gap_us:15000})&&
+        !soundReading({...tailCheck,last_us:90000,max_gap_us:80000})&&
+        !soundReading({...sampleCheck,last_us:6000000,held_us:5999999,max_gap_us:5000000})&&
+        !soundReading({...singleCheck,max_gap_us:0})&&!soundReading({...tiedCheck,max_gap_us:1})&&
+        !soundReading({...emptyCheck,last_us:0})&&!soundReading({...sampleCheck,max_gap_us:'15000'})&&
+        !soundReading({...sampleCheck,last_us:165099})&&!soundReading({...sampleCheck,max_gap_us:null}),
+        'meter-impossible-intervals');
     check(soundReading(quietCheck)&&soundReading(emptyCheck)&&soundResult(quietCheck).includes('静音')&&
         soundResult(emptyCheck).includes('未收到音频包'),'meter-empty-distinct');
     await denied('soundcheck_prepare',{revision:state.revision,editorView:state.editorView});
@@ -1380,7 +1406,8 @@ function checkSoundRecovery(check){
         panel.dispatchEvent(e);
         check(e.defaultPrevented&&document.activeElement===panel&&dom.dialog.open,'meter-f5-focus');
     };
-    const reading={packets:2,samples:480,first_us:150000,held_us:180000,peak:70,clipped:0,released:true};
+    const reading={packets:2,samples:480,first_us:150000,last_us:165000,max_gap_us:15000,
+        held_us:180000,peak:70,clipped:0,released:true};
     try{
         for(const masked of ['locked','private']){
             soundStopUnknown=false;
@@ -1457,7 +1484,10 @@ function checkSoundRecovery(check){
                 }
                 if(phase==='complete'){
                     emit('complete',{reading});render();
-                    check(c.closed&&$('#soundPanel .sound-numbers')&&!soundHere(c),'meter-redraw-reading');
+                    check(c.closed&&$('#soundPanel .sound-numbers')&&!soundHere(c)&&
+                        $$('#soundPanel .sound-numbers dd').length===8&&
+                        $('#soundPanel').textContent.includes('松键通知前 15.0 毫秒')&&
+                        $('#soundPanel').textContent.includes('最长收包间隔'),'meter-redraw-reading');
                     change();
                     check(!soundPanel&&!dom.dialog.open&&drops.length===initial,'meter-changed-reading-cleared');
                     continue;

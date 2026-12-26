@@ -19,9 +19,9 @@ class Mutations(unittest.TestCase):
         for bad in (rows[1:], rows + rows[:1], ["contract unknown", *rows]):
             with self.assertRaises(ValueError):
                 model_totals("\n".join(bad))
-        for before, after in [("transitions=270", "transitions=269"), ("alphabet=90", "alphabet=0"),
-                              ("transitions=270 alphabet=90", "transitions=216 alphabet=72"),
-                              ("0x7ffff", "0x7fffe"), ("0x7ffd", "0x3ffe"), ("path_max=2", "path_max=3")]:
+        for before, after in [("transitions=315", "transitions=314"), ("alphabet=105", "alphabet=0"),
+                              ("transitions=315 alphabet=105", "transitions=270 alphabet=90"),
+                              ("0x3fffff", "0x3ffffe"), ("0x3fffff", "0x7ffff"), ("0x7ffd", "0x3ffe"), ("path_max=2", "path_max=3")]:
             text = "\n".join(rows)
             self.assertIn(before, text)
             with self.subTest(change=after), self.assertRaises(ValueError):
@@ -68,7 +68,9 @@ class Mutations(unittest.TestCase):
 
     def test_one_bad_meter_callback_cannot_stand_in_for_another(self):
         samples = [case for case in CASES if case.file == "soundcheck"]
-        self.assertEqual(len(samples), 4)
+        self.assertEqual(len(samples), 7)
+        self.assertTrue({"(End(TooShort), Now)", "(End(TooLong), Now)", "(End(Together), Now)"} <=
+                        {case.trigger for case in samples})
         self.assertEqual(len({case.trigger for case in samples if case.trigger}), len(samples))
         for case in samples:
             output = (f"test contracts::{case.test} ... FAILED\n"

@@ -127,7 +127,8 @@ impl Trial {
             "sequence":self.sequence,"level":self.cycle.level(),"permission":self.permission});
         if let Stage::Complete(r) = self.cycle.stage() {
             data["reading"] = json!({"packets":r.packets,"samples":r.samples,"peak":r.peak,
-                "clipped":r.clipped,"first_us":r.first_us,"held_us":r.held_us,"released":true});
+                "clipped":r.clipped,"first_us":r.first_us,"last_us":r.last_us,
+                "max_gap_us":r.max_gap_us,"held_us":r.held_us,"released":true});
         }
         data
     }
@@ -194,6 +195,15 @@ fn describe_interruption(message: &mut Value, job: &str, point: &'static str) {
     }
 }
 
+// An explicit null means this measurement does not exist. Missing or
+// ill-typed timing fields invalidate the whole report.
+fn time_or_null(value: &Value) -> Option<Option<u64>> {
+    match value {
+        Value::Null => Some(None),
+        n => n.as_u64().map(Some),
+    }
+}
+
 fn parse_event(value: &Value) -> Option<Event> {
     let fields = value.as_object()?;
     if value["type"] != "soundcheck"
@@ -209,6 +219,8 @@ fn parse_event(value: &Value) -> Option<Event> {
                     | "peak"
                     | "clipped"
                     | "first_us"
+                    | "last_us"
+                    | "max_gap_us"
                     | "held_us"
                     | "released"
             )
@@ -222,15 +234,14 @@ fn parse_event(value: &Value) -> Option<Event> {
         "listening" if fields.len() == 4 => {
             Some(Event::Level(u8::try_from(value["level"].as_u64()?).ok()?))
         }
-        "end" if fields.len() == 10 && !fields.contains_key("level") => Some(Event::End(Reading {
+        "end" if fields.len() == 12 && !fields.contains_key("level") => Some(Event::End(Reading {
             packets: value["packets"].as_u64()?,
             samples: value["samples"].as_u64()?,
             peak: value["peak"].as_u64()?,
             clipped: value["clipped"].as_u64()?,
-            first_us: match value.get("first_us")? {
-                Value::Null => None,
-                n => Some(n.as_u64()?),
-            },
+            first_us: time_or_null(value.get("first_us")?)?,
+            last_us: time_or_null(value.get("last_us")?)?,
+            max_gap_us: time_or_null(value.get("max_gap_us")?)?,
             held_us: value["held_us"].as_u64()?,
             released: value["released"].as_bool()?,
         })),
@@ -610,7 +621,8 @@ mod tests {
     fn sample(r: &Value, phase: &str) -> Value {
         if phase == "end" {
             json!({"type":"soundcheck","phase":phase,"job":r["token"],"released":true,
-                "peak":12000,"clipped":0,"samples":2400,"packets":10,"first_us":133000,"held_us":298000})
+                "peak":12000,"clipped":0,"samples":2400,"packets":10,"first_us":133000,
+                "last_us":268000,"max_gap_us":15000,"held_us":298000})
         } else {
             json!({"type":"soundcheck","phase":phase,"job":r["token"],"level":if phase=="listening"{66}else{0}})
         }
@@ -1052,6 +1064,78 @@ mod tests {
     }
 
     #[test]
+    fn packet_timing_shape_is_strict_for_live_and_retired_checks() -> Result<()> {
+        let r = json!({"token":"test"});
+        for field in ["first_us", "last_us", "max_gap_us"] {
+            let mut incomplete = sample(&r, "end");
+            incomplete.as_object_mut().ok_or(OLD)?.remove(field);
+            assert!(parse_event(&incomplete).is_none());
+            incomplete["level"] = json!(0);
+            assert!(parse_event(&incomplete).is_none());
+            for wrong in [
+                json!("0"),
+                json!(false),
+                json!(-1),
+                json!(12.25),
+                json!([0]),
+            ] {
+                let mut bad = sample(&r, "end");
+                bad[field] = wrong;
+                assert!(parse_event(&bad).is_none());
+            }
+        }
+        for (count, first, last, gap) in [
+            (0, Value::Null, Value::Null, Value::Null),
+            (1, json!(0), json!(0), Value::Null),
+            (2, json!(0), json!(0), json!(0)),
+            (3, json!(250000), json!(300000), json!(25000)),
+        ] {
+            fixture(|m, s| {
+                let r = measuring(m, s)?;
+                let mut p = sample(&r, "end");
+                p["peak"] = json!(0);
+                p["packets"] = json!(count);
+                p["samples"] = json!(240 * count);
+                p["first_us"] = first;
+                p["last_us"] = last.clone();
+                p["max_gap_us"] = gap.clone();
+                let done = m
+                    .sound_progress(s, &p, Instant::now(), || true)
+                    .ok_or(OLD)?;
+                assert_eq!(done["phase"], "complete");
+                assert_eq!(done["reading"].get("last_us"), Some(&last));
+                assert_eq!(done["reading"].get("max_gap_us"), Some(&gap));
+                Ok(())
+            })?;
+        }
+        for (key, value) in [
+            ("max_gap_us", json!(14999)),
+            ("max_gap_us", json!(135001)),
+            ("last_us", Value::Null),
+            ("last_us", json!(132999)),
+        ] {
+            fixture(|m, s| {
+                let r = measuring(m, s)?;
+                let mut p = sample(&r, "end");
+                p[key] = value;
+                let failed = m
+                    .sound_progress(s, &p, Instant::now(), || true)
+                    .ok_or(OLD)?;
+                assert_eq!(failed["phase"], "stopped");
+                assert!(failed.get("reading").is_none());
+                set_pending(m)?;
+                assert!(
+                    m.late_sound(&p, |_| panic!("inconsistent timing must not wake a read"))
+                        .is_none()
+                );
+                assert!(m.unresolved_sound_stop());
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn local_confirmation_excludes_ordinary_dictation_and_service_configuration() -> Result<()> {
         fixture(|m, s| {
             s.replace_draft("synthetic: keep inside editor".into(), false)?;
@@ -1064,6 +1148,9 @@ mod tests {
             let end = send(m, s, &r, "end")?;
             assert_eq!(end["phase"], "complete");
             assert_eq!(end["reading"]["held_us"], 298000);
+            assert_eq!(end["reading"]["last_us"], 268000);
+            assert_eq!(end["reading"]["max_gap_us"], 15000);
+            assert_eq!(end["reading"].as_object().ok_or(OLD)?.len(), 9);
             for key in [
                 "draft",
                 "data",

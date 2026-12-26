@@ -778,11 +778,16 @@ dialog:has(#soundPanel) #modalError:empty{display:none}
  background:var(--line);border-radius:1rem}
 #soundPanel meter::-webkit-meter-bar{background:var(--line);border:none;border-radius:1rem}
 #soundPanel meter::-webkit-meter-optimum-value{background:var(--accent);border-radius:1rem}
-.sound-numbers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem 1rem;margin:0}
-.sound-numbers>div{padding-block:.65rem;border-top:1px solid var(--line);overflow-wrap:anywhere}
+#soundPanel:has(.sound-numbers){container:meter-report / inline-size;gap:.8rem;border-radius:var(--radius)}
+.sound-numbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:.12rem 1rem;margin:0}
+.sound-numbers>div{padding-block:.5rem;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .sound-numbers dt{color:var(--sub);font-size:.84rem}
-.sound-numbers dd{margin:.26rem 0 0;color:var(--ink);font-weight:640;font-variant-numeric:tabular-nums}
-@media(max-width:32rem){.sound-numbers{grid-template-columns:1fr}}
+.sound-numbers dd{margin:.26rem 0 0;color:var(--ink);font-weight:640;font-variant-numeric:tabular-nums;word-break:keep-all}
+#soundPanel>.spread{flex-wrap:wrap}
+@container meter-report (max-width:26.99rem){
+ .sound-numbers>div{display:flex;align-items:baseline;flex-wrap:wrap;gap:.15rem .5rem;justify-content:space-between;padding-block:.33rem}
+ .sound-numbers dd{margin:0 0 0 auto}
+}
 
 /* Passive practice display. The only selectable keys remain in the
    configuration screen and rehearsal, never in this observation. */

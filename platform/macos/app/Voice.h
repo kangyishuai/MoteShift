@@ -548,8 +548,10 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
         CFTimeInterval elapsed=received-started;
         CFTimeInterval handled=NSProcessInfo.processInfo.systemUptime-started;
         if(draining&&handled>=6)return;
-        int level=(elapsed>=0&&elapsed<=handled&&handled<6)?
-            ms_meter_packet(&meter,&decoder,b,n,(uint64_t)(elapsed*1000000.0)):-1;
+        if(!(elapsed>=0&&elapsed<=handled&&handled<6)){[self discard:@"超时或数据无效"];return;}
+        uint64_t at=(uint64_t)(elapsed*1000000.0);
+        if(draining&&!ms_meter_before_tail(at,(uint64_t)((stopAt-started)*1000000.0)))return;
+        int level=ms_meter_packet(&meter,&decoder,b,n,at);
         if(level<0){[self discard:@"超时或数据无效"];return;}
         frameCount=meter.packets;
         if(frameCount%6==1)[self state:@"listening" label:@"" level:level];
@@ -575,6 +577,8 @@ static void sourceRemoved(void *context,io_service_t service,natural_t kind,void
     NSDictionary *result=@{@"type":@"soundcheck",@"phase":@"end",@"job":job,
         @"packets":@(meter.packets),@"samples":@(decoder.samples),@"peak":@(decoder.peak),
         @"clipped":@(decoder.clipped),@"first_us":meter.packets?@(meter.first_us):NSNull.null,
+        @"last_us":meter.packets?@(meter.last_us):NSNull.null,
+        @"max_gap_us":meter.packets>1?@(meter.max_gap_us):NSNull.null,
         @"held_us":@(us),@"released":@YES};
     [self close];
     emitEvent(result);

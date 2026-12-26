@@ -7,6 +7,8 @@ const SIGNAL: Reading = Reading {
     packets: 2,
     samples: 480,
     first_us: Some(12_000),
+    last_us: Some(27_000),
+    max_gap_us: Some(15_000),
     held_us: 40_000,
     peak: 3000,
     clipped: 0,
@@ -16,6 +18,8 @@ const EMPTY: Reading = Reading {
     packets: 0,
     samples: 0,
     first_us: None,
+    last_us: None,
+    max_gap_us: None,
     peak: 0,
     ..SIGNAL
 };
@@ -27,11 +31,14 @@ const LAST: Reading = Reading {
     samples: 240,
     held_us: 5_999_999,
     first_us: Some(5_999_999),
+    last_us: Some(5_999_999),
+    max_gap_us: None,
     ..SIGNAL
 };
 const TAIL: Reading = Reading {
     held_us: 40_000,
     first_us: Some(119_999),
+    last_us: Some(119_999),
     ..LAST
 };
 
@@ -46,6 +53,9 @@ enum Finish {
     LatePacket,
     Tail,
     LateTail,
+    TooShort,
+    TooLong,
+    Together,
 }
 
 impl Finish {
@@ -82,6 +92,7 @@ impl Finish {
             Self::LatePacket => (
                 Reading {
                     first_us: Some(6_000_000),
+                    last_us: Some(6_000_000),
                     ..LAST
                 },
                 false,
@@ -91,10 +102,39 @@ impl Finish {
             Self::LateTail => (
                 Reading {
                     first_us: Some(120_000),
+                    last_us: Some(120_000),
                     ..TAIL
                 },
                 false,
                 262144,
+            ),
+            Self::TooShort => (
+                Reading {
+                    packets: 3,
+                    samples: 720,
+                    last_us: Some(42_001),
+                    max_gap_us: Some(15_000),
+                    ..SIGNAL
+                },
+                false,
+                1 << 19,
+            ),
+            Self::TooLong => (
+                Reading {
+                    max_gap_us: Some(15_001),
+                    ..SIGNAL
+                },
+                false,
+                1 << 20,
+            ),
+            Self::Together => (
+                Reading {
+                    last_us: Some(12_000),
+                    max_gap_us: Some(0),
+                    ..SIGNAL
+                },
+                true,
+                1 << 21,
             ),
         }
     }
@@ -297,6 +337,9 @@ fn only_a_confirmed_current_check_can_report() -> Result<(), String> {
         End(LatePacket),
         End(Tail),
         End(LateTail),
+        End(TooShort),
+        End(TooLong),
+        End(Together),
         RevokedResult,
         Cancel,
         Tick,
@@ -317,5 +360,5 @@ fn only_a_confirmed_current_check_can_report() -> Result<(), String> {
         Observation::check,
         Observation::step,
     )?;
-    verified("meter", facts, events.len(), 0x7ffff)
+    verified("meter", facts, events.len(), 0x3fffff)
 }
