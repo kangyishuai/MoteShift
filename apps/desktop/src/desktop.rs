@@ -102,6 +102,8 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../ui/letter.js"),
     "\n",
+    include_str!("../ui/connection.js"),
+    "\n",
     include_str!("../ui/peer.js"),
     "\n",
     include_str!("../ui/task-window.js"),

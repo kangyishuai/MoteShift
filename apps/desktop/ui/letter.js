@@ -112,7 +112,7 @@ function letterUpdate(p){
 }
 function letterMask(){
     peerAway=true;
-    if(peerStartPending||peers.offering||peers.pickup&&!peers.receiving)leavePeerHandshake();
+    if(connectionPending||peerStartPending||peers.offering||peers.pickup&&!peers.receiving)leavePeerHandshake();
     if(letterView)changedLetter(letterView);
     if(reconciliation?.query.operation==='peer_adopt')reconciliation.expected=null;
     if(!peers.incoming&&!peers.receiving?.text)return;
