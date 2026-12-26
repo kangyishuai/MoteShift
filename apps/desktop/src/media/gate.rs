@@ -123,14 +123,27 @@ impl Gate {
 
     // Linearize receipt and cancellation on the same lock. The live job
     // keeps its ordinary kill switch even after its offer is detached.
-    pub(super) fn acknowledge(&self, alias: &Arc<Permit>) -> bool {
+    // Only a local, nonblocking handoff may run here. Check the clock
+    // after taking the same lock used by an incoming cancellation.
+    pub(super) fn acknowledge(&self, alias: &Arc<Permit>, accept: impl FnOnce() -> bool) -> bool {
         let Ok(mut state) = self.0.lock() else {
             return false;
         };
         let candidate = Arc::downgrade(alias);
-        let before = state.jobs.len();
-        state.jobs.retain(|p| !p.ptr_eq(&candidate));
-        state.jobs.len() < before && !alias.stopped()
+        let Some(index) = state.jobs.iter().position(|p| p.ptr_eq(&candidate)) else {
+            return false;
+        };
+        if alias.stopped() {
+            return false;
+        }
+        if !accept() {
+            // The original attempt lost its deadline while this receipt
+            // was being checked. Revoke before returning to UI cleanup.
+            alias.stop();
+            return false;
+        }
+        state.jobs.remove(index);
+        true
     }
 
     fn register(

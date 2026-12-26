@@ -24,6 +24,47 @@ fn start(m: &mut Media, s: &Session, r: &Value) -> Result<Value> {
 }
 
 #[test]
+fn deadline_crossed_during_final_receipt_keeps_cancellation_addressable() -> Result<()> {
+    for at_deadline in [false, true] {
+        fixture(|m, s| {
+            let r = reserve(m, s, action(m, s))?;
+            let cancel = drop_request(&r);
+            let other = m.gate.arm(m.entered, "other", "unrelated");
+            let view = start(m, s, &r)?;
+            let token = m.slots[0].token.clone();
+            let expires = m.launch_deadline().ok_or(STALE)?;
+            let checked = if at_deadline {
+                expires
+            } else {
+                expires - Duration::from_millis(1)
+            };
+            let ack = m.finalize_handoff(s, &view["handoff"], || checked);
+            assert_eq!(ack.is_ok(), !at_deadline);
+            assert_eq!(token.stopped(), at_deadline);
+            // Model the interval before the dispatcher's usual fallback
+            // cleanup. An unsuccessful transfer must not detach the stop.
+            m.gate.incoming(&cancel);
+            assert_eq!(
+                token.stopped(),
+                at_deadline,
+                "temporary stop lost before acceptance"
+            );
+            assert!(!other.stopped());
+            assert_eq!(m.drop_launch(s, &cancel), at_deadline);
+            assert!(!m.drop_launch(s, &cancel));
+            if !at_deadline {
+                m.gate
+                    .incoming(&json!({"type":"voice_cancel","job":view["job"]}));
+                assert!(token.stopped());
+            }
+            assert!(!other.stopped() && m.workers.is_empty());
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn cancel_on_either_side_of_issuing_the_job_expires_only_that_offer() -> Result<()> {
     for phase in [
         "offered",
@@ -281,6 +322,7 @@ fn retry_handoff_failure_keeps_only_the_still_allowed_original_sample() -> Resul
     for phase in [
         "earlier-error",
         "credential-timeout",
+        "expired-at-handoff",
         "late-success",
         "drop",
         "expired",
@@ -346,6 +388,15 @@ fn retry_handoff_failure_keeps_only_the_still_allowed_original_sample() -> Resul
                         .handoff
                         .restrict(Instant::now());
                     assert!(m.workers.is_empty());
+                }
+                "expired-at-handoff" => {
+                    // The sample has only eight seconds left, less than
+                    // the normal twelve second offer.
+                    let expires = m.launch_deadline().ok_or(STALE)?;
+                    m.slots[0].started = Instant::now() - KEEP;
+                    assert_eq!(m.finalize_handoff(s, &ack, || expires), Err(STALE));
+                    assert!(upload.stopped());
+                    assert!(m.drop_launch(s, &cancel));
                 }
                 "late-success" => {
                     m.gate.incoming(&cancel);
@@ -431,10 +482,85 @@ fn retry_handoff_failure_keeps_only_the_still_allowed_original_sample() -> Resul
 }
 
 #[test]
+fn only_matching_pending_alias_can_attempt_a_local_handoff() {
+    for failure in ["detached", "stopped", "refused", "missing"] {
+        let gate = Gate::default();
+        let old = gate.arm_review(0, "offer", "@launch", "local");
+        let actual = gate.arm_take(0, "job", "local", 1);
+        let alias = gate.link_take(0, &old, &actual);
+        drop(old);
+        let check = || panic!("stale offer cannot call accept");
+        let drop_offer = json!({"type":"voice_offer_drop","token":"offer"});
+        match failure {
+            "detached" => {
+                assert!(gate.acknowledge(&alias, || true));
+                assert!(!gate.acknowledge(&alias, check));
+                gate.incoming(&drop_offer);
+                assert!(!actual.stopped());
+            }
+            "stopped" => {
+                gate.incoming(&drop_offer);
+                assert!(!gate.acknowledge(&alias, check));
+                assert!(actual.stopped());
+            }
+            "refused" => {
+                assert!(!gate.acknowledge(&alias, || false));
+                assert!(actual.stopped());
+                assert!(!gate.acknowledge(&alias, check));
+            }
+            "missing" => {
+                assert!(!Gate::default().acknowledge(&alias, check));
+                assert!(!actual.stopped());
+                gate.incoming(&drop_offer);
+                assert!(actual.stopped());
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn simultaneous_offer_drop_cannot_leave_an_unowned_live_attempt() {
+    // Exercise actual contention as well as the order enumeration below.
+    // Both orders are legal. No timeout or scheduler preference decides success.
+    for timely in [true, false] {
+        for _ in 0..16 {
+            let gate = Gate::default();
+            let old = gate.arm_review(0, "offer", "@launch", "local");
+            let worker = gate.arm_take(0, "job", "local", 1);
+            let alias = gate.link_take(0, &old, &worker);
+            drop(old);
+            let mut pending = Handoff::offer(Instant::now());
+            let deadline = pending.deadline();
+            let early = deadline - Duration::from_millis(1);
+            assert!(pending.bind("job", 1, early));
+            let checked = if timely { early } else { deadline };
+            let ready = std::sync::Barrier::new(2);
+            let stop = json!({"type":"voice_offer_drop","token":"offer"});
+            let accepted = std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    ready.wait();
+                    gate.incoming(&stop);
+                });
+                ready.wait();
+                gate.acknowledge(&alias, || pending.accept("job", 1, checked))
+            });
+            assert!(!accepted || timely);
+            assert_eq!(worker.stopped(), !accepted);
+            assert_eq!(
+                pending.cancel(),
+                (!accepted).then(|| ("job".to_string(), 1))
+            );
+            assert!(pending.cancel().is_none());
+        }
+    }
+}
+
+#[test]
 fn all_five_step_alias_orders_keep_the_cancel_boundary() {
     // The reference tracks the offer, the live job, and the irreversible
     // stop bit separately. Enumerate duplicate, stale and reordered events.
-    for mut code in 0..7_u32.pow(5) {
+    for mut code in 0..8_u32.pow(5) {
         let g = Gate::default();
         let mut alias = Some(g.arm_review(0, "ticket", "@launch", "asr"));
         let mut job = None;
@@ -442,8 +568,8 @@ fn all_five_step_alias_orders_keep_the_cancel_boundary() {
         let mut detached = false;
         let mut stopped = false;
         for _ in 0..5 {
-            let step = code % 7;
-            code /= 7;
+            let step = code % 8;
+            code /= 8;
             match step {
                 0 if !issued => {
                     let token = g.arm_take(0, "job", "asr", 1);
@@ -455,9 +581,18 @@ fn all_five_step_alias_orders_keep_the_cancel_boundary() {
                     g.incoming(&json!({"type":"voice_offer_drop","token":"ticket"}));
                     stopped |= !detached;
                 }
-                2 if issued && !detached => {
-                    let accepted = alias.as_ref().is_some_and(|p| g.acknowledge(p));
-                    assert_eq!(accepted, !stopped);
+                2 | 7 if issued && !detached => {
+                    let timely = step == 2;
+                    let mut checked = false;
+                    let accepted = alias.as_ref().is_some_and(|p| {
+                        g.acknowledge(p, || {
+                            checked = true;
+                            timely
+                        })
+                    });
+                    assert_eq!(checked, !stopped);
+                    assert_eq!(accepted, !stopped && timely);
+                    stopped |= !timely;
                     if accepted {
                         alias = None;
                         detached = true;

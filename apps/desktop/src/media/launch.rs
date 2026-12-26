@@ -237,6 +237,15 @@ impl Media {
     }
 
     pub fn handoff_voice(&mut self, s: &Session, r: &Value) -> Result<Value> {
+        self.finalize_handoff(s, r, Instant::now)
+    }
+
+    fn finalize_handoff(
+        &mut self,
+        s: &Session,
+        r: &Value,
+        now: impl FnOnce() -> Instant,
+    ) -> Result<Value> {
         self.expire_launch(s);
         let offer = self
             .launch
@@ -256,8 +265,9 @@ impl Media {
                 .handoff
                 .binding()
                 .is_some_and(|(id, n)| id == job && *n == attempt)
-            || !self.gate.acknowledge(&offer.permit)
-            || !offer.handoff.accept(job, attempt, Instant::now())
+            || !self
+                .gate
+                .acknowledge(&offer.permit, || offer.handoff.accept(job, attempt, now()))
         {
             return Err(STALE);
         }
