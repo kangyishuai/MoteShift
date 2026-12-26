@@ -12,7 +12,8 @@ pub use route::{
     WindowChoice,
 };
 pub use wire::{
-    Candidate, Channel, Inbound, Listener, Prepared, Switch, answer, exchange, receive,
+    Candidate, Channel, Inbound, Listener, Prepared, Switch, TemporaryPort, answer, exchange,
+    receive,
 };
 pub use wire::{roster, sound};
 

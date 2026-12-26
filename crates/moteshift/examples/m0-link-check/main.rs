@@ -32,10 +32,12 @@ impl Side {
             Self::Join => Self::Host,
         }
     }
-    fn name(self) -> &'static str {
-        match self {
-            Self::Host => "MoteShift A",
-            Self::Join => "MoteShift B",
+    fn name(self, temporary: bool) -> &'static str {
+        match (self, temporary) {
+            (Self::Host, false) => "MoteShift A",
+            (Self::Join, false) => "MoteShift B",
+            (Self::Host, true) => "MoteShift A temporary return",
+            (Self::Join, true) => "MoteShift B temporary return",
         }
     }
     fn draft(self) -> Command {
@@ -49,10 +51,16 @@ impl Side {
     }
 }
 
-fn mode(mut args: impl Iterator<Item = String>) -> Result<Side> {
-    match (args.next().as_deref(), args.next()) {
-        (Some("--host"), None) => Ok(Side::Host),
-        (Some("--join"), None) => Ok(Side::Join),
+fn mode(args: &[String]) -> Result<Option<(Side, bool)>> {
+    let (role, temporary) = match args {
+        [flag] if flag == "--preflight" => return Ok(None),
+        [role] => (role, false),
+        [role, flag] if flag == "--temporary-return" => (role, true),
+        _ => return Err("请在双方确认后分别以 --host、--join 启动"),
+    };
+    match role.as_str() {
+        "--host" => Ok(Some((Side::Host, temporary))),
+        "--join" => Ok(Some((Side::Join, temporary))),
         _ => Err("需经双方明确同意并在两个普通权限终端分别选择 --host 和 --join"),
     }
 }
@@ -113,6 +121,17 @@ fn address() -> Result<Ipv4Addr> {
     Ok(local)
 }
 
+fn display_card(value: &str) -> Result<String> {
+    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(WRONG);
+    }
+    Ok((0..64)
+        .step_by(8)
+        .map(|offset| &value[offset..offset + 8])
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
 fn approved(side: Side, a: &str, b: &str, input: &str) -> bool {
     if ![a, b]
         .iter()
@@ -125,9 +144,21 @@ fn approved(side: Side, a: &str, b: &str, input: &str) -> bool {
     input.eq_ignore_ascii_case(&other[60..])
 }
 
-fn pair(trial: &Trial) -> Result<Pair> {
+// Count only completed steps. Never include a prompt response, a port,
+// a card or a provider's error string in the numeric observation.
+#[derive(Default)]
+struct Progress(std::cell::Cell<u8>);
+impl Progress {
+    fn advance(&self) {
+        self.0.set(self.0.get() + 1);
+    }
+    fn stopped(&self, elapsed: Duration) -> String {
+        format!("0,{},{}", self.0.get(), elapsed.as_millis())
+    }
+}
+fn pair(trial: &Trial<'_>) -> Result<Pair> {
     let gate = &trial.gate;
-    let identity = Identity::create(trial.side.name())?;
+    let identity = Identity::create(trial.side.name(trial.temporary))?;
     let card = identity.public();
     let candidate = match trial.side {
         Side::Host => {
@@ -143,7 +174,7 @@ fn pair(trial: &Trial) -> Result<Pair> {
         }
         Side::Join => link::exchange(trial.local, trial.remote, &card, gate)?,
     };
-    if candidate.card().name() != trial.side.other().name() {
+    if candidate.card().name() != trial.side.other().name(trial.temporary) {
         return Err(WRONG);
     }
     let mine = card.fingerprint()?;
@@ -153,8 +184,9 @@ fn pair(trial: &Trial) -> Result<Pair> {
     } else {
         (&other, &mine)
     };
+    trial.progress.advance();
     eprintln!("请当面对照两屏的完整两行，有任何不同请按 Ctrl+C 停止。");
-    eprintln!("A  {a}\nB  {b}");
+    eprintln!("A  {}\nB  {}", display_card(a)?, display_card(b)?);
     match trial.side {
         Side::Host => eprintln!("两行都一致，才在本机输入 B 行最后 4 位并回车。"),
         Side::Join => eprintln!("两行都一致且 A 显示已就绪，才在本机输入 A 行最后 4 位并回车。"),
@@ -180,11 +212,7 @@ fn ordinary_host() -> bool {
 
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let side = if args == ["--preflight"] {
-        None
-    } else {
-        Some(mode(args.into_iter())?)
-    };
+    let selected = mode(&args)?;
     if std::env::var_os("CI").is_some()
         || !io::stdin().is_terminal()
         || !io::stderr().is_terminal()
@@ -195,11 +223,35 @@ fn run() -> Result<()> {
     let started = Instant::now();
     let gate = Switch::window(LIMIT);
     let local = address()?;
-    let Some(side) = side else {
+    let Some((side, temporary)) = selected else {
         eprintln!("已核对终端权限与网卡。未开启监听或发送。");
         return Ok(());
     };
-    eprintln!("{} · 仅一次双向合成测试，170 秒后停止。", side.name());
+    let progress = Progress::default();
+    let result = check(side, temporary, local, gate, started, &progress);
+    if result.is_err() {
+        println!("{}", progress.stopped(started.elapsed()));
+    }
+    result
+}
+
+fn check(
+    side: Side,
+    temporary: bool,
+    local: Ipv4Addr,
+    gate: Switch,
+    started: Instant,
+    progress: &Progress,
+) -> Result<()> {
+    eprintln!(
+        "{} · 仅一次双向合成测试，170 秒后停止。",
+        side.name(temporary)
+    );
+    if temporary {
+        eprintln!("A 固定接收。B 核对后仅申请本次两个临时端口。");
+    } else {
+        eprintln!("两端均使用固定接收端口。");
+    }
     eprintln!("如出现权限或防火墙提示，停止操作，不更改系统设置。");
     eprintln!("每边一份假草稿、{BLOCKS} 包合成标记。无采集、播放或真实草稿。");
     eprintln!(
@@ -212,17 +264,24 @@ fn run() -> Result<()> {
     }
     let remote = partner(local, &prompt(&gate)?)?;
     link::validate_route(local, remote)?;
+    progress.advance();
     let trial = Trial {
         local,
         remote,
         side,
         gate,
+        temporary,
+        progress,
     };
     let pair = pair(&trial)?;
+    progress.advance();
     let data = trial.both(&pair);
     trial.gate.stop();
     drop(pair);
     let (counts, received) = data?;
+    if progress.0.get() != 11 {
+        return Err(STOP);
+    }
     eprintln!("本端核对完成。还需比对两边的计数和回执。");
     println!(
         "{},{},{},{},{},{},{},{},{},{},{},{},{}",
@@ -258,8 +317,15 @@ mod tests {
     use super::*;
     #[test]
     fn no_default_or_implicit_peer() -> Result<()> {
-        assert!(mode(std::iter::empty()).is_err());
-        assert!(mode(["--host".to_owned(), "extra".to_owned()].into_iter()).is_err());
+        assert!(mode(&[]).is_err());
+        assert!(mode(&["--host".into(), "extra".into()]).is_err());
+        assert!(mode(&["--preflight".into(), "--temporary-return".into()]).is_err());
+        assert!(mode(&["--join".into()])? == Some((Side::Join, false)));
+        assert!(mode(&["--host".into(), "--temporary-return".into()])? == Some((Side::Host, true)));
+        for side in [Side::Host, Side::Join] {
+            assert_ne!(side.name(true), side.name(false));
+            assert_ne!(side.name(true), side.other().name(true));
+        }
         let local = Ipv4Addr::new(10, 4, 9, 7);
         for n in ["", "7", "0", "255", "17.", "017", "+17", "256", " 17"] {
             assert!(partner(local, n).is_err());
@@ -269,9 +335,23 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn failures_only_include_completed_count_and_elapsed_time() {
+        let progress = Progress::default();
+        for n in 0..=11 {
+            assert_eq!(
+                progress.stopped(Duration::from_millis(42)),
+                format!("0,{n},42")
+            );
+            progress.advance();
+        }
+    }
+    #[test]
     fn both_complete_cards_and_explicit_other_suffix_are_required() {
         let a = "A".repeat(64);
         let b = "B".repeat(64);
+        let grouped = display_card(&a);
+        assert!(grouped.is_ok_and(|s| s.split(' ').count() == 8 && s.replace(' ', "") == a));
+        assert!(display_card(&a[..63]).is_err());
         assert!(approved(Side::Host, &a, &b, "bbbb"));
         assert!(approved(Side::Join, &a, &b, "AAAA"));
         for (first, second, answer) in [
