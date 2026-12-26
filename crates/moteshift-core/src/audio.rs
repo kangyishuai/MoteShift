@@ -4,11 +4,13 @@
 use crate::input::Lease;
 use std::collections::{BTreeSet, VecDeque};
 
+pub(crate) const REMOTE_SECONDS: usize = 65;
+
 /// An RC003 take consists of whole decoded 15 ms packets (240 samples,
 /// little-endian i16 at 16 kHz). This validates shape and non-silence only.
 /// The adapter must independently establish release, order and device identity.
 pub fn complete_remote_pcm(bytes: &[u8]) -> bool {
-    bytes.len() <= 65 * 16_000 * 2
+    bytes.len() <= REMOTE_SECONDS * 16_000 * 2
         && bytes.len().is_multiple_of(240 * 2)
         && bytes.iter().any(|byte| *byte != 0)
 }

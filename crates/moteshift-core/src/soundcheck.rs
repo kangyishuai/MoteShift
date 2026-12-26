@@ -11,6 +11,52 @@ pub const FRAME_SAMPLES: u64 = 240;
 const MAX_FRAMES: u64 = 400;
 const TAIL_US: u64 = 80_000;
 
+/// Relative times of complete RC003 audio callbacks on one adapter clock.
+/// These observations never grant permission to accept or transmit audio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PacketTimes {
+    /// Number of 15 ms blocks, including any accepted during drain.
+    pub packets: u64,
+    /// Control start to the first complete packet, in microseconds.
+    pub first_us: u64,
+    /// Control start to the final complete packet, in microseconds.
+    pub last_us: u64,
+    /// Largest adjacent gap. Absent only for a single packet.
+    pub max_gap_us: Option<u64>,
+    /// Control start to the first valid release, excluding drain.
+    pub held_us: u64,
+}
+
+impl PacketTimes {
+    /// Check observations against the exact byte length of separately
+    /// validated 16-bit mono dictation audio. No inference about word loss.
+    pub fn matches_pcm(self, bytes: usize) -> bool {
+        let limit = crate::audio::REMOTE_SECONDS;
+        self.packets <= limit as u64 * 16_000 / FRAME_SAMPLES
+            && bytes as u64 == self.packets * FRAME_SAMPLES * 2
+            && self.consistent(limit as u64 * 1_000_000)
+    }
+
+    fn consistent(self, limit: u64) -> bool {
+        if self.packets == 0
+            || self.held_us >= limit
+            || self.last_us < self.first_us
+            || self.last_us >= limit
+            || self.last_us >= self.held_us + TAIL_US
+        {
+            return false;
+        }
+        if self.packets == 1 {
+            return self.first_us == self.last_us && self.max_gap_us.is_none();
+        }
+        // There are exactly n-1 nonnegative gaps summing to the span.
+        // Their maximum must be attainable, even for simultaneous arrivals.
+        let span = self.last_us - self.first_us;
+        self.max_gap_us
+            .is_some_and(|gap| gap <= span && gap >= span.div_ceil(self.packets - 1))
+    }
+}
+
 /// A measured, normally released stream. Silence is a valid observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(Hash))]
@@ -58,17 +104,14 @@ impl Reading {
         let (Some(first), Some(last)) = (self.first_us, self.last_us) else {
             return false;
         };
-        if last < first || last >= MAX_US || last >= self.held_us + TAIL_US {
-            return false;
+        PacketTimes {
+            packets: self.packets,
+            first_us: first,
+            last_us: last,
+            max_gap_us: self.max_gap_us,
+            held_us: self.held_us,
         }
-        if self.packets == 1 {
-            return first == last && self.max_gap_us.is_none();
-        }
-        // There are exactly n-1 nonnegative gaps summing to the span.
-        // Their maximum must be attainable, even for simultaneous arrivals.
-        let span = last - first;
-        self.max_gap_us
-            .is_some_and(|gap| gap <= span && gap >= span.div_ceil(self.packets - 1))
+        .consistent(MAX_US)
     }
 }
 
@@ -193,10 +236,86 @@ mod tests {
     }
 
     #[test]
+    fn whole_dictation_needs_the_same_number_of_packets_and_observations() {
+        let edge = PacketTimes {
+            packets: 1,
+            first_us: 64_999_999,
+            last_us: 64_999_999,
+            max_gap_us: None,
+            held_us: 64_920_000,
+        };
+        assert!(edge.matches_pcm(480));
+        assert!(!edge.matches_pcm(0));
+        assert!(!edge.matches_pcm(479));
+        assert!(!edge.matches_pcm(481));
+        assert!(!edge.matches_pcm(960));
+        assert!(
+            !PacketTimes {
+                held_us: 64_919_999,
+                ..edge
+            }
+            .matches_pcm(480)
+        );
+        assert!(
+            !PacketTimes {
+                held_us: 65_000_000,
+                ..edge
+            }
+            .matches_pcm(480)
+        );
+        assert!(
+            !PacketTimes {
+                held_us: u64::MAX,
+                ..edge
+            }
+            .matches_pcm(480)
+        );
+        assert!(
+            !PacketTimes {
+                first_us: 65_000_000,
+                last_us: 65_000_000,
+                held_us: 64_999_999,
+                ..edge
+            }
+            .matches_pcm(480)
+        );
+        let burst = PacketTimes {
+            packets: 4333,
+            first_us: 0,
+            last_us: 0,
+            max_gap_us: Some(0),
+            held_us: 0,
+        };
+        assert!(burst.matches_pcm(4333 * 480));
+        assert!(
+            !PacketTimes {
+                packets: 4334,
+                ..burst
+            }
+            .matches_pcm(4334 * 480)
+        );
+        assert!(
+            !PacketTimes {
+                packets: 0,
+                ..burst
+            }
+            .matches_pcm(0)
+        );
+        assert!(
+            !PacketTimes {
+                packets: u64::MAX,
+                ..burst
+            }
+            .matches_pcm(480)
+        );
+    }
+
+    #[test]
     fn packet_timings_are_exactly_the_summaries_of_ordered_callbacks() {
         // Independent, small oracle: enumerate actual callback lists, not
         // inequalities derived from the policy. Seven possible tick values.
         let mut cases = 0;
+        let mut take_cases = 0;
         let ticks: Vec<_> = [None].into_iter().chain((0..=6_u64).map(Some)).collect();
         for packets in 0..=5_u32 {
             let mut summaries = std::collections::HashSet::new();
@@ -231,12 +350,30 @@ mod tests {
                             summaries.contains(&(first_us, last_us, max_gap_us)),
                             "{r:?}"
                         );
+                        if let (Some(first_us), Some(last_us)) = (first_us, last_us) {
+                            let take = PacketTimes {
+                                packets: r.packets,
+                                first_us,
+                                last_us,
+                                held_us: r.held_us,
+                                max_gap_us,
+                            };
+                            let expected =
+                                summaries.contains(&(Some(first_us), Some(last_us), max_gap_us));
+                            assert_eq!(
+                                take.matches_pcm(packets as usize * 480),
+                                expected,
+                                "{take:?}"
+                            );
+                            take_cases += 1;
+                        }
                         cases += 1;
                     }
                 }
             }
         }
         assert_eq!(cases, 3072);
+        assert_eq!(take_cases, 2352);
         let valid = numbers();
         for r in [
             Reading {

@@ -43,6 +43,7 @@ use moteshift::{
 };
 use moteshift_core::audio::{RemoteTake, complete_remote_pcm};
 use moteshift_core::draft::{Book, Mode, Target, Ticket};
+use moteshift_core::soundcheck::PacketTimes;
 use serde_json::{Value, json};
 pub use standby::Stage;
 use std::{
@@ -70,8 +71,44 @@ enum Source {
         prompt: String,
     },
 }
+// A same-take observation, never an authority to record, release or submit.
+// A missing/old/invalid summary cannot invalidate separately verified PCM.
+fn packet_times(value: &Value, bytes: usize) -> Option<PacketTimes> {
+    if value.as_object()?.len() != 5 {
+        return None;
+    }
+    let times = PacketTimes {
+        packets: value["packets"].as_u64()?,
+        held_us: value["held_us"].as_u64()?,
+        first_us: value["first_us"].as_u64()?,
+        last_us: value["last_us"].as_u64()?,
+        max_gap_us: match value.get("max_gap_us")? {
+            Value::Null => None,
+            n => Some(n.as_u64()?),
+        },
+    };
+    times.matches_pcm(bytes).then_some(times)
+}
+
+fn packet_snapshot(t: PacketTimes) -> Value {
+    json!({"packets":t.packets,"held_us":t.held_us,"first_us":t.first_us,
+        "last_us":t.last_us,"max_gap_us":t.max_gap_us})
+}
+
+pub(crate) fn packet_probe(reply: &Value) -> bool {
+    let expected = PacketTimes {
+        packets: 3,
+        held_us: 100_000,
+        first_us: 0,
+        last_us: 179_999,
+        max_gap_us: Some(90_000),
+    };
+    reply["ok"] == true && packet_times(&reply["arrivals"], 3 * 480) == Some(expected)
+}
+
 #[derive(Default, Clone, Copy)]
 struct Timing {
+    arrivals: Option<PacketTimes>,
     ready: Option<u64>,
     first: Option<u64>,
     press: Option<u64>,
@@ -79,8 +116,9 @@ struct Timing {
     transfer: Option<Measurement>,
 }
 impl Timing {
-    fn snapshot(&self) -> Value {
-        json!({"ready":self.ready,"first":self.first,"pressFrame":self.first.zip(self.press).and_then(|(f,p)|f.checked_sub(p)),"audio":self.duration,
+    fn snapshot(&self, original: bool) -> Value {
+        let arrivals = self.arrivals.filter(|_| original).map(packet_snapshot);
+        json!({"arrivals":arrivals,"ready":self.ready,"first":self.first,"pressFrame":self.first.zip(self.press).and_then(|(f,p)|f.checked_sub(p)),"audio":self.duration,
             "connect":self.transfer.and_then(|m|m.connect_ms),
             "response":self.transfer.map(|m|m.response_ms),
             "body":self.transfer.and_then(|m|m.total_ms.checked_sub(m.response_ms)),
@@ -133,6 +171,13 @@ struct Segment {
 }
 
 impl Segment {
+    fn observe_audio(&mut self, bytes: usize, arrivals: &Value) {
+        self.timing.duration = Some(bytes as u64 / 32);
+        if self.plain_remote && self.unsealed_remote.is_some() && self.wait.is_none() {
+            self.timing.arrivals = packet_times(arrivals, bytes);
+        }
+    }
+
     // The final atomic generation read orders acceptance with notification
     // callbacks. No OS access or potentially blocking work in this step.
     fn seal_input(&mut self, session: &Session) -> Result<()> {
@@ -235,13 +280,14 @@ impl Media {
             .set(self.observation.get().saturating_add(1));
         let rows:Vec<Value>=self.slots.iter().enumerate().map(|(i,s)|{
             let output=self.book.preview(s.ticket);
+            let original=s.reading_source()&&s.origin.number()==self.destination_number();
             let risk=if s.original.is_empty(){
                 output.map(|out|text::risks("",out)).unwrap_or_default()
             }else{s.changes.iter().map(|item|item.label).collect::<Vec<_>>()};
             json!({"job":s.job,"from":s.origin.tag(),"intended":s.origin.caption(),"moved":s.origin.number()!=self.destination_number(),"order":i+1,"text":output,"original":s.original,"service":s.service.name,"serviceId":s.service.id,"attempt":s.attempt,
-                "span":s.span.as_ref().map(Scope::summary),"group":s.group,"retaking":s.retaking,"undo":s.undo,"kind":s.service.kind,"realtime":s.service.is_realtime(),"time":s.timing.snapshot(),
+                "span":s.span.as_ref().map(Scope::summary),"group":s.group,"retaking":s.retaking,"undo":s.undo,"kind":s.service.kind,"realtime":s.service.is_realtime(),"time":s.timing.snapshot(original),
                 "risk":risk,"changes":s.changes,"error":s.failure,"adopted":s.adopted,"capturing":self.capture.as_ref()==Some(&s.job),
-                "readingSource":s.reading_source()&&s.origin.number()==self.destination_number(),
+                "readingSource":original,
                 "rememberable":s.verified_recognition(),"deferred":s.deferred(),"retry":!s.token.stopped()&&s.failure.is_some() && s.sample.is_some() && s.started.elapsed()<KEEP})
         }).collect();
         json!({"type":"voice","capacity":self.capacity(),"live":self.live.status(),"observation":self.observation.get().to_string(),"computer":self.computer.as_ref().map(computer::Panel::info),"speech":self.narration.state(),"destination":self.destination.summary(),"probe":self.probe.as_ref().map(providers::Probe::status),"group":self.group,"job":self.capture,"phase":if self.capture.is_none(){"idle"}else{&self.phase},
@@ -901,7 +947,7 @@ impl Media {
                     return self.retain_standby(session, job, bytes);
                 }
                 let s = &mut self.slots[i];
-                s.timing.duration = Some(bytes.len() as u64 / 32);
+                s.observe_audio(bytes.len(), &event["arrivals"]);
                 let bytes = Arc::new(bytes);
                 s.sample = Some(bytes.clone());
                 s.started = Instant::now();
@@ -1259,8 +1305,9 @@ impl Media {
                         self.cancel_take(&id);
                         return Err("设备或授权已改变，请重新确认");
                     }
-                    if let Err(e) =
-                        session.call(json!({"type":"voice_start","source":"remote","job":id}))
+                    let observe = self.slots.iter().any(|s| s.job == id && s.plain_remote);
+                    if let Err(e) = session.call(json!({"type":"voice_start","source":"remote",
+                        "job":id,"trackArrivals":observe}))
                     {
                         self.launch = None;
                         self.capture = None;
@@ -1532,6 +1579,78 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn packet_observations_cannot_make_a_late_or_invalid_input_eligible() -> Result<()> {
+        for (hints, packets, recorded) in [(false, 1, true), (true, 1, false), (false, 2, false)] {
+            fixture(|m, s| {
+                let terms = if hints {
+                    vec!["synthetic".into()]
+                } else {
+                    vec![]
+                };
+                let job = m.append(s, selected(s, "asr")?, terms, String::new())?;
+                let mut event = json!({"type":"pcm","job":"old","data":STANDARD.encode([1u8;480]),
+                    "arrivals":{"packets":packets,"held_us":15000,"first_us":0,"last_us":0,"max_gap_us":null}});
+                m.capture = Some(job.clone());
+                assert!(!m.native_event(s, &event, |_| panic!("wrong job"))?);
+                assert!(m.slots[0].timing.arrivals.is_none());
+                event["job"] = json!(job);
+                assert_eq!(
+                    m.native_event(s, &event, |_| panic!("offline")),
+                    Err("自测模式不连接真实服务")
+                );
+                assert_eq!(m.slots[0].timing.arrivals.is_some(), recorded);
+                assert_eq!(m.slots[0].sample.as_deref().map(Vec::len), Some(480));
+                assert!(m.workers.is_empty() && m.state()["rows"][0]["time"]["arrivals"].is_null());
+                assert!(!m.native_event(s, &event, |_| panic!("duplicate"))?);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn receipt_only_reports_complete_same_take_timing() -> Result<()> {
+        let value = json!({"packets":3,"held_us":100_000,"first_us":0,
+            "last_us":179_999,"max_gap_us":90_000});
+        let probe = json!({"ok":true,"arrivals":value});
+        assert!(packet_probe(&probe));
+        assert_eq!(
+            packet_times(&value, 1440).map(packet_snapshot),
+            Some(value.clone())
+        );
+        for bytes in [0, 480, 1439, 1441, 1920] {
+            assert_eq!(packet_times(&value, bytes), None);
+        }
+        for name in ["packets", "held_us", "first_us", "last_us", "max_gap_us"] {
+            let mut old = value.clone();
+            old.as_object_mut().ok_or("fixture object")?.remove(name);
+            assert!(packet_times(&old, 1440).is_none());
+            for wrong in [json!(null), json!(-1), json!(0.1), json!(false), json!("1")] {
+                old[name] = wrong;
+                assert_eq!(packet_times(&old, 1440), None);
+            }
+        }
+        for (name, wrong) in [
+            ("arbitrary", json!(1)),
+            ("first_us", json!(180_000)),
+            ("held_us", json!(99_999)),
+            ("max_gap_us", json!(89_999)),
+        ] {
+            let mut bad = value.clone();
+            bad[name] = wrong;
+            assert_eq!(packet_times(&bad, 1440), None);
+        }
+        let mut one = json!({"packets":1,"first_us":0,"last_us":0,"max_gap_us":null,"held_us":0});
+        assert_eq!(
+            packet_times(&one, 480).map(packet_snapshot),
+            Some(one.clone())
+        );
+        one["max_gap_us"] = json!(0);
+        assert_eq!(packet_times(&one, 480), None);
+        Ok(())
+    }
+
     #[test]
     fn credential_repair_preserves_retry_and_unrelated_work() -> Result<()> {
         fixture(|m, s| {

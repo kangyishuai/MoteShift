@@ -305,6 +305,60 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn same_take_arrivals_stay_out_of_the_actual_diagnostic_document() -> Result<()> {
+        fixture(|m, s| {
+            let job = m.append(s, selected(s, "asr")?, vec![], String::new())?;
+            let counts = json!({"packets":3,"held_us":100_000,"first_us":0,
+                "last_us":179_999,"max_gap_us":90_000});
+            let item = m.slots.first_mut().ok_or(EXPIRED)?;
+            item.timing.press = Some(10);
+            item.timing.first = Some(65);
+            item.observe_audio(1440, &counts);
+            item.seal_input(s)?;
+            m.workers.insert((job.clone(), 1), item.token.clone());
+            assert!(m.state()["rows"][0]["time"]["arrivals"].is_null());
+            m.complete(
+                s,
+                Reply {
+                    job: job.clone(),
+                    attempt: 1,
+                    answer: Ok(("synthetic-transcript".into(), Measurement::default())),
+                },
+            );
+            let observations = m.state();
+            let row = &observations["rows"][0];
+            assert_eq!(row["readingSource"], true);
+            assert_eq!(row["time"]["audio"], 45);
+            assert_eq!(row["time"]["pressFrame"], 55);
+            assert_eq!(row["time"]["arrivals"], counts);
+            let data = m.prepare_report(s)?;
+            let saved = m.reports.consume(s, &approve(&data))?;
+            for word in [
+                "synthetic-transcript",
+                "arrivals",
+                "packets",
+                "first_us",
+                "last_us",
+                "max_gap_us",
+                "held_us",
+                &job,
+            ] {
+                assert!(!saved.body.contains(word), "{word}");
+            }
+            let report: Value = serde_json::from_str(&saved.body).map_err(|_| EXPIRED)?;
+            assert_eq!(
+                report["timings"]["capture"]["press_to_first"]["median_ms"],
+                55
+            );
+            assert_eq!(
+                report["timings"]["capture"]["audio_length"]["median_ms"],
+                45
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
     fn only_fixed_measurements_enter_the_exact_export_bytes() -> Result<()> {
         fixture(|m, s| {
             s.replace_draft("synthetic-secret".into(), false)?;

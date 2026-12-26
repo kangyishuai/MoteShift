@@ -1935,6 +1935,39 @@ async function checkReadingTrial(check){
         check($$('#readingCheck .same').length===3&&state.draft==='原有草稿'&&
             sent.join(',')==='voice_offer,voice_start,voice_handoff','reading-original-result');
         const firstTrial=readingTrial;
+        const arrivals={packets:3,held_us:100000,first_us:0,last_us:179999,max_gap_us:90000};
+        const time={audio:45,first:350,pressFrame:124,arrivals};
+        const showTimes=(value,extra={})=>{
+            voiceEvent(complete(0,{time:value,...extra}));
+            return $('#segments .packet-times')?.textContent||'';
+        };
+        const received=showTimes(time);
+        check(received.includes('0.0 毫秒')&&received.includes('松键通知后 79.999 毫秒')&&
+            received.includes('90.0 毫秒')&&received.includes('3 包')&&
+            $('#segments .time-info summary').textContent.includes('首包等待 0.0 毫秒')&&
+            $('#segments .time-info').textContent.includes('124 毫秒')&&
+            $('#readingCheck .reading-scores'),'reading-separate-arrival-clocks');
+        const panel=$('#segments .time-info');
+        panel.open=true;
+        check(panel.clientWidth>0&&panel.scrollWidth<=panel.clientWidth+1&&
+            panel.querySelectorAll('.packet-times dt').length===6,'reading-timing-layout');
+        const single={packets:1,held_us:300000,first_us:145000,last_us:145000,max_gap_us:null};
+        const one=showTimes({audio:15,arrivals:single});
+        check(one.includes('仅一包')&&one.includes('松键通知前 155.0 毫秒'),'reading-single-packet');
+        const full={packets:4333,held_us:64999999,first_us:0,last_us:64999999,max_gap_us:15005};
+        check(showTimes({audio:64995,arrivals:full}).includes('4333 包'),'reading-long-take');
+        for(const change of [{packets:4},{first_us:-1},{last_us:180000},{max_gap_us:89999},
+            {held_us:65000000},{max_gap_us:null},{max_gap_us:'90000'},{unexpected:'hidden'}]){
+            check(!showTimes({...time,arrivals:{...arrivals,...change}})&&$('#readingCheck .reading-scores'),
+                'reading-invalid-time-keeps-result');
+        }
+        for(const stale of [{readingSource:false},{attempt:2},{capturing:true},{error:'失败'},{moved:true},
+            {adopted:true},{retaking:true},{realtime:true},{group:'batch'},{text:''}]){
+            check(!showTimes(time,stale),'reading-no-stale-timing');
+        }
+        check(!showTimes({audio:45,pressFrame:124})&&$('#segments .time-info').textContent.includes('124 毫秒'),
+            'reading-old-receipt-has-no-packet-clock');
+        readingTrial=firstTrial;voiceEvent(complete(0));
         pageFlow={view:activeView,rev:state.revision,id:'W02'};paintWorkflow();
         pageFlow=null;paintWorkflow();
         check(!readingTrial&&$('#readingCheck').hidden,'reading-no-workflow-return');

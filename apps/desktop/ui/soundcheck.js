@@ -152,8 +152,14 @@ function soundReading(r){
         !n(r.peak)||r.peak>32768||!n(r.clipped)||r.clipped>r.samples||
         (r.clipped>0)!==(r.peak>=32767)||!n(r.held_us)||r.held_us>=6000000)return false;
     if(!r.packets)return !r.peak&&r.first_us===null&&r.last_us===null&&r.max_gap_us===null;
+    return packetTimeline(r,6000000);
+}
+// For a nonempty, count-checked sequence. Meter and dictation keep separate cutoffs.
+function packetTimeline(r,limit){
+    const n=v=>Number.isSafeInteger(v)&&v>=0;
+    if(!n(r.held_us)||r.held_us>=limit)return false;
     if(!n(r.first_us)||!n(r.last_us)||r.first_us>r.last_us||
-        r.last_us>=Math.min(6000000,r.held_us+80000))return false;
+        r.last_us>=Math.min(limit,r.held_us+80000))return false;
     const span=r.last_us-r.first_us;
     if(r.packets===1)return span===0&&r.max_gap_us===null;
     return n(r.max_gap_us)&&r.max_gap_us<=span&&span<=r.max_gap_us*(r.packets-1);

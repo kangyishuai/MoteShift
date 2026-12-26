@@ -377,6 +377,11 @@ mod tests {
     fn a_released_picker_allows_reviewing_the_old_segment_again() -> Result<()> {
         fixture(|m, s| {
             let job = m.append(s, selected(s, "asr")?, vec![], String::new())?;
+            let packet = json!({"packets":1,"held_us":40000,"first_us":17000,"last_us":17000,"max_gap_us":null});
+            let slot = &mut m.slots[0];
+            slot.observe_audio(480, &packet);
+            slot.seal_input(s)?;
+            m.workers.insert((job.clone(), 1), slot.token.clone());
             m.complete(
                 s,
                 Reply {
@@ -385,6 +390,7 @@ mod tests {
                     answer: Ok(("draft".into(), Measurement::default())),
                 },
             );
+            assert_eq!(m.state()["rows"][0]["time"]["arrivals"], packet);
             let old = m.state()["destination"]["tag"].clone();
             m.destination.bind(Local::example("old"))?;
             m.book.focus(Media::identify(s, m.destination_number()));
@@ -395,6 +401,7 @@ mod tests {
             )?;
             let now = m.state();
             assert_eq!(now["rows"][0]["moved"], true);
+            assert!(now["rows"][0]["time"]["arrivals"].is_null());
             let mut r = json!({"type":"voice_adopt","job":job,"before":"","expected":"draft","confirmed":true,
                 "from":old,"to":old,"move":true,"move_edit":s.edit.to_string()});
             assert!(m.handle(s, &r, |_| {}).is_err());
