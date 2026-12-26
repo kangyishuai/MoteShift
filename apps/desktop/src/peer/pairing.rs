@@ -75,9 +75,9 @@ impl Plan {
 }
 
 impl Interlock {
-    // Removal is not an emergency stop. Claim it only on a still-idle
-    // generation after validating the user review and foreground again.
-    pub(super) fn commit_removal(
+    // Saving or removing must use a still-idle generation after the
+    // final storage read, review and foreground check.
+    pub(super) fn commit_record(
         &self,
         epoch: u64,
         deadline: Instant,
@@ -128,8 +128,11 @@ impl Interlock {
 
 impl Peer {
     pub(super) fn idle_for_removal(&self) -> bool {
-        !self.pair_unconfirmed
-            && self.gate.is_none()
+        !self.pair_unconfirmed && self.idle_for_record()
+    }
+
+    pub(super) fn idle_for_record(&self) -> bool {
+        self.gate.is_none()
             && !self.sending
             && self.received.is_none()
             && self.receiver.is_none()
@@ -147,35 +150,11 @@ impl Peer {
         }
         self.checked = false;
         self.pair_unconfirmed = true;
-        self.status = "系统配对状态未确认。请点「检查本机」读取结果，不会自动重试。";
+        self.status = "系统配对状态未确认。请重新核对本机配对记录，不会自动重试。";
         if !apply().is_ok_and(|answer| answer == json!({"ok":true})) {
             return Err(self.status);
         }
         self.pair_unconfirmed = false;
-        self.checked = true;
-        Ok(())
-    }
-
-    pub(super) fn restore_pair(&mut self, mut item: Value) -> Result<()> {
-        const INVALID: &str = "系统配对记录不可用";
-        if item == json!({"missing":true}) {
-            self.pair = None;
-            self.pair_unconfirmed = false;
-            self.status = "本机尚未配对";
-        } else {
-            if item.as_object().is_none_or(|o| o.len() != 1) {
-                return Err(INVALID);
-            }
-            let Value::String(raw) = item["value"].take() else {
-                return Err(INVALID);
-            };
-            let raw = zeroize::Zeroizing::new(raw);
-            // A record is present. Even a damaged one must be explicitly
-            // removed before a fresh identity can be created.
-            self.pair_unconfirmed = false;
-            self.pair = Some(Pair::from_vault(raw.as_str())?);
-            self.status = "已恢复配对，接收权限仍然关闭";
-        }
         self.checked = true;
         Ok(())
     }
@@ -429,7 +408,7 @@ mod tests {
         let limit = Instant::now() + Duration::from_secs(3);
         for now in [limit, limit + Duration::from_nanos(1)] {
             let lock = Interlock::default();
-            assert!(!lock.commit_removal(0, limit, || now));
+            assert!(!lock.commit_record(0, limit, || now));
             assert_eq!(lock.epoch(), 0);
             let gate = Switch::window(Duration::from_secs(5));
             lock.bind(0, &gate, false);
@@ -438,7 +417,7 @@ mod tests {
             lock.revoke();
         }
         let live = Interlock::default();
-        assert!(live.commit_removal(0, limit, || limit - Duration::from_nanos(1)));
+        assert!(live.commit_record(0, limit, || limit - Duration::from_nanos(1)));
     }
 
     #[test]
@@ -492,8 +471,8 @@ mod tests {
                 .incoming(&json!({"type":"peer_forget","grant":"remove","confirmed":true}));
             assert_eq!(p.authorize("peer_forget", &r, 4).is_ok(), revoked == 0);
             if revoked == 0 {
-                assert!(p.cancel.commit_removal(0, deadline, Instant::now));
-                assert!(!p.cancel.commit_removal(0, deadline, Instant::now));
+                assert!(p.cancel.commit_record(0, deadline, Instant::now));
+                assert!(!p.cancel.commit_record(0, deadline, Instant::now));
             }
         }
     }
@@ -504,13 +483,13 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(3);
         let gate = Switch::window(Duration::from_secs(5));
         live.bind(0, &gate, false);
-        assert!(!live.commit_removal(0, deadline, Instant::now));
+        assert!(!live.commit_record(0, deadline, Instant::now));
         assert!(gate.check().is_ok());
         gate.stop();
         let approved = live.epoch();
         live.revoke();
-        assert!(!live.commit_removal(approved, deadline, Instant::now));
-        assert!(live.commit_removal(live.epoch(), deadline, Instant::now));
+        assert!(!live.commit_record(approved, deadline, Instant::now));
+        assert!(live.commit_record(live.epoch(), deadline, Instant::now));
         assert_eq!(live.epoch(), 2);
         for request in ["lock", "private", "emergency", "peer_stop"] {
             let gate = Switch::window(Duration::from_secs(5));

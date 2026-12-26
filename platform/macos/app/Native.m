@@ -455,6 +455,7 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     if([cmd isEqual:@"practiceStop"])return practiceFinish(r[@"epoch"]);
     if([cmd isEqual:@"ping"]){
         if(!signalTest())return fail(@"解码自测未通过");
+        if(!credentialWriteTest())return fail(@"保存配对不能覆盖已有记录");
         if(![microphoneAccess(AVAuthorizationStatusNotDetermined) isEqual:@"undecided"]
            ||![microphoneAccess(AVAuthorizationStatusDenied) isEqual:@"denied"]
            ||![microphoneAccess(AVAuthorizationStatusAuthorized) isEqual:@"allowed"]

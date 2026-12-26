@@ -1,6 +1,6 @@
 // No network side effects on entry. The Rust host owns the active target,
 // receipts and scoped credentials. No untrusted text becomes an action.
-let sharingList=null,peerStartPending=null;
+let sharingList=null,peerStartPending=null,retiredRecord=null,recordRead=null;
 let receiveEpoch=0,pageReception=null,requestingReview=0;
 function leavePeerHandshake(){
     if(connectionPending){void stopConnectionStart();return;}
@@ -42,7 +42,7 @@ function peerClear(){
     closeLetter();letterPending=false;
     closeTaskLink();
     revokePageReception();
-    sharingList=null;peerStartPending=null;connectionPending=null;peers={};cards=[];peerReview="";peerVersion++;clearTimeout(peerTimer);resetTransferCheck();
+    sharingList=null;peerStartPending=null;connectionPending=null;retiredRecord=null;recordRead=null;peers={};cards=[];peerReview="";peerVersion++;clearTimeout(peerTimer);resetTransferCheck();
 }
 function peerReady(){
     return state&&!state.locked&&!state.private&&state.preferences.boundary!=='local';
@@ -145,6 +145,52 @@ function peerAddress(){
 }
 const fingerprint=(title,c)=>'<section class="panel inset fingerprint-card"><div class="spread"><h3>'+h(title)+'</h3>'+badge(c.name)+'</div>'+
     '<code class="fingerprint">'+(c.print?.match(/.{1,4}/g)||[]).map(x=>'<span>'+h(x)+'</span>').join('')+'</code></section>';
+async function inspectRecord(kind){
+    if(recordRead?.busy||peerActive()||sharingList||!peerForeground()||state.private||state.locked||
+        page!=='peer'||dom.dialog.open||kind==='prepare'&&!peerReady())return;
+    const previous=rememberRoute(),view=activeView,context=contextVersion,revision=state.revision;
+    const checking=recordRead={busy:true,prior:peers.recordId};
+    render();
+    const here=()=>recordRead===checking&&view===activeView&&context===contextVersion&&
+        state.revision===revision&&page==='peer'&&peerForeground()&&!state.locked&&!state.private;
+    let result,error;
+    try{result=await peerApi(kind,{confirmed:true});}
+    catch(e){
+        error=e;
+        if(here())result=await peerApi('state').catch(()=>null);
+    }
+    if(recordRead!==checking)return;
+    checking.busy=false;
+    // An unconfirmed read may only offer a fresh inspection. Never fall
+    // back to an old removal ID or to an earlier "paired" message.
+    if(!here()||result?.type!=='peer'||!(numberStamp(result.observation)>lastPeerRead)||
+        result.pairUnconfirmed||peerSession(result)||!(result.checked===true&&result.paired===false||
+            windowToken(result.recordId)&&checking.prior!==result.recordId)){
+        if(page==='peer'&&!state.locked&&!state.private)render();
+        return;
+    }
+    recordRead=null;
+    peerState(kind==='record'||error?{...result,interfaces:[]}:result);
+    if(kind==='prepare'&&!error)restoreRoute(previous);
+    if(error&&!result.recordId)throw error;
+}
+function reviewedPair(p=peers){
+    if(recordRead||!windowToken(p.recordId)||retiredRecord===p.recordId||p.pairUnconfirmed!==false||peerSession(p)||sharingList)return null;
+    if(p.paired===false&&p.checked===false&&!p.other&&!p.mine)return {id:p.recordId,mine:null,other:null};
+    if(p.paired!==true||p.checked!==true||
+        ![p.mine,p.other].every(card=>card?.name&&typeof card.print==='string'&&/^[A-F0-9]{64}$/.test(card.print)))return null;
+    return {id:p.recordId,mine:{...p.mine},other:{...p.other}};
+}
+function reviewPairRemoval(button){
+    const record=reviewedPair();
+    if(!record||peerActive()||page!=='peer'||!button?.isConnected||button.dataset.record!==record.id)
+        throw Error('请先停止当前双机操作，并重新检查本机配对');
+    const preview=record.other?fingerprint('本机',record.mine)+fingerprint('对方',record.other):
+        '<p class="alert">本机有一份无法辨认的记录。请先检查版本。如果需要保留原来的配对，请取消。</p>';
+    return peerApproval('forget',{record},'移除本机配对',preview+
+        '<p>将重新读取并移除这一份记录。另一台电脑的记录会保留。再次连接需要两台电脑重新配对。</p>'+
+        '<p class="small">不会移除遥控器的蓝牙配对。系统可能提示访问凭据库。</p>','移除本机配对',true);
+}
 function peer(){
     const p=taskLink&&!peers.roster?{...peers,local:taskLink.route.local,remote:taskLink.route.remote,
         status:'本次仅核对待办，控制目标仍是本机。'}:peers;
@@ -153,24 +199,37 @@ function peer(){
         peerSession(p)?btn('peerStop',p.selected?'返回本机并停止':'停止连接','stop','danger'):'');
     if(state.private)return head+empty('lock','隐私模式已开启','退出隐私模式后再连接其他电脑。');
     if(connectionPending)return head+connectionPanel();
+    if(recordRead&&!peerSession(p)){
+        return head+empty('refresh',recordRead.busy?'正在核对本机配对':'配对状态未确认',
+            recordRead.busy?'正读取系统保管的记录，不会修改配对。':'请在本机重新读取。不会移除记录或连接另一台电脑。',
+            recordRead.busy?'':btn('peerRecord','核对本机配对','refresh','primary'));
+    }
+    if(retiredRecord&&p.recordId===retiredRecord){
+        // The entire previous status, including paired aliases, is stale.
+        return head+'<section class="panel stack"><h2 role="status">移除结果未确认</h2>'+
+            '<p>只读取本机记录，不会再次移除或连接对方。</p><div class="actions">'+
+            btn('peerRecord','核对本机配对','refresh','primary')+'</div></section>';
+    }
     const idle=!peerSession(p);
     const status='<div class="peer-route panel"><div class="line">'+tile('peer')+'<div><h2>'+h(p.mine?.name||hostName())+
         '</h2><p class="small">'+h(!idle&&p.local||'本机')+'</p></div></div><div class="peer-track"><i></i>'+icon(p.selected||p.receiving?'check':'arrow',20)+
         '<i></i></div><div class="line">'+tile('windows','violet')+'<div><h2>'+h(peerName())+'</h2><p class="small">'+h(!idle&&p.remote||(p.paired?'已配对':'等待确认'))+
         '</p></div></div></div>';
-    const access=p.checked&&p.paired?btn('peerForget','移除配对','trash','quiet'):'';
+    const record=reviewedPair(p);
+    const access=record?btn('peerForget',record.other?'移除配对':'移除无法辨认的记录','trash','quiet','data-record="'+h(record.id)+'"'):'';
     const note='<div class="spread"><p class="small" role="status">'+h(p.status||'双机功能默认关闭。')+'</p>'+
         (p.remaining!=null?'<span class="small" id="peerTime">剩余 '+h(p.remaining)+' 秒</span>':access)+'</div>';
     let body;
     if(!peerReady()){
         body='<section class="panel stack"><div class="line">'+tile('lock')+'<h2>当前仅在本机处理</h2></div>'+
             '<p>两台电脑打开轻遥，使用可信的内网。先允许局域网处理，再由你选择是否打开配对。</p>'+
-            '<div class="actions">'+btn('allowLan','允许局域网处理','peer','primary')+'</div></section>';
+            '<p class="small">也可以只查看本机保存的配对。读取系统凭据库可能出现权限提示。</p>'+
+            '<div class="actions">'+btn('allowLan','允许局域网处理','peer','primary')+
+            btn('peerRecord','核对本机配对','refresh')+'</div></section>';
     }else if(!p.checked||!cards.length){
         body='<section class="panel stack"><h2>准备两台电脑</h2><p>查看这台电脑可用的内网地址和系统保管的配对记录。不会打开端口或自动连接。</p>'+
-            (p.checked?'<p class="alert">没有找到可用的内网 IPv4 地址。请检查连接后再试。</p>':'')+
-            '<div class="actions">'+btn('peerPrepare',p.checked?'重新检查':'检查本机','refresh','primary')+
-            (!p.checked&&!p.pairUnconfirmed?btn('peerForget','清除失效配对','trash','quiet'):'')+'</div></section>';
+            (p.checked?'<p class="alert">请重新检查本机内网地址。若仍无可用的 IPv4 地址，请核对网络连接。</p>':'')+
+            '<div class="actions">'+btn('peerPrepare',p.checked?'重新检查':'检查本机','refresh','primary')+'</div></section>';
     }else if(taskLink&&!p.roster){
         body=empty('agents',taskLink.mode==='prepare'?'正在核对本机登记与许可':'正在开启临时待办',
             '可以点「停止连接」或按 Esc 结束。已传出的内容无法收回。');
@@ -225,7 +284,7 @@ function peer(){
             pageControls(p)+
             (p.selected.text?draftToPeer(p):'')+'</section>';
     }else{
-        body='<section id="peerSetup" data-source="'+h(p.other?.print)+'" data-mine="'+h(p.mine?.print)+'" data-view="'+activeView+'" data-revision="'+state.revision+'" class="panel stack"><h2>选择方向</h2><div class="cols">'+peerInterface()+peerAddress()+'</div>'+
+        body='<section id="peerSetup" data-form="'+h(p.recordForm||'')+'" data-source="'+h(p.other?.print)+'" data-mine="'+h(p.mine?.print)+'" data-view="'+activeView+'" data-revision="'+state.revision+'" class="panel stack"><h2>选择方向</h2><div class="cols">'+peerInterface()+peerAddress()+'</div>'+
             '<h3>只取一份草稿</h3><p class="small">发送方先选「让对方来取」，核对文字后开放取件。收件方再选「主动收取」，无需开放接收端口。只传文字。</p>'+
             '<div class="actions">'+btn('offerOne','让对方来取','send')+btn('collectOne','主动收取','download')+'</div>'+
             '<div class="split"></div><h3>常规收发</h3>'+
@@ -361,6 +420,7 @@ async function preparePeerReview(action,params,heading,body,accept,danger){
         (!pairing||peerReady()&&sameOpening(params,pairingFields(action,params.mode)))&&
         (!pickup||peerReady()&&sameOpening(params,pickupFields()))&&
         (!connection||sameConnection(action,params))&&
+        (action!=='forget'||!peerActive()&&sameOpening(params.record,reviewedPair()))&&
         (action!=='page'||pageAllowed(peers,params.control)&&params.fingerprint===peers.other?.print);
     const p=await peerApi('review',{action:'peer_'+action,params});
     if(!p.grant||!valid()||focus!==focusCycle||prior!==dialogCommit){
@@ -369,13 +429,16 @@ async function preparePeerReview(action,params,heading,body,accept,danger){
     if(action==='receive'&&params.windows)sharingList=null;
     peerReview=p.grant;
     const windowReview=pairing||pickup||action==='focus';
-    const review=windowReview||connection;
+    const review=windowReview||connection||action==='forget';
     const details=connection?fingerprint('已配对的电脑',peers.other)+
         '<p>本机 '+h(params.local)+(action==='receive'?' ← ':' → ')+h(peerName())+' · '+h(params.remote)+'</p>'+body:body;
     confirmDialog(heading,review?'<div class="stack" id="peerWindowReview">'+details+'</div>':body,accept,async()=>{
         if(peerReview!==p.grant||!dom.dialog.open||!valid()||(review&&$('#peerWindowReview')?.innerHTML!==shown))throw Error('地址、许可或预览已变化，请重新核对');
         peerReview='';dismiss();
-        if(connection)await startConnection(action,params,p.grant);
+        if(action==='forget'){
+            retiredRecord=params.record.id;render();
+            await peerDo(action,{grant:p.grant,confirmed:true});
+        }else if(connection)await startConnection(action,params,p.grant);
         else if(windowReview)await startPeerAction(action,p.grant,view);
         else await peerDo(action,{grant:p.grant,confirmed:true});
     },danger);
@@ -519,7 +582,7 @@ function sendPage(button){
 function peerActions(){
     return {
         allowLan:()=>confirmDialog('允许局域网处理','<p>将处理范围从仅本机扩大到局域网。仍需单独选择网卡、配对和授权。已配置的局域网服务也可在你确认后使用。</p>','允许局域网',()=>update({boundary:'lan'})),
-        peerPrepare:()=>peerDo('prepare'),checkConnection,
+        peerPrepare:()=>inspectRecord('prepare'),checkConnection,
         ...rosterActions(),
         peerStop:async()=>{
             if(connectionPending)return stopConnectionStart();
@@ -527,10 +590,8 @@ function peerActions(){
             if(peers.incoming)return stopIncoming();
             peerStartPending=null;cancelTransfer();await peerDo('stop');
         },
-        peerForget:()=>{
-            if(peerActive()||sharingList)throw Error('请先处理来稿并停止当前双机操作');
-            return peerApproval('forget',{},'移除本机配对','<p>将删除本机保存的配对身份。以后需要两台电脑重新配对。</p>','移除本机配对',true);
-        },
+        peerForget:reviewPairRemoval,
+        peerRecord:()=>inspectRecord('record'),
         peerWait:()=>directPair('wait'),peerJoin:()=>directPair('join'),
         peerInvite:()=>{
             const data=pairingFields('invite');

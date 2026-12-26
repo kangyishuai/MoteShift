@@ -25,6 +25,14 @@ T26、T27、H02。常规接收、选中对端和允许对方切一次窗口在�
 
 双机配对、移除、常规收发、取件、翻页及切窗共 11 种提交，准备和确认使用同一份动作表。只有原确认才能释放保存的参数。另一张的编号不能消耗当前确认，同一编号即使核对失败也不恢复。撤销、配置或截止时间变化均不能继续。原来一收到移除配对的请求便撤销当前连接，旧请求在编号被拒前也会打断新连接。改为只有在空闲、前台、同一代次且核对通过时才能交接移除。在与撤销共用的锁下确认没有活动通路。保存和移除均在锁内复核原确认截止时间，交接后才在锁外请求系统。旧窗口清单的释放只能撤销绑定到该份清单的切窗确认。正常停止、急停、锁定和切换隐私仍在入口即时撤销。[有限模型和反例](../verification/model-checks.md#双机确认的适用范围)核对[独立于系统调用的处理](../../crates/moteshift-core/src/peer.rs)。主机仍负责验证前台、实际配对和目的地。异常时停用双机操作，整体回退本次确认核对与动作表，无存储变动。
 
+### 保存和移除时核对同一份系统记录
+
+F01、I06、T26。原先未读取过本机记录也能看到清除入口。现在先明确查到记录，每次读取都换一个临时编号。只有内容仍然相同才保留地址表单原来的标识。读取出错、配置变化或权限中断，隐藏旧结果并阻止移除。移除已知对象的确认绑定两端的名称和完整证书指纹。格式不明但可读的记录单独提示。访问出错或响应矛盾不给出删除选择。仅在本机处理时可以显式检查系统记录，不能由此开放局域网。
+
+[主进程](../../apps/desktop/src/peer/record.rs)把一次预览绑定到这一次读取。只在本机内存保存记录内容摘要，不向界面、网络或历史发送摘要或密钥。写操作前重新读取该槽，保存要求仍为空，移除要求仍是原记录。读取返回后再检查前台、配置、取消代次和原期限。无法确认写入结果时须重新读取，不补写。失效或被替换的配对不回填旧地址。
+
+Mac 新增配对使用 [SecItemAdd](https://developer.apple.com/documentation/security/secitemadd%28_%3A_%3A%29)，遇到[重复条目](https://developer.apple.com/documentation/security/errsecduplicateitem)也不会转成更新。其他服务仍可自行更新。[Windows CredWriteW](https://learn.microsoft.com/en-us/windows/win32/api/wincred/nf-wincred-credwritew) 支持覆盖。两端删除及 Windows 写入与前一次读取不是同一个系统事务。假定只有当前应用实例写配对记录，不能排除外部程序在最后一刻并发修改。异常时停止操作，先查两端，不自动删除、重建或覆盖。可整体回退该轮检查，无记录格式迁移。
+
 ## 依赖与测试
 
 版本固定在 [Cargo.lock](../../Cargo.lock)。使用 [rustls](https://docs.rs/rustls/latest/rustls/server/struct.WebPkiClientVerifier.html)（Apache-2.0、ISC 或 MIT）及 [rcgen](https://docs.rs/rcgen/latest/rcgen/)（MIT 或 Apache-2.0）和已有的 AWS-LC 提供方。使用 [mdns-sd](https://docs.rs/mdns-sd/latest/mdns_sd/)、[socket2](https://docs.rs/socket2/latest/socket2/)、[zeroize](https://docs.rs/zeroize/latest/zeroize/)（均可选 MIT 或 Apache-2.0）和 [if-addrs](https://docs.rs/if-addrs/latest/if_addrs/)（MIT 或 BSD-3-Clause）限制接口、主动连接和密钥缓冲生命周期。依赖由项目维护者随锁文件审查并保留许可声明。若目标系统不可用，先禁用对应能力，不能降级为明文传输。
