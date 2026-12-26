@@ -669,8 +669,12 @@ static NSDictionary *voiceAction(NSDictionary *r) {
         [speaker speakUtterance:speech];return ok();
     }
     if([cmd isEqual:@"soundcheck_stop"]){
-        if([currentRecording ownsCheck:r[@"job"]])[currentRecording discard:@"取消试音"];
-        return ok();
+        NSString *job=r[@"job"];
+        if(![job isKindOfClass:NSString.class]||!job.length||
+           (currentRecording&&![currentRecording ownsCheck:job]))return fail(@"试音轮次不符");
+        if(currentRecording)[currentRecording discard:@"取消试音"];
+        if(currentRecording)return fail(@"未确认本机停止");
+        return @{@"ok":@YES,@"job":job,@"pending":@NO};
     }
     if([cmd isEqual:@"soundcheck_start"]){
         if(currentRecording||!NSApp.active||!NSApp.keyWindow||speaker.isSpeaking||speaker.isPaused)

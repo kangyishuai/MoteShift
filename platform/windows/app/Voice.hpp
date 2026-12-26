@@ -5,6 +5,7 @@
 #include <sapi.h>
 #include <atomic>
 #include "../../SoundCheck.h"
+#include "CheckRelease.hpp"
 #include <thread>
 #include <chrono>
 #include <memory>
@@ -93,6 +94,7 @@ struct Recording {
 
     bool feedOnly=false,batteryOnly=false,checking=false;
     MSCheckDecision checkDecision;
+    std::shared_ptr<mote_check::Receipt> receipt;
     int holdSeconds=45;
     std::chrono::steady_clock::time_point armedAt=std::chrono::steady_clock::now();
     uint32_t sequence=0;
@@ -120,7 +122,7 @@ struct Recording {
         // Rust job is hex only. Never touch the PCM vector on this path.
         try{
             std::string raw="{\"type\":\"feedAbort\",\"job\":\"";
-            raw.append(job.begin(),job.end());
+            raw+=winrt::to_string(std::wstring_view(job));
             raw+="\"}";
             emit(reinterpret_cast<const uint8_t*>(raw.data()),raw.size());
         }catch(...){}
@@ -169,6 +171,12 @@ struct Recording {
 };
 
 std::shared_ptr<Recording> capture;
+// A later battery read must not turn an earlier lost release into success.
+// Keep only the latest job id and atomic status, never samples or a device.
+std::shared_ptr<mote_check::Receipt> lastCheck;
+bool captureBusy(){
+    return (capture&&!capture->finished) || (lastCheck&&!lastCheck->reusable());
+}
 com_ptr<ISpVoice> speaker;
 void computerCapture(std::shared_ptr<Recording> op){
     using namespace std::chrono;
@@ -286,18 +294,18 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
     if(kind==L"speech_stop"){
         return stopReading()?done():error(L"未确认停读");
     }
-    if(kind==L"soundcheck_idle"){
+    if(kind==L"soundcheck_idle"||kind==L"soundcheck_stop"){
+        const auto job=request.GetNamedString(L"job",L"");
+        if(!lastCheck||!lastCheck->owns(job))return error(L"试音轮次不符");
+        const bool stop=kind==L"soundcheck_stop";
+        const bool own=capture&&capture->checking&&capture->receipt==lastCheck;
+        if(stop&&own)capture->revoke();
+        auto status=lastCheck->status();
+        if(status==mote_check::Release::Unknown)return error(L"未确认停止，请退出轻遥");
+        const bool pending=status==mote_check::Release::Pending||(own&&!capture->finished);
         auto response=done();
-        response.SetNamedValue(L"idle",JsonValue::CreateBooleanValue(!capture||capture->finished.load()));
-        return response;
-    }
-    if(kind==L"soundcheck_stop"){
-        // Keep the capture slot until the worker has dropped subscriptions.
-        auto response=done();
-        if(capture&&capture->checking&&capture->job==request.GetNamedString(L"job",L"").c_str()){
-            capture->revoke();
-            response.SetNamedValue(L"pending",JsonValue::CreateBooleanValue(!capture->finished.load()));
-        }
+        put(response,L"job",job);
+        response.SetNamedValue(stop?L"pending":L"idle",JsonValue::CreateBooleanValue(stop?pending:!pending));
         return response;
     }
     if(kind==L"battery_stop"){
@@ -321,7 +329,7 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
         return done();
     }
     if(kind==L"speak") {
-        if(capture&&!capture->finished)return error(L"收音中");
+        if(captureBusy())return error(L"请先确认上一段已停止");
         if(!speaker && FAILED(CoCreateInstance(CLSID_SpVoice,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(speaker.put()))))
             return error(L"系统语音不可用");
         auto text=request.GetNamedString(L"text");
@@ -329,15 +337,26 @@ JsonObject voiceAction(const JsonObject& request,Emitter callback) {
         return SUCCEEDED(speaker->Speak(text.c_str(),SPF_ASYNC|SPF_IS_NOT_XML|SPF_PURGEBEFORESPEAK,nullptr))
             ?done():error(L"朗读失败");
     }
-    if(!isFront() || (capture&&!capture->finished))return error(L"请回到轻遥并等待上一段停止");
     if(kind==L"soundcheck_start"){
-        if(speaker&&speaker->WaitUntilDone(0)!=S_OK)return error(L"请先结束朗读");
+        if(!isFront() || captureBusy() || (speaker&&speaker->WaitUntilDone(0)!=S_OK)){
+            JsonObject refused;
+            put(refused,L"job",request.GetNamedString(L"job"));
+            refused.SetNamedValue(L"started",JsonValue::CreateBooleanValue(false));
+            return refused;
+        }
         auto test=std::make_shared<Recording>(callback,std::wstring(request.GetNamedString(L"job")));
         test->checking=true;
+        test->receipt=std::make_shared<mote_check::Receipt>(test->job);
+        lastCheck=test->receipt;
         capture=test;
-        mote_ble::start(test);
+        try{mote_ble::start(test);}
+        catch(...){
+            test->revoke();test->receipt->complete(false);test->finished=true;
+            return error(L"无法确认试音已停止");
+        }
         return done();
     }
+    if(!isFront() || captureBusy())return error(L"请回到轻遥并等待上一段停止");
     if(kind==L"battery_start"){
         if(speaker&&speaker->WaitUntilDone(0)!=S_OK)return error(L"请先结束朗读");
         auto power=std::make_shared<Recording>(callback,std::wstring(request.GetNamedString(L"job")));
