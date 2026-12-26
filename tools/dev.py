@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from dev_env import workspace_environment
+from dev_env import desktop_launch, workspace_environment
 import history
 import project_checks
 import release
@@ -86,9 +86,9 @@ def rust() -> None:
     run("cargo", "test", "--workspace", "--all-features", "--locked")
     run("cargo", "test", "--example", "m0-replay", "--locked")
     if sys.platform in {"darwin", "win32"}:
-        run("cargo", "run", "--locked", "--offline", "-p", "moteshift-desktop", "--", "--native-test")
-        run("cargo", "run", "--locked", "--offline", "-p", "moteshift-desktop", "--", "--self-test")
-        run("cargo", "run", "--locked", "--offline", "-p", "moteshift-desktop", "--", "--resident-test")
+        for mode in ("--native-test", "--self-test", "--resident-test"):
+            with desktop_launch("mote test ") as (_, env):
+                run("cargo", "run", "--locked", "--offline", "-p", "moteshift-desktop", "--", mode, extra=env)
     run("cargo", "doc", "--workspace", "--all-features", "--locked", "--no-deps",
         extra={"RUSTDOCFLAGS": "-D warnings"})
 

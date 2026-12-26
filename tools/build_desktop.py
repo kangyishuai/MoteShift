@@ -17,6 +17,7 @@ import tempfile
 import zipfile
 
 import dev
+import dev_env
 import icon
 import idle_report
 from release import file_hash
@@ -24,8 +25,10 @@ from release import file_hash
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def checked(*cmd, build_source=None, **kwargs):
+def checked(*cmd, build_source=None, launch_env=None, **kwargs):
     environment = dev.environment()
+    if launch_env:
+        environment.update(launch_env)
     environment.pop("MOTESHIFT_BUILD_SOURCE", None)
     if build_source is not None:
         if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{12}", build_source):
@@ -77,10 +80,10 @@ def smoke(program: Path, debug: bool, source: str | None) -> None:
     # Older executables ignored extra arguments to --native-test. Reject
     # them even if they otherwise pass every launch test.
     wrong = {**identity, "source": None if source else "0" * 40}
-    with tempfile.TemporaryDirectory(prefix="mote smoke ") as cwd:
+    with dev_env.desktop_launch("mote smoke ") as (cwd, env):
         try:
             checked(program.resolve(strict=True), "--native-test", json.dumps(wrong),
-                    timeout=45, cwd=Path(cwd), stderr=subprocess.PIPE)
+                    timeout=45, cwd=cwd, launch_env=env, stderr=subprocess.PIPE)
         except subprocess.CalledProcessError as exc:
             if exc.returncode != 65:
                 raise
@@ -88,9 +91,9 @@ def smoke(program: Path, debug: bool, source: str | None) -> None:
             raise ValueError("Desktop accepted a mismatched development build identity")
     stamp = json.dumps(identity)
     for mode, seconds in [("--native-test", 45), ("--self-test", 60), ("--resident-test", 90)]:
-        with tempfile.TemporaryDirectory(prefix="mote smoke ") as cwd:
+        with dev_env.desktop_launch("mote smoke ") as (cwd, env):
             extra = [stamp] if mode == "--native-test" else []
-            checked(program.resolve(strict=True), mode, *extra, timeout=seconds, cwd=Path(cwd))
+            checked(program.resolve(strict=True), mode, *extra, timeout=seconds, cwd=cwd, launch_env=env)
 
 
 def mac(root: Path, binary: Path, host: str) -> Path:
@@ -259,9 +262,9 @@ def verify_copy(archive: Path, app: Path, expected: dict[str, tuple[int, str]], 
         for name, mode in (("regular", "--cycle-test"), ("light", "--split-cycle-test")):
             # Worker diagnostics stay separate from product counters. Only run
             # the just-verified copy, never an executable path supplied by a user.
-            with tempfile.TemporaryDirectory(prefix="mote cycles ") as cwd:
+            with dev_env.desktop_launch("mote cycles ") as (cwd, env):
                 run = checked(program.resolve(strict=True), mode, str(reopen_after), "--reopen",
-                              cwd=Path(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              cwd=cwd, launch_env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=reopen_after + 1260)
             intact()
             rows = idle_report.decode(run.stdout)

@@ -1,5 +1,6 @@
 """The artifact itself must pass every isolated desktop launch check."""
 
+import io
 import json
 import os
 import plistlib
@@ -23,7 +24,7 @@ class DesktopBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             program = Path(raw).resolve() / "MoteShift"
             program.write_bytes(b"synthetic")
-            def record(executable, mode, *extra, timeout, cwd, **options):
+            def record(executable, mode, *extra, timeout, cwd, launch_env, **options):
                 negative = not seen
                 if mode == "--native-test":
                     self.assertEqual(len(extra), 1)
@@ -46,6 +47,111 @@ class DesktopBuildTests(unittest.TestCase):
                          [("--native-test", 45), ("--native-test", 45), ("--self-test", 60), ("--resident-test", 90)])
         self.assertEqual(len({s[2] for s in seen}), 4)
         self.assertFalse(any(s[2].exists() for s in seen))
+
+    def test_windows_self_test_releases_its_directory_without_relaunch(self):
+        with tempfile.TemporaryDirectory() as raw:
+            program = Path(raw) / "MoteShift.exe"
+            program.write_bytes(b"synthetic")
+            calls, roots = [], []
+            remove = build_desktop.dev_env.shutil.rmtree
+            def release(root):
+                if not roots or roots[-1] != root:
+                    roots.append(root)
+                    raised = PermissionError("shared")
+                    raised.winerror = 32
+                    raise raised
+                remove(root)
+            def run(command, cwd, env, **opts):
+                exe, mode, *_ = command
+                self.assertEqual(exe, program.resolve())
+                self.assertFalse(list(cwd.iterdir()))
+                scratch = Path(env["TEMP"])
+                self.assertEqual(str(scratch), env["TMP"])
+                self.assertEqual(str(scratch), env["TMPDIR"])
+                self.assertNotEqual(scratch, cwd)
+                self.assertEqual(scratch.parent, cwd.parent)
+                (scratch / "WebView2").mkdir()
+                calls.append(mode)
+                if len(calls) == 1:
+                    raise subprocess.CalledProcessError(65, "synthetic")
+            with patch.object(sys, "platform", "win32"), patch.object(subprocess, "run", side_effect=run), \
+                    patch.object(build_desktop.dev_env.shutil, "rmtree", side_effect=release), \
+                    patch.object(build_desktop.dev_env.time, "sleep") as delay:
+                build_desktop.smoke(program, False, None)
+            self.assertEqual(calls, ["--native-test", "--native-test", "--self-test", "--resident-test"])
+            self.assertEqual(len(roots), 4)
+            self.assertTrue(all(not p.exists() for p in roots))
+            self.assertEqual(delay.call_count, 4)
+
+    def test_sharing_retry_is_bounded_and_other_errors_are_preserved(self):
+        for number in (32, 5):
+            error = PermissionError("locked")
+            error.winerror = number
+            with tempfile.TemporaryDirectory() as raw:
+                root = Path(raw) / "empty"
+                root.mkdir()
+                with patch.object(build_desktop.dev_env.shutil, "rmtree", side_effect=error) as remove, \
+                        patch.object(build_desktop.dev_env.time, "sleep") as delay, self.assertRaises(PermissionError):
+                    build_desktop.dev_env.remove_launch_root(root, root.lstat())
+                self.assertEqual(remove.call_count, delay.call_count + 1)
+                self.assertEqual(delay.called, number == 32)
+                self.assertLessEqual(sum(c.args[0] for c in delay.call_args_list), 5)
+
+    def test_changed_launch_root_is_never_removed(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw) / "session"
+            root.mkdir()
+            stamp = root.lstat()
+            root.rename(root.with_name("old"))
+            root.mkdir()
+            (root / "untouched").write_text("new", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                build_desktop.dev_env.remove_launch_root(root, stamp)
+            self.assertTrue((root / "untouched").exists())
+
+    def test_late_release_does_not_rescue_a_failed_launch(self):
+        with tempfile.TemporaryDirectory() as raw:
+            program = Path(raw) / "MoteShift.exe"
+            program.write_bytes(b"synthetic")
+            lock = PermissionError("locked")
+            lock.winerror = 32
+            remove = build_desktop.dev_env.shutil.rmtree
+            first = True
+            def release(root):
+                nonlocal first
+                if first:
+                    first = False
+                    raise lock
+                return remove(root)
+            with patch.object(sys, "platform", "win32"), \
+                    patch.object(build_desktop.dev_env.shutil, "rmtree", side_effect=release), \
+                    patch.object(build_desktop.dev_env.time, "sleep"), \
+                    patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("synthetic", 45)) as run, \
+                    self.assertRaises(subprocess.TimeoutExpired):
+                build_desktop.smoke(program, True, None)
+            run.assert_called_once()
+
+    def test_launch_and_cleanup_errors_are_both_reported(self):
+        for number, primary in ((32, subprocess.TimeoutExpired("synthetic", 45)),
+                                (5, subprocess.CalledProcessError(3, "synthetic"))):
+            with self.subTest(number=number), tempfile.TemporaryDirectory() as raw:
+                directory = Path(raw) / "trial"
+                directory.mkdir()
+                program = Path(raw) / "MoteShift.exe"
+                program.write_bytes(b"synthetic")
+                failure = PermissionError("cleanup failure")
+                failure.winerror = number
+                with patch.object(sys, "platform", "win32"), \
+                        patch.object(build_desktop.dev_env.tempfile, "mkdtemp", return_value=str(directory)), \
+                        patch.object(build_desktop.dev_env.shutil, "rmtree", side_effect=failure), \
+                        patch.object(build_desktop.dev_env.time, "sleep"), \
+                        patch.object(subprocess, "run", side_effect=primary) as run, \
+                        patch.object(sys, "stderr", io.StringIO()) as stderr, \
+                        self.assertRaises(type(primary)) as result:
+                    build_desktop.smoke(program, True, None)
+                self.assertIs(result.exception, primary)
+                self.assertIn("cleanup failure", stderr.getvalue())
+                run.assert_called_once()
 
     def test_both_packagers_prepare_the_copy_without_premature_launch(self):
         with tempfile.TemporaryDirectory() as raw:
