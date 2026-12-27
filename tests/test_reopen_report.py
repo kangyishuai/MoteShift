@@ -5,6 +5,7 @@ from pathlib import Path
 import unittest
 
 from tools import idle_report as report
+from tools import ordinary_report
 
 
 def fixture(light):
@@ -30,6 +31,46 @@ def fixture(light):
 
 
 class ReopenReport(unittest.TestCase):
+    def test_ordinary_window_is_counted_while_warm_and_replaced_after_idle(self):
+        rows = fixture(False)
+        for row in rows[:-1]:
+            live = row["stage"] in {"open", "closed"}
+            cycle = row["views_closed"] + (row["stage"] == "open")
+            row.update(workspace_run=(1 if cycle <= 30 else 2) if live else 0,
+                       workspace_private_bytes=4000 if live else 0,
+                       workspace_resident_bytes=4200 if live else 0,
+                       workspace_cpu_us=row["views_closed"] * 10)
+        measured = report.reopen_trial(rows, light=False, seconds=5)
+        self.assertEqual(measured["workspace_runs"], 2)
+        self.assertEqual(report.trial(rows[:-3], light=False, seconds=5)["workspace_runs"], 1)
+        for index, edit in [(0, {"workspace_run": 1}), (1, {"workspace_run": 0}),
+                            (4, {"workspace_cpu_us": 0}), (3, {"workspace_private_bytes": 0}),
+                            (5, {"workspace_resident_bytes": 6000}), (60, {"workspace_run": 2}),
+                            (-4, {"workspace_run": 1}), (-4, {"workspace_private_bytes": 142}),
+                            (-4, {"workspace_cpu_us": 25000}), (-3, {"workspace_run": 1}),
+                            (-2, {"workspace_cpu_us": False}), (-2, {"other": "unrequested"})]:
+            invalid = copy.deepcopy(rows)
+            invalid[index].update(edit)
+            with self.subTest(index=index, edit=edit), self.assertRaises(ValueError):
+                report.reopen_trial(invalid, light=False, seconds=5)
+        for index in (0, 1, -2):
+            invalid = copy.deepcopy(rows)
+            del invalid[index]["workspace_run"]
+            with self.assertRaises(ValueError):
+                report.reopen_trial(invalid, light=False, seconds=5)
+
+    def test_recorded_ordinary_pilot_covers_all_pairs_and_counts_active_hosts(self):
+        root = Path(__file__).resolve().parents[1] / "docs/verification/regular-pilot"
+        result = ordinary_report.load(root, 60, 4)
+        self.assertEqual(result["metric"], "physical-footprint")
+        for name, row in result["trials"].items():
+            self.assertEqual(row["30s_delta_mib"] <= 10, name.endswith("-regular"))
+        single, regular = (result["medians"][mode] for mode in ("single", "regular"))
+        self.assertAlmostEqual(single["30s_delta_mib"], 15.9223)
+        self.assertAlmostEqual(regular["30s_delta_mib"], 0.4219)
+        self.assertGreater(regular["open_median_mib"], single["open_median_mib"])
+        self.assertGreater(regular["post_idle_ms"], single["post_idle_ms"])
+
     def test_assembly_measurements_use_the_same_full_hidden_workload(self):
         root = Path(__file__).resolve().parents[1] / "docs" / "verification"
         for flavor in ("original", "assembled"):

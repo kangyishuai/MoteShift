@@ -1,6 +1,7 @@
 mod timing;
 use timing::{Phase, Timeout, Trace};
 
+use crate::idle::workspace;
 use crate::windows::Owned;
 use crate::{
     compact::{Outcome, Panel},
@@ -9,6 +10,8 @@ use crate::{
     session::Session,
 };
 use moteshift::storage::{Result, Store};
+use moteshift_core::residency::{Grace, Mode};
+use resident::Supervisor;
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -229,7 +232,7 @@ impl LocalSettings {
 
 enum Message {
     Menu(String),
-    Supervisor(bool),
+    Supervisor(Supervisor),
     FinishClose(u64),
     Compact(u64, u64, u64),
     Key(crate::keys::KeyEvent),
@@ -496,6 +499,10 @@ fn open_view(
                 }
                 return;
             }
+            // A retired page must not revoke a task in a later workspace.
+            let Some(ingress) = edits.upgrade() else {
+                return;
+            };
             use std::sync::atomic::Ordering::Relaxed;
             if request.body().len() <= 2048
                 && serde_json::from_str::<Value>(request.body()).is_ok_and(|r| {
@@ -512,9 +519,6 @@ fn open_view(
             if request.body().len() <= 524288
                 && let Ok(r) = serde_json::from_str::<Value>(request.body())
             {
-                let Some(ingress) = edits.upgrade() else {
-                    return;
-                };
                 if r["type"] == "draft_guard" {
                     if ingress.mark(&r) {
                         peer_stop.editor_changed();
@@ -778,8 +782,13 @@ fn verify_bridge() -> Result<()> {
             ["已有窗口", "打开轻遥", "设置 → 通用 → 退出轻遥"],
         ),
         ("unavailable", ["保留原文件", "读写权限", "不要删除"]),
+        ("single", ["单进程", "手动锁定", "偏好不会改变"]),
     ] {
-        let preview = crate::session::native(json!({"type":"startupNoticePreview","issue":issue}))?;
+        let preview = if issue == "single" {
+            resident::single_prompt(true)?
+        } else {
+            crate::session::native(json!({"type":"startupNoticePreview","issue":issue}))?
+        };
         if !preview["message"]
             .as_str()
             .is_some_and(|text| hints.iter().all(|hint| text.contains(hint)))
@@ -787,8 +796,10 @@ fn verify_bridge() -> Result<()> {
             return Err("启动问题的提示不完整");
         }
     }
-    if crate::session::native(json!({"type":"startupNoticePreview","issue":"unknown"})).is_ok() {
-        return Err("无法识别的启动提示未被拒绝");
+    for issue in ["unknown", "single"] {
+        if crate::session::native(json!({"type":"startupNoticePreview","issue":issue})).is_ok() {
+            return Err("未确认的启动提示未被拒绝");
+        }
     }
     // This process has never started an observation. A clean, idempotent
     // release must never substitute for an actual reviewed result.
@@ -956,23 +967,36 @@ pub fn launch() -> Result<()> {
         );
         return Ok(());
     }
-    let mut trial = if mode.as_deref() == Some("--cycle-test") {
+    let mut trial = if mode.as_deref() == Some("--single-cycle-test") {
         Some(crate::idle::Trial::new(std::env::args().skip(2))?)
     } else {
         None
     };
     if matches!(
         mode.as_deref(),
-        Some("--resident-test" | "--split-cycle-test")
+        Some("--resident-test" | "--split-cycle-test" | "--cycle-test")
     ) {
-        return resident::run(None, mode.as_deref());
+        let profile = if mode.as_deref() == Some("--cycle-test") {
+            Mode::Regular
+        } else {
+            Mode::Light
+        };
+        return resident::run(None, mode.as_deref(), profile);
     }
-    let worker_test = mode.as_deref() == Some("--window-test");
+    let warm_probe = mode.as_deref() == Some("--regular-window-test");
+    let worker_test = mode.as_deref() == Some("--window-test") || warm_probe;
     let testing = mode.as_deref() == Some("--self-test") || trial.is_some() || worker_test;
-    let worker = mode.as_deref() == Some("--window") || worker_test;
+    let worker = matches!(mode.as_deref(), Some("--window" | "--regular-window")) || worker_test;
+    let profile = match mode.as_deref() {
+        Some("--window" | "--window-test") => Mode::Light,
+        Some("--regular-window" | "--regular-window-test") => Mode::Regular,
+        _ => Mode::Single,
+    };
+    let mut grace = Grace::default();
     if worker && !moteshift_platform::window_owner() {
         return Err("工作区只能从本机的轻遥菜单启动");
     }
+    let mut pause_count = 0_u8;
     let mut admitted = !worker;
     let mut managed = worker;
     let mut closing = None;
@@ -988,18 +1012,21 @@ pub fn launch() -> Result<()> {
     } else {
         resident::enabled(&dir).ok()
     };
-    if !testing
-        && !worker
-        && (matches!(mode.as_deref(), Some("--light" | "--light-tray"))
-            || (mode.as_deref() != Some("--single") && light_pref == Some(true)))
-    {
-        // A previous worker can still hold local drafts after its owner exited.
+    if !testing && !worker && mode.as_deref() != Some("--single") {
+        let requested = if matches!(mode.as_deref(), Some("--light" | "--light-tray"))
+            || light_pref == Some(true)
+        {
+            Mode::Light
+        } else {
+            Mode::Regular
+        };
+        // Check for an orphaned session before starting the resident menu.
         drop(workspace);
-        return resident::run(primary, mode.as_deref());
+        return resident::run(primary, mode.as_deref(), requested);
     }
     let mut guard = Some(workspace);
     let mut initial = Session::new(Store::open(&dir)?, testing)?;
-    initial.lightweight = worker;
+    initial.residency = profile;
     initial.light_pref = light_pref;
     let device_signal = initial.inventory.changes.clone();
     let mut owned_session = Some(initial);
@@ -1008,6 +1035,7 @@ pub fn launch() -> Result<()> {
     let inspect_close = worker_test && std::env::args().nth(2).as_deref() == Some("--verify-close");
     let mut verified_closes = 0u8;
     let mut worker_ready = None;
+    let mut retention = workspace::Retention::default();
     let event_loop = EventLoopBuilder::<Message>::with_user_event().build();
     #[cfg(target_os = "macos")]
     let mut event_loop = event_loop;
@@ -1131,7 +1159,7 @@ pub fn launch() -> Result<()> {
     let started = Instant::now();
     let trace = Trace::new(mode.as_deref(), started);
     let mut timeout = Timeout::default();
-    let deadline = trial.as_ref().map_or_else(
+    let mut deadline = trial.as_ref().map_or_else(
         || started + Duration::from_secs(40),
         crate::idle::Trial::deadline,
     );
@@ -1164,6 +1192,8 @@ pub fn launch() -> Result<()> {
             primary.take();
             if testing {let _=std::fs::remove_dir_all(&dir);}
             if retire&&(!worker_test||worker_completed(generation,worker_ready,inspect_close,verified_closes)){
+                if warm_probe&&workspace::send(workspace::LEAVING,generation).is_err(){std::process::exit(1);}
+                if !testing&&resident::acknowledge_idle(pause_count).is_err(){std::process::exit(1);}
                 std::process::exit(resident::IDLE);
             }
             if testing {std::process::exit(outcome);}
@@ -1270,7 +1300,21 @@ pub fn launch() -> Result<()> {
             }
         }
         let event=match event{
-            Event::UserEvent(Message::Supervisor(true)) if worker&&!admitted=>{
+            Event::UserEvent(Message::Supervisor(Supervisor::NextTestWindow)) if warm_probe && admitted=>{
+                if grace.deadline().is_none_or(|due|Instant::now()>=due) || !retention.reuse(generation,Instant::now()) ||
+                    view.is_some()||panel.is_some()||closing.is_some(){
+                    *flow=ControlFlow::ExitWithCode(1);return;
+                }
+                grace.cancel();
+                // A valid, completed close admits one more full self-test.
+                // Never extend a deadline for callbacks of the same page.
+                deadline=Instant::now()+Duration::from_secs(40);
+                *flow=ControlFlow::WaitUntil(deadline);
+                display(&mut view,&mut generation);
+                if view.is_none(){*flow=ControlFlow::ExitWithCode(1);}
+                return;
+            }
+            Event::UserEvent(Message::Supervisor(Supervisor::Grant)) if worker&&!admitted=>{
                 if session.locked||service_gate.epoch()!=0{*flow=ControlFlow::ExitWithCode(1);return;}
                 admitted=true;
                 if opening=="compact"{
@@ -1284,12 +1328,19 @@ pub fn launch() -> Result<()> {
                 if view.is_none(){*flow=ControlFlow::ExitWithCode(1);}
                 return;
             }
-            Event::UserEvent(Message::Supervisor(false)) if worker=>{
+            Event::UserEvent(Message::Supervisor(Supervisor::Pause)) if managed&&!testing&&admitted=>{
+                // Only the normal, unlocked clean close can echo this count.
+                // A newer queued lock cannot be consumed by an older exit.
+                pause_count=pause_count.saturating_add(1);
+                Event::UserEvent(Message::Menu("lock".into()))
+            }
+            Event::UserEvent(Message::Supervisor(Supervisor::Lost)) if worker=>{
+                grace.cancel();
                 if !admitted||testing{*flow=ControlFlow::ExitWithCode(1);return;}
                 // If the coordinator exits unexpectedly keep drafts in the
                 // existing worker, which already owns the tray and session lock.
                 managed=false;
-                session.lightweight=false;
+                session.residency=Mode::Single;
                 primary=resident::guard(&dir,"resident.lock").ok();
                 if primary.is_none()&&let Some(icon)=menu.as_ref(){
                     let _=icon.set_tooltip(Some("轻遥 · 请先保存草稿，再退出并重启"));
@@ -1298,7 +1349,7 @@ pub fn launch() -> Result<()> {
             }
             Event::WindowEvent{window_id,event:WindowEvent::CloseRequested,..}
                 if view.as_ref().is_some_and(|v|v.window.id()==window_id)=>{
-                if worker_test && worker_ready!=Some(generation) {
+                if (worker_test||trial.is_some()) && worker_ready!=Some(generation) {
                     *flow=ControlFlow::ExitWithCode(1);return;
                 }
                 if hold_temporary_input(&view,session){closing=None;return;}
@@ -1334,8 +1385,24 @@ pub fn launch() -> Result<()> {
         // Decide before any close handler clears volatile state. A stopped
         // transfer, retained result or active shortcut may still need this host.
         let releasable=managed&&!media.destination_active()&&session.clean_workspace()&&!media.has_local_work()&&inbox.can_retire()&&
-            !keys.in_use()&&peer.deadline().is_none()&&pointer.deadline().is_none()&&
+            !keys.in_use()&&peer.can_retire()&&pointer.deadline().is_none()&&
             players.deadline().is_none()&&actions.deadline().is_none()&&cable.deadline().is_none();
+        if grace.deadline().is_some() {
+            // Only retire after ordinary application events have had a chance
+            // to reopen, lock or otherwise invalidate the quiet interval.
+            let quiet=releasable && view.is_none() && panel.is_none() && closing.is_none() &&
+                !matches!(event,Event::UserEvent(Message::Menu(_)|Message::Key(_)|Message::Compact(..)));
+            if matches!(event,Event::MainEventsCleared){
+                let decision=Instant::now();
+                if grace.release(generation,quiet,decision){
+                    if warm_probe&&!retention.released(generation,decision){*flow=ControlFlow::ExitWithCode(1);return;}
+                    retire=true;*flow=ControlFlow::Exit;return;
+                }
+            }else if !quiet{
+                grace.cancel();
+            }
+            if let Some(at)=grace.deadline(){*flow=ControlFlow::WaitUntil(at);}
+        }
         let wait_offer=match &event{
             Event::UserEvent(Message::Compact(_,guard,seconds)) if *seconds!=0=>Some((*seconds,*guard)),
             _=>None
@@ -1350,7 +1417,10 @@ pub fn launch() -> Result<()> {
             }
             Outcome::Close|Outcome::Interrupted=>{
                 if let Some(mut p)=panel.take(){p.cancel(&mut media,session);}
-                if releasable&&view.is_none()&&!testing{retire=true;*flow=ControlFlow::Exit;return;}
+                if releasable&&view.is_none()&&!testing &&
+                    grace.closed(profile,compact_event==Outcome::Close||profile==Mode::Light,generation,Instant::now()){
+                    retire=true;*flow=ControlFlow::Exit;return;
+                }
                 Event::MainEventsCleared
             }
             Outcome::Open(page) if !session.private_context()=>Event::UserEvent(Message::Menu(page.into())),
@@ -1413,8 +1483,8 @@ pub fn launch() -> Result<()> {
                     let stop=service_gate.clone();
                     let revoke=audio_guard.clone();
                     let cancel=barrier.clone();
-                    if resident::ready(move|accepted|{
-                        if !accepted{stop_assistant.stop();stop_status.revoke();stop_peer.revoke();stop.revoke();revoke.revoke();cancel.cancel();}
+                    if resident::ready(testing,warm_probe,move|accepted|{
+                        if matches!(accepted,Supervisor::Lost|Supervisor::Pause){stop_assistant.stop();stop_status.revoke();stop_peer.revoke();stop.revoke();revoke.revoke();cancel.cancel();}
                         let _=sender.send_event(Message::Supervisor(accepted));
                     }).is_err(){*flow=ControlFlow::ExitWithCode(1);}
                     return;
@@ -1493,12 +1563,28 @@ pub fn launch() -> Result<()> {
                 }
                 session.end_view();
                 view.take();
-                if releasable{retire=true;*flow=ControlFlow::Exit;return;}
+                if let Some(t)=trial.as_mut() {
+                    if t.close(Instant::now()).is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
+                    if let Some(tick)=t.next(){*flow=ControlFlow::WaitUntil(tick);}
+                    return;
+                }
+                let closed_at=Instant::now();
+                if grace.closed(profile,releasable,generation,closed_at){
+                    retire=true;*flow=ControlFlow::Exit;return;
+                }
+                if warm_probe && !(inspect_close&&verified_closes<2) {
+                    if let Some(due)=grace.deadline()
+                        &&retention.close(generation,closed_at)
+                        &&workspace::send(workspace::CLOSED,generation).is_ok(){
+                        *flow=ControlFlow::WaitUntil(due);
+                    }else{*flow=ControlFlow::ExitWithCode(1);}
+                    return;
+                }
                 if inspect_close&&verified_closes<2{
                     let intact=if verified_closes==0{
                         session.scratch=="last synthetic edit"&&!session.locked
                     }else{session.locked};
-                    if !intact{*flow=ControlFlow::ExitWithCode(1);return;}
+                    if !intact||grace.deadline().is_some(){*flow=ControlFlow::ExitWithCode(1);return;}
                     if session.locked&&session.tray_unlock().is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
                     session.clear_draft();
                     verified_closes+=1;
@@ -1510,6 +1596,7 @@ pub fn launch() -> Result<()> {
             }
             #[cfg(target_os = "macos")]
             Event::Reopen { .. } if !testing => {
+                grace.cancel();
                 if panel.as_ref().is_some_and(Panel::standby_panel)&&let Some(mut p)=panel.take(){p.cancel(&mut media,session);}
                 display(&mut view, &mut generation);
                 if view.is_some(){panel.take();}else if let Some(p)=panel.as_mut(){p.warn();}
@@ -1669,14 +1756,9 @@ pub fn launch() -> Result<()> {
                         tell(&view,warning);
                     }
                     if ready {
-                        if let Some(t)=trial.as_mut(){
-                            if t.sample("open").is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
-                            media.stop(session,true);session.end_view();view.take();inbox.end();
-                            if t.close(Instant::now()).is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
-                            if let Some(tick)=t.next(){*flow=ControlFlow::WaitUntil(tick);}
-                            return;
-                        }
-                        if worker_test{
+                        if worker_test || trial.is_some(){
+                            if trial.as_ref().is_some_and(|t|t.sample("open").is_err()){*flow=ControlFlow::ExitWithCode(1);return;}
+                            if warm_probe && !(inspect_close&&verified_closes<2) && workspace::send(workspace::OPEN,epoch).is_err(){*flow=ControlFlow::ExitWithCode(1);return;}
                             if worker_ready==Some(epoch){*flow=ControlFlow::ExitWithCode(1);return;}
                             worker_ready=Some(epoch);
                             closing=Some(epoch);
@@ -2430,7 +2512,7 @@ pub fn launch() -> Result<()> {
         }
         if !testing
             && !matches!(flow, ControlFlow::ExitWithCode(_))
-            && let Some(until) = peer.deadline().into_iter().chain(inbox.deadline()).chain(media.deadline()).chain(media.playback_tick()).chain(media.stream_tick()).chain(keys.deadline()).chain(keys.counts_deadline()).chain(actions.deadline()).chain(players.deadline()).chain(pointer.deadline()).chain(cable.deadline()).min()
+            && let Some(until) = peer.deadline().into_iter().chain(inbox.deadline()).chain(media.deadline()).chain(media.playback_tick()).chain(media.stream_tick()).chain(keys.deadline()).chain(keys.counts_deadline()).chain(actions.deadline()).chain(players.deadline()).chain(pointer.deadline()).chain(cable.deadline()).chain(grace.deadline()).min()
         {
             *flow = ControlFlow::WaitUntil(until);
         }

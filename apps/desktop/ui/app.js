@@ -390,10 +390,12 @@ function voice(){
 }
 function residentSetting(){
     const next=state.nextLight;
-    const label=state.light?'轻量常驻':'普通常驻';
-    const note=typeof next!=='boolean'?'启动标记无法识别。保持普通常驻，不覆盖原文件。':
-        next!==state.light?'完全退出轻遥后再打开，将使用'+(next?'轻量':'普通')+'常驻。':
-        '轻量模式在工作区空闲时释放窗口进程。再次打开时会多等一会儿。';
+    const label=state.single?'单进程运行':state.light?'轻量常驻':'普通常驻';
+    const note=typeof next!=='boolean'?'启动标记无法识别，请核对设置。原文件已保留。':
+        next!==state.light||state.single?'完全退出后正常打开，将使用'+(next?'轻量':'普通')+'常驻。':
+        (state.light?'空闲时立即释放工作区进程。下次打开会多等一会儿。':
+            '空闲时保留工作区进程 3 秒，方便马上返回。之后仅保留菜单栏或托盘。')+
+        '有草稿、录音片段或已启用的快捷键时会保留工作区。';
     return '<section id="residentSetting" class="panel"><div class="spread"><h2>关窗后</h2>'+badge(label)+'</div>'+
       '<p class="small">'+h(note)+'</p>'+
       (typeof next==='boolean'?'<div class="actions end">'+btn('residence',next?'下次用普通模式':'下次用轻量模式','','chip',state.private?'disabled':'')+'</div>':'')+

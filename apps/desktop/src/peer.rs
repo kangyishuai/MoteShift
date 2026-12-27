@@ -451,6 +451,20 @@ impl Peer {
         }
     }
 
+    // A lost receipt is kept in memory. A close must not create what
+    // looks like a fresh, unchecked first transfer on the next opening.
+    pub fn can_retire(&self) -> bool {
+        use moteshift_core::draft::outbox::Outcome;
+        self.deadline().is_none()
+            && !self.sending
+            && !self.pair_unconfirmed
+            && !self.mark.unconfirmed()
+            && !matches!(
+                self.outbox.last(),
+                Some((_, Outcome::Sending | Outcome::Unknown))
+            )
+    }
+
     pub fn deadline(&self) -> Option<Instant> {
         [
             self.gate.as_ref().map(Switch::expires),
@@ -1419,6 +1433,31 @@ mod tests {
             token: "once".into(),
         }
     }
+    #[test]
+    fn repeated_close_keeps_an_unknown_receipt_until_a_checked_handoff() -> Result<()> {
+        use moteshift_core::draft::outbox::Outcome;
+        let mut p = Peer::default();
+        assert!(p.can_retire());
+        let turn = p.outbox.preview().ok_or("review")?;
+        assert!(p.outbox.submit(turn, false));
+        assert!(!p.can_retire());
+        for _ in 0..2 {
+            p.stop(true);
+            assert!(p.deadline().is_none() && !p.can_retire());
+            assert!(!p.outbox.settle(turn, Outcome::Stored));
+        }
+        let unchecked = p.outbox.preview().ok_or("unchecked")?;
+        assert!(!p.outbox.submit(unchecked, false) && !p.can_retire());
+        let checked = p.outbox.preview().ok_or("checked")?;
+        assert!(p.outbox.submit(checked, true));
+        assert!(p.outbox.settle(checked, Outcome::Stored));
+        assert!(p.can_retire());
+        p.pair_unconfirmed = true;
+        p.stop(true);
+        assert!(!p.can_retire());
+        Ok(())
+    }
+
     #[test]
     fn lost_focus_clears_an_older_inbox_but_a_full_inbox_can_keep_it() {
         for (focused, stopped) in [(false, false), (true, true), (true, false)] {

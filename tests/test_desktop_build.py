@@ -397,11 +397,21 @@ class PackageIntegrityTests(unittest.TestCase):
                 build_desktop.verify_copy(self.archive, self.win, self.original, True)
             self.assertEqual(build_desktop.inventory(self.win), self.original)
 
-    def cycle_rows(self, light: bool):
+    def cycle_rows(self, light: bool, *, single: bool = False):
         name = "light" if light else "regular"
         fixture = Path(__file__).resolve().parents[1] / f"docs/verification/reopen-{name}.jsonl"
         # Reuse the checked-in counter shape, not an actual Windows result.
-        return fixture.read_bytes().replace(b"physical-footprint", b"private-commit")
+        raw = fixture.read_bytes().replace(b"physical-footprint", b"private-commit")
+        if light or single:
+            return raw
+        rows = build_desktop.idle_report.decode(raw)
+        for row in rows[:-1]:
+            live = row["stage"] in {"open", "closed"}
+            cycle = row["views_closed"] + (row["stage"] == "open")
+            row.update(workspace_run=(1 if cycle <= 30 else 2) if live else 0,
+                       workspace_private_bytes=int(live), workspace_resident_bytes=int(live),
+                       workspace_cpu_us=0)
+        return b"".join(json.dumps(row).encode() + b"\n" for row in rows)
 
     def test_opt_in_trials_only_launch_the_unpacked_copy_in_an_empty_directory(self):
         self.write()
@@ -427,13 +437,58 @@ class PackageIntegrityTests(unittest.TestCase):
         self.assertEqual(set(data), {"regular", "light"})
         self.assertEqual(data["regular"][-1]["views_closed"], 31)
 
+    @staticmethod
+    def trace(count=3):
+        return b"".join(f"Offline IPC step {n}\r\n".encode() for _ in range(31) for n in range(1, count + 1))
+
+    def test_matched_work_alternates_and_refuses_a_different_page_sequence(self):
+        self.write()
+        for mismatch in (None, "short", "gap", "wrong-mode", "empty"):
+            order = []
+            def run(exe, mode, *args, **opts):
+                self.assertEqual(opts["stderr"], subprocess.PIPE)
+                self.assertEqual(opts["stdin"], subprocess.DEVNULL)
+                self.assertNotEqual(exe, self.program)
+                self.assertTrue(mode in {"--single-cycle-test", "--cycle-test"})
+                self.assertEqual(args, ("10", "--reopen"))
+                order.append(mode)
+                corrupt = mismatch if len(order) == 2 else None
+                err = self.trace(2 if corrupt == "short" else 3)
+                if corrupt == "gap":
+                    err = err.replace(b"step 2", b"step 1", 1)
+                if corrupt == "empty":
+                    err = b""
+                data = self.cycle_rows(False, single=mode == "--single-cycle-test" or corrupt == "wrong-mode")
+                return Mock(stdout=data, stderr=err)
+            with self.subTest(mismatch=mismatch), patch("builtins.print"), patch.object(build_desktop, "smoke"), \
+                    patch.object(build_desktop, "checked", side_effect=run):
+                def verify():
+                    return build_desktop.verify_copy(self.archive, self.win, self.original, True,
+                                                     reopen_after=10, ordinary_pairs=2)
+                if mismatch:
+                    self.assertRaises(ValueError, verify)
+                    self.assertEqual(len(order), 2)
+                else:
+                    trials = verify()
+                    self.assertEqual(order, ["--single-cycle-test", "--cycle-test",
+                                             "--cycle-test", "--single-cycle-test"])
+                    report = build_desktop.ordinary_report
+                    self.assertEqual(report.compare(trials, 2, 10)["metric"], "private-commit")
+                    self.assertRaises(ValueError, report.compare, trials, 1, 10)
+                    trials["01-regular"] = trials["01-single"]
+                    self.assertRaises(ValueError, report.compare, trials, 2, 10)
+        for count in (0, -1, True, 17, 1.5):
+            self.assertRaises(ValueError, build_desktop.ordinary_report.schedule, count)
+
     def test_missing_private_or_wrong_platform_rows_reject_the_pair(self):
         self.write()
         good = self.cycle_rows(False)
         second = self.cycle_rows(True)
         duplicate = second.replace(b'{"cpu_us"', b'{"cpu_us":2,"cpu_us"', 1)
         self.assertNotEqual(duplicate, second)
+        legacy = (Path(__file__).resolve().parents[1] / "docs/verification/reopen-regular.jsonl").read_bytes()
         for first, last, total in [
+            (legacy.replace(b"physical-footprint", b"private-commit"), second, 1),
             (b"", second, 1), (b"random", second, 1), (second, good, 1),
             (good.replace(b"private-commit", b"physical-footprint"), second, 1),
             (good, duplicate, 2), (good, second.replace(b'{"cpu_us"', b'{"detail":"extra","cpu_us"', 1), 2),
@@ -594,13 +649,14 @@ class PackageIntegrityTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         self.assertFalse(self.archive.exists())
 
-    def retained(self, before, after, cycles=False, before_delivery=None):
+    def retained(self, before, after, cycles=False, before_delivery=None, pairs=None):
         expected = before or "local-" + "d" * 12
         def simulate(*cmd, **kwargs):
             if cmd == ("rustc", "-vV"):
                 return Mock(stdout="host: x86_64-pc-windows-msvc\n")
-            if cycles and cmd[1] in ("--cycle-test", "--split-cycle-test"):
-                return Mock(stdout=self.cycle_rows(cmd[1] == "--split-cycle-test"))
+            if cycles and cmd[1] in ("--cycle-test", "--split-cycle-test", "--single-cycle-test"):
+                return Mock(stdout=self.cycle_rows(cmd[1] == "--split-cycle-test", single=cmd[1] == "--single-cycle-test"),
+                            stderr=self.trace())
             self.assertEqual(cmd[:2], ("cargo", "build"))
             self.assertEqual(kwargs["build_source"], expected)
             record = {"executable": str(self.program), "target": {"name": "moteshift-desktop"}}
@@ -622,6 +678,8 @@ class PackageIntegrityTests(unittest.TestCase):
         args = ["build_desktop.py", "--debug"]
         if cycles:
             args.extend(("--reopen-after", "10"))
+        if pairs is not None:
+            args.extend(("--ordinary-pairs", str(pairs)))
         with patch.object(build_desktop, "ROOT", self.root), patch.object(sys, "platform", "win32"), \
                 patch.object(sys, "argv", args), patch.object(build_desktop, "checkout", side_effect=commits()), \
                 patch.object(build_desktop.secrets, "token_hex", return_value="d" * 12), \
@@ -650,6 +708,20 @@ class PackageIntegrityTests(unittest.TestCase):
         r = build_desktop.idle_report
         summary = r.compare_reopens(r.load(logs / "regular.jsonl"), r.load(logs / "light.jsonl"), 10)
         self.assertEqual(summary["light"]["reopen"]["total_closes"], 31)
+
+    def test_matched_reports_recompute_and_reject_additional_data(self):
+        with patch("builtins.print"):
+            self.retained("a" * 40, "a" * 40, cycles=True, pairs=2)
+        folder = next((self.root / "outputs/builds/windows-x64").iterdir())
+        logs = folder / "reopen"
+        report = build_desktop.ordinary_report
+        values = report.load(logs, 10, 2)
+        self.assertRaises(ValueError, report.load, logs, 10, 3)
+        self.assertEqual(list(values["trials"]), ["01-single", "01-regular", "02-regular", "02-single"])
+        self.assertEqual(values["medians"]["regular"], values["trials"]["02-regular"])
+        self.assertRaises(ValueError, report.load, logs, 30)
+        (logs / "other").write_bytes(b"unrelated")
+        self.assertRaises(ValueError, report.load, logs, 10)
 
     def test_retained_reopen_does_not_collide_with_the_same_build(self):
         saved = self.program.read_bytes()

@@ -3,6 +3,7 @@ use moteshift::config::Preferences;
 use moteshift::storage::{Result, Store};
 use moteshift::text;
 use moteshift_core::agent::Evidence;
+use moteshift_core::residency::Mode;
 use serde_json::{Value, json};
 
 pub fn native(request: Value) -> Result<Value> {
@@ -160,7 +161,7 @@ pub struct Session {
     correction: Option<Correction>,
     pub testing: bool,
     pub monitored: bool,
-    pub lightweight: bool,
+    pub residency: Mode,
     pub light_pref: Option<bool>,
 }
 
@@ -187,7 +188,7 @@ impl Session {
             testing,
             monitored: false,
             inventory: crate::inventory::Inventory::default(),
-            lightweight: false,
+            residency: Mode::Single,
             light_pref: Some(false),
         })
     }
@@ -357,7 +358,7 @@ impl Session {
             "blocked":pending,"edit":if masked_view{"0".into()}else{self.edit.to_string()},"undo":self.undo.is_some()&&!masked_view&&!self.no_retention(),"draft":if masked_view {""}else{&self.scratch},
             "inventory":self.inventory.generation().to_string(),"locked":masked_view,"private":self.no_retention(),"enforced":self.listed(),"platform":std::env::consts::OS,
             "build":if masked_view || self.no_retention() { Value::Null } else { crate::build_info::current() },
-            "version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"light":self.lightweight,"nextLight":self.light_pref,"capture":!self.testing,"readAloud":!self.testing}),
+            "version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"light":self.residency==Mode::Light,"single":self.residency==Mode::Single,"nextLight":self.light_pref,"capture":!self.testing,"readAloud":!self.testing}),
         )
     }
 
@@ -730,7 +731,7 @@ impl Session {
                     return Err("请先预览并确认本次摘要");
                 }
                 let status = self.call(json!({"type":"device"}))?;
-                let info = json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"light":self.lightweight,"nextLight":self.light_pref,
+                let info = json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"monitored":self.monitored,"light":self.residency==Mode::Light,"nextLight":self.light_pref,
                     "permissions":{"computer_mic":status["microphone"].as_bool(),
                         "bluetooth":status["bluetooth"].as_bool(),"accessibility":status["accessibility"].as_bool()},
                     "os":std::env::consts::OS,"architecture":std::env::consts::ARCH,

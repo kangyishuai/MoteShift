@@ -336,14 +336,21 @@ JsonObject dispatch(JsonObject const& request,Emitter callback,PermitCheck check
     if(kind==L"linkEntry")return mote_link_check::prompt(request);
     if(kind==L"startupNotice"||kind==L"startupNoticePreview"){
         const auto issue=request.GetNamedString(L"issue");
-        if(request.Size()!=2||(issue!=L"occupied"&&issue!=L"unavailable"))return error(L"启动提示无效");
-        const wchar_t *message=issue==L"occupied"?
+        const bool single=issue==L"single";
+        if(request.Size()!=2||(!single&&issue!=L"occupied"&&issue!=L"unavailable"))return error(L"启动提示无效");
+        const wchar_t *message=single?L"常驻菜单或工作区未能就绪。可以只在本次用单进程打开，关窗后占用可能较高。若会话保护不可用，请手动锁定。启动偏好不会改变。本次用单进程打开吗？":issue==L"occupied"?
             L"工作区正被占用。请切回已有窗口，或从系统托盘选择「打开轻遥」。在「设置 → 通用」核对当前版本。\n\n如需换版本，请先保存草稿，再选「设置 → 通用 → 退出轻遥」，然后打开需要的那一份。":
             L"无法打开本机工作区。请保留原文件，检查当前账户对工作区的读写权限。不要删除数据或锁文件。";
+        if((single||kind==L"startupNotice")&&!check())return error(L"启动提示已失效");
         if(kind==L"startupNoticePreview"){
             JsonObject preview;put(preview,L"message",message);return preview;
         }
-        if(!check())return error(L"启动提示已失效");
+        if(single){
+            const auto choice=MessageBoxW(nullptr,message,L"轻遥未能常驻",MB_YESNO|MB_DEFBUTTON2|MB_ICONINFORMATION);
+            JsonObject reply;
+            reply.SetNamedValue(L"single",JsonValue::CreateBooleanValue(choice==IDYES));
+            return reply;
+        }
         return MessageBoxW(nullptr,message,L"这份轻遥未能打开",MB_OK|MB_ICONINFORMATION)?
             done():error(L"无法显示启动提示");
     }

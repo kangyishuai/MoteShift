@@ -20,6 +20,7 @@ import dev
 import dev_env
 import icon
 import idle_report
+import ordinary_report
 from release import file_hash
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -233,9 +234,16 @@ def validate_wait(seconds: int | None) -> None:
 
 
 def verify_copy(archive: Path, app: Path, expected: dict[str, tuple[int, str]], debug: bool,
-                source: str | None = None, reopen_after: int | None = None) -> dict[str, list[dict]]:
-    """Unpack into a new path. Keep counters only for two complete, unchanged trials."""
+                source: str | None = None, reopen_after: int | None = None,
+                ordinary_pairs: int | None = None) -> dict[str, list[dict]]:
+    """Keep counters only after all planned runs on the unchanged unpacked copy."""
     validate_wait(reopen_after)
+    if ordinary_pairs is not None:
+        plan = ordinary_report.schedule(ordinary_pairs)
+        if reopen_after is None:
+            raise ValueError("An ordinary comparison needs an idle period")
+    else:
+        plan = [("regular", "--cycle-test"), ("light", "--split-cycle-test")]
     digest = file_hash(archive)
     check_contents(archive, expected)
     with tempfile.TemporaryDirectory(prefix="mote check ", dir=archive.parent.parent) as raw:
@@ -259,16 +267,28 @@ def verify_copy(archive: Path, app: Path, expected: dict[str, tuple[int, str]], 
         if reopen_after is None:
             return {}
         trials = {}
-        for name, mode in (("regular", "--cycle-test"), ("light", "--split-cycle-test")):
+        expected_steps = None
+        for name, mode in plan:
+            if ordinary_pairs is not None:
+                print("Hidden comparison", name, flush=True)
             # Worker diagnostics stay separate from product counters. Only run
             # the just-verified copy, never an executable path supplied by a user.
             with dev_env.desktop_launch("mote cycles ") as (cwd, env):
                 run = checked(program.resolve(strict=True), mode, str(reopen_after), "--reopen",
                               cwd=cwd, launch_env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, timeout=reopen_after + 1260)
+                              stderr=subprocess.PIPE if ordinary_pairs is not None else subprocess.DEVNULL,
+                              timeout=reopen_after + 1260)
             intact()
             rows = idle_report.decode(run.stdout)
             result = idle_report.reopen_trial(rows, light=name == "light", seconds=reopen_after)
+            if (mode == "--cycle-test") != (result.get("workspace_runs") == 2):
+                raise ValueError("Unexpected ordinary workspace accounting")
+            if ordinary_pairs is not None:
+                width = ordinary_report.steps(run.stderr)
+                if expected_steps is not None and width != expected_steps:
+                    raise ValueError("Different self-test workloads")
+                expected_steps = width
+                print("Verified steps per page", width, flush=True)
             if result["metric"] != ("physical-footprint" if copy.name == MAC else "private-commit"):
                 raise ValueError("Unexpected memory measure for the development host")
             trials[name] = rows
@@ -276,7 +296,8 @@ def verify_copy(archive: Path, app: Path, expected: dict[str, tuple[int, str]], 
 
 
 def package(app: Path, archive: Path, debug: bool, source: str | None = None,
-            reopen_after: int | None = None) -> tuple[dict, str, dict[str, list[dict]]]:
+            reopen_after: int | None = None,
+            ordinary_pairs: int | None = None) -> tuple[dict, str, dict[str, list[dict]]]:
     validate_wait(reopen_after)
     expected = inventory(app)
     check_binary(app, debug)
@@ -289,7 +310,7 @@ def package(app: Path, archive: Path, debug: bool, source: str | None = None,
         for name in sorted(expected):
             stream.write(app.parent / name, name)
     digest = file_hash(archive)
-    trials = verify_copy(archive, app, expected, debug, source, reopen_after)
+    trials = verify_copy(archive, app, expected, debug, source, reopen_after, ordinary_pairs)
     if inventory(app) != expected or file_hash(archive) != digest:
         raise ValueError("Program changed while packaging")
     return expected, digest, trials
@@ -322,7 +343,13 @@ def main() -> int:
     parser.add_argument("--verify-only", action="store_true", help="exercise ZIP delivery in temporary storage, then discard")
     parser.add_argument("--reopen-after", type=int, metavar="SECONDS",
                         help="also test 30 hidden cycles, wait, then reopen once per mode on the unpacked program")
+    parser.add_argument("--ordinary-pairs", type=int, metavar="N",
+                        help="compare single-process and regular modes in alternating order, 60 s idle unless specified")
     args = parser.parse_args()
+    if args.ordinary_pairs is not None:
+        ordinary_report.schedule(args.ordinary_pairs)
+        if args.reopen_after is None:
+            args.reopen_after = 60
     validate_wait(args.reopen_after)
     if sys.platform not in {"darwin", "win32"}:
         raise ValueError("Build on macOS arm64 or Windows x64")
@@ -371,17 +398,20 @@ def main() -> int:
             final = base / stem
             if final.exists() or final.is_symlink():
                 raise ValueError(f"Already built. Kept the previous folder intact: {final}")
-        expected, digest, trials = package(app, archive, args.debug, source, args.reopen_after)
+        expected, digest, trials = package(app, archive, args.debug, source, args.reopen_after, args.ordinary_pairs)
         if expected[program.relative_to(staged).as_posix()][1] != built:
             raise ValueError("Packaged program differs from the selected build")
         files = {staged / "SHA256SUMS": f"{digest}  {archive.name}\n".encode("utf-8")}
         report = None
         if args.reopen_after is not None:
-            report = idle_report.compare_reopens(trials["regular"], trials["light"], args.reopen_after)
+            if args.ordinary_pairs is not None:
+                report = ordinary_report.compare(trials, args.ordinary_pairs, args.reopen_after)
+            else:
+                report = idle_report.compare_reopens(trials["regular"], trials["light"], args.reopen_after)
             if base is not None:
                 evidence = staged / "reopen"
                 evidence.mkdir()
-                for name in ("regular", "light"):
+                for name in trials:
                     text = "".join(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n"
                                    for row in trials[name])
                     files[evidence / f"{name}.jsonl"] = text.encode("utf-8")
