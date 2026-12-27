@@ -286,7 +286,7 @@ def verify_copy(archive: Path, app: Path, expected: dict[str, tuple[int, str]], 
             if ordinary_pairs is not None:
                 width = ordinary_report.steps(run.stderr)
                 if expected_steps is not None and width != expected_steps:
-                    raise ValueError("Different self-test workloads")
+                    raise ValueError(f"Different self-test workloads first_width={expected_steps} width={width}")
                 expected_steps = width
                 print("Verified steps per page", width, flush=True)
             if result["metric"] != ("physical-footprint" if copy.name == MAC else "private-commit"):
