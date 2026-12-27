@@ -726,6 +726,10 @@ async function checkLocalView(){
     testTaskBoard(check,list);
     testLinkedTasks(check,list);
     testPermissionCounts(check,list);
+    // The board DOM checks are complete. Don't leave a synthetic assistant
+    // page receiving focus events while unrelated IPC checks are in flight.
+    // All of the direct task requests below still go through the host.
+    page='home';render();
     const key=taskKey(list.items[0]);
     const sampleDsh={id:'a',provider:'dsh',dsh:{until:performance.now()+3000,info:{updated:null}}};
     check(dshLine(sampleDsh).includes('运行状态未知')&&dshLine(sampleDsh,true).includes('更新时间 未知'),'dsh-saved');
@@ -744,6 +748,9 @@ async function checkLocalView(){
     once.click();once.click();
     await new Promise(resolve=>setTimeout(resolve,20));
     check(acceptedTwice===1&&!dom.dialog.open,'dialog-only-once');
+    const beforeBlur=seq;
+    window.dispatchEvent(new Event('blur'));
+    check(page==='home'&&seq===beforeBlur,'retired-board-on-blur');
     for(const keyName of ['task_view_forms','task_answer','task_approve'])await denied(keyName,{...key,identity:'old',confirmed:true});
     await denied('task_interrupt',{...key,confirmed:true,token:'old'});
     for(const action of ['status','probe','queue','check','turn','forms','permissions','claude_status','dsh_list'])await denied('task_prepare',{...key,action});

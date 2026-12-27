@@ -1,4 +1,4 @@
-"""Synthetic clocks only. The 31st close must be observed, never inferred."""
+"""Synthetic clocks and sanitized measurements. Require the 31st close."""
 
 import copy
 from pathlib import Path
@@ -58,6 +58,61 @@ class ReopenReport(unittest.TestCase):
             del invalid[index]["workspace_run"]
             with self.assertRaises(ValueError):
                 report.reopen_trial(invalid, light=False, seconds=5)
+
+    def test_page_mismatch_reports_the_position_without_echoing_a_log(self):
+        line = b"Offline IPC step "
+        first = line + b"1\r\n"
+        page = first + line + b"2\r\n" + line + b"3\r\n"
+        secret = b"fixture marker not for display"
+        self.assertEqual(ordinary_report.steps((page + secret + b"\r\n") * 31), 3)
+        for trace, expected in [
+            (page * 30, "pages=30"),
+            (page * 32, "pages=32"),
+            (b"", "pages=0"),
+            (page * 8 + first + line + b"3\n" + page * 22, "page=9 expected=2 observed=3"),
+            (page * 30 + first + line + b"2\r\n", "page=31 first_width=3 width=2"),
+            (page * 4 + page + line + b"4\n" + page * 26, "page=5 first_width=3 width=4"),
+            (page * 13 + first + line + secret + b"\n", "page=14 expected=2 malformed"),
+            (page * 13 + first + secret + line + b"2\n", "page=14 expected=2 malformed"),
+            (page * 13 + first + line + b"02\n", "page=14 expected=2 malformed"),
+            (page * 13 + first + line + b"1" * 5000, "page=14 expected=2 malformed"),
+        ]:
+            with self.subTest(reason=expected), self.assertRaises(ValueError) as result:
+                ordinary_report.steps(trace)
+            self.assertIn(expected, str(result.exception))
+            self.assertNotIn(secret.decode(), str(result.exception))
+
+    def test_same_mac_program_accounts_for_all_windows_and_the_cold_start_tradeoff(self):
+        root = Path(__file__).resolve().parents[1] / "docs/verification/regular-mac-3fff2c6ad822"
+        result = ordinary_report.load(root, 60, 8)
+        self.assertEqual(result["metric"], "physical-footprint")
+        for pair in range(1, 9):
+            before, after = (result["trials"][f"{pair:02d}-{mode}"] for mode in ("single", "regular"))
+            self.assertGreater(before["30s_delta_mib"], 10)
+            self.assertLess(after["30s_delta_mib"], 0.27)
+            self.assertGreater(after["open_median_mib"], before["open_median_mib"])
+            self.assertGreater(after["post_idle_ms"], before["post_idle_ms"])
+        before, after = (result["medians"][mode] for mode in ("single", "regular"))
+        self.assertAlmostEqual(before["30s_delta_mib"], 15.9065)
+        self.assertAlmostEqual(after["30s_delta_mib"], 0.21095)
+        self.assertAlmostEqual(before["30s_private_mib"] - after["30s_private_mib"], 18.5941)
+
+    def test_fresh_windows_batch_keeps_the_negative_delta_and_all_valid_pairs(self):
+        root = Path(__file__).resolve().parents[1] / "docs/verification/regular-windows-3fff2c6ad822"
+        result = ordinary_report.load(root, 60, 4)
+        self.assertEqual(result["metric"], "private-commit")
+        for name, row in result["trials"].items():
+            if name.endswith("-regular"):
+                self.assertLess(row["30s_delta_mib"], 0.43)
+                self.assertLess(row["60s_single_core_pct"], 0.16)
+            else:
+                self.assertGreater(row["30s_delta_mib"], 10)
+        self.assertAlmostEqual(result["trials"]["01-regular"]["30s_delta_mib"], -0.0625)
+        before, after = (result["medians"][mode] for mode in ("single", "regular"))
+        self.assertAlmostEqual(before["30s_delta_mib"], 37.8594)
+        self.assertAlmostEqual(after["30s_delta_mib"], 0.42385)
+        self.assertGreater(after["open_median_mib"], before["open_median_mib"])
+        self.assertGreater(after["5s_single_core_pct"], after["60s_single_core_pct"])
 
     def test_recorded_ordinary_pilot_covers_all_pairs_and_counts_active_hosts(self):
         root = Path(__file__).resolve().parents[1] / "docs/verification/regular-pilot"

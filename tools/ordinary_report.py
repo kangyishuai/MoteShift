@@ -26,12 +26,32 @@ def schedule(pairs: int) -> list[tuple[str, str]]:
 
 def steps(trace: bytes) -> int:
     """Count a complete, uninterrupted 1..N sequence per hidden page. Discard stderr."""
-    tokens = [line for line in trace.splitlines() if line.startswith(b"Offline IPC step")]
-    width, remainder = divmod(len(tokens), idle.CYCLES + 1)
-    if remainder or not width or any(line != f"Offline IPC step {i % width + 1}".encode("ascii")
-                                      for i, line in enumerate(tokens)):
-        raise ValueError("Incomplete page self-test sequence")
-    return width
+    problem = "Incomplete page self-test sequence"
+    widths = []
+    count = 0
+    for line in trace.splitlines():
+        if b"Offline IPC step" not in line:
+            continue
+        # Only bounded, canonical numeric positions may be reported. In
+        # particular, never include a malformed line or nearby stderr.
+        match = re.fullmatch(rb"Offline IPC step ([1-9][0-9]{0,7})", line)
+        if not match:
+            raise ValueError(f"{problem} page={len(widths) + 1} expected={count + 1} malformed")
+        n = int(match[1])
+        if n == 1 and count:
+            widths.append(count)
+            count = 0
+        if n != count + 1:
+            raise ValueError(f"{problem} page={len(widths) + 1} expected={count + 1} observed={n}")
+        count = n
+    if count:
+        widths.append(count)
+    if len(widths) != idle.CYCLES + 1:
+        raise ValueError(f"{problem} pages={len(widths)}")
+    for page, width in enumerate(widths, 1):
+        if width != widths[0]:
+            raise ValueError(f"{problem} page={page} first_width={widths[0]} width={width}")
+    return widths[0]
 
 
 def metrics(rows: list[dict], mode: str, seconds: int) -> tuple[str, dict]:
