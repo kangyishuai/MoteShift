@@ -3,6 +3,8 @@ let checkRun=null,checkSerial=0,shortcut='off',releaseBlocked=false,practiceRele
 const keyOrder=['up','down','left','right','ok','back','home','menu','voice','volumeUp','volumeDown','tv'];
 const osKeys=()=>state.platform==='macos'?'Control + Shift + ':'Ctrl + Shift + ';
 function keySettings(){
+    if(shortcut==='uncertain')return '<section class="panel stack"><h2>快捷键未确认释放</h2>'+
+        '<p>请先处理草稿，再完全退出轻遥。关窗后仍会保留工作区，本次不能再登记快捷键。</p></section>';
     const on=shortcut!=='off';
     return '<section class="panel stack"><div class="spread"><h2>本次运行的快捷键</h2>'+badge(on?'已注册':'未开启',on?'good':'')+'</div>'+
         '<p class="small">只注册两组实体键盘组合键。松开唤起键打开主页，按下急停键停止当前操作。退出后自动释放。</p>'+
@@ -548,12 +550,22 @@ function keyActions(){return {
         }
     },
     shortcuts:()=>{
+        if(shortcut==='uncertain')throw Error('快捷键未确认释放，请完全退出轻遥');
         const next=shortcut!=='off'?'off':$('#wakeKey').value;
         const body=next==='off'?'注销打开轻遥和急停两组快捷键。':
             osKeys()+next+' 打开主页，'+osKeys()+'F8 急停。注册后其他应用可能无法再使用这些组合。唤起时只在本机核对来源应用，用于专属键位及私密清单判断。';
         confirmDialog('本次运行的快捷键','<p>'+h(body)+'</p>',next==='off'?'停用':'确认注册',async()=>{
-            const out=await api('shortcut_save',{confirmed:true,value:next});
-            shortcut=out.value;render();notify(next==='off'?'已注销快捷键':'本次运行有效');
+            try{
+                const out=await api('shortcut_save',{confirmed:true,value:next});
+                shortcut=out.value;render();notify(next==='off'?'已注销快捷键':'本次运行有效');
+            }catch(error){
+                const status=await api('shortcut_state').catch(()=>null);
+                if(status?.value==='uncertain'){
+                    shortcut='uncertain';
+                    if(!state.locked&&!state.private)render();
+                }
+                throw error;
+            }
         });
     }
 };}

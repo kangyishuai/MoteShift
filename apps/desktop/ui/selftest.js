@@ -258,6 +258,11 @@ async function checkLocalView(){
     await denied('service_probe',{service:service.id,confirmed:true,revision:state.revision});
     dismiss();tab='general';
     check((await api('shortcut_state')).value==='off','idle-hotkey');
+    const priorShortcut=shortcut;
+    shortcut='uncertain';
+    const blockedShortcut=keySettings();
+    shortcut=priorShortcut;
+    check(blockedShortcut.includes('未确认释放')&&!blockedShortcut.includes('<button'),'shortcut-stop-unknown');
     await denied('shortcut_save',{value:'M',confirmed:true});
     await denied('practice_start',{confirmed:true});
     await denied('practice_report',{run:3,epoch:'other',revision:state.revision});
@@ -2254,6 +2259,16 @@ async function checkPromptBridge(check,denied){
 async function checkPreferenceReplies(check,denied){
     const old=state,read={revision:state.revision,editorView:state.editorView};
     const toLight={...read,before:false,enabled:true,confirmed:true};
+    for(const [light,single,label,detail] of [
+        [false,false,'普通常驻','3 秒'],[true,false,'轻量常驻','立即释放'],
+        [false,true,'单进程运行','完全退出后']
+    ]){
+        state={...old,single,light,nextLight:light};
+        const displayed=residentSetting();
+        check(displayed.includes(label)&&displayed.includes(detail)&&
+            (single||displayed.includes('草稿')),'resident-description');
+    }
+    state=old;
     for(const change of [{confirmed:false},{editorView:'0'},{revision:read.revision+1},{before:true},{enabled:false}]){
         await denied('resident_save',{...toLight,...change});
     }

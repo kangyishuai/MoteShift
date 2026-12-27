@@ -1,12 +1,13 @@
 //! Optional local measurement in an isolated, hidden application. No tray,
 //! input registration, microphone, assistant or LAN action is enabled here.
-//! Host process only. Browser helper processes must be measured separately.
+//! Count our own hosts only. External web helpers are outside the sample.
+pub(crate) mod workspace;
 use crate::session::native;
 use moteshift::storage::Result;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-const OPENINGS: u8 = 30;
+pub(crate) const OPENINGS: u8 = 30;
 const CHECKPOINTS: [u64; 7] = [5, 30, 60, 600, 3600, 28800, 86400];
 #[derive(Debug, PartialEq, Eq)]
 pub enum Step {
@@ -52,6 +53,7 @@ pub struct Trial {
     last_close: Option<Instant>,
     next: Option<Instant>,
     reopens: Option<Reopens>,
+    workspace: Option<workspace::Accounting>,
 }
 impl Trial {
     pub fn new(mut args: impl Iterator<Item = String>) -> Result<Self> {
@@ -75,8 +77,28 @@ impl Trial {
             last_close: None,
             next: None,
             reopens,
+            workspace: None,
         })
     }
+    pub fn include_workspace(&mut self) {
+        self.workspace = Some(workspace::Accounting::default());
+    }
+    pub fn observe(&mut self, data: workspace::Usage) -> Result<()> {
+        self.workspace
+            .as_mut()
+            .ok_or("本轮未登记窗口")?
+            .observe(data)
+    }
+    pub fn exited(&mut self, last: workspace::Usage) -> Result<()> {
+        self.workspace
+            .as_mut()
+            .ok_or("本轮未登记窗口")?
+            .exited(last)
+    }
+    pub fn closed_count(&self) -> u8 {
+        self.closed
+    }
+
     pub fn deadline(&self) -> Instant {
         self.began + Duration::from_secs(self.until + 1200)
     }
@@ -90,6 +112,9 @@ impl Trial {
             .all(|k| result[k].as_u64().is_some())
         {
             return Err("无法测量本进程");
+        }
+        if let Some(account) = &self.workspace {
+            account.combine(stage, self.closed, &mut result)?;
         }
         result["host_only"] = json!(true);
         result["stage"] = json!(stage);
@@ -134,11 +159,6 @@ impl Trial {
                 return Err("缺少开窗测量");
             }
             self.sample("closed")?;
-            println!(
-                "{}",
-                json!({"stage":"reopened","views_closed":self.closed,
-                "host_only":true,"intervals_us":trace.intervals})
-            );
             self.next = Some(now);
             return Ok(());
         }
@@ -157,6 +177,17 @@ impl Trial {
             return self.opening(now);
         }
         if self.closed > OPENINGS {
+            // Publish completion only once the second workspace really
+            // exited. A partial stdout from a failed exit cannot pass.
+            let trace = self.reopens.as_ref().ok_or("缺少重开时钟")?;
+            if self.workspace.as_ref().is_some_and(|v| !v.finished()) {
+                return Err("未确认重开后的工作区退出");
+            }
+            println!(
+                "{}",
+                json!({"stage":"reopened","views_closed":self.closed,
+                "host_only":true,"intervals_us":trace.intervals})
+            );
             self.next = None;
             return Ok(Step::Done);
         }

@@ -13,6 +13,7 @@ pub mod input;
 pub mod live;
 pub mod peer;
 pub mod practice;
+pub mod residency;
 pub mod soundcheck;
 pub mod standby;
 pub mod tap;

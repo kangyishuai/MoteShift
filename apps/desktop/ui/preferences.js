@@ -81,7 +81,7 @@ function chooseResidence(){
     if(savingResidence||state.private||state.locked||typeof state.nextLight!=='boolean')throw Error('请稍后重新核对启动方式');
     const s=prefStamp(),before=state.nextLight;
     confirmDialog(!before?'下次开启轻量常驻':'下次恢复普通常驻',
-      '<p>'+(!before?'空白工作区关闭后只保留菜单栏或托盘。未处理的草稿、录音片段、快捷键或操作仍会让工作区留在内存。':'工作区和托盘由同一个进程管理。关窗后仍可从托盘返回。')+'</p>'+
+      '<p>'+(!before?'空白工作区关闭后只保留菜单栏或托盘。未处理的草稿、录音片段、快捷键或操作仍会让工作区留在内存。':'关窗后保留工作区进程 3 秒，方便马上返回。仍然空闲时会释放进程，保留菜单栏或托盘。草稿、录音片段和已启用的快捷键会保留。')+'</p>'+
       '<p class="small">只修改这台电脑上的启动方式。完全退出并重新打开后才生效，不更改开机登录项。</p>','保存启动方式',()=>storeResidence(s,before));
 }
 // Compare the JSON sent to the host. Object order is immaterial (including

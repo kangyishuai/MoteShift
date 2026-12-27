@@ -1,12 +1,14 @@
-//! Optional resident menu. A window worker owns all live state and all device
-//! operations. Only a fixed destination and the exit status cross this boundary.
+//! A window worker owns all live state and device operations. Only the
+//! fixed destination, approval, lock requests and exit acknowledgement
+//! cross the live boundary.
 //! No listener, user-supplied command, clipboard or persisted draft is involved.
 use crate::{
     desktop,
-    idle::{Step, Trial},
+    idle::{OPENINGS, Step, Trial, workspace::Usage},
     session::native,
 };
 use moteshift::storage::{Exclusive, Result};
+use moteshift_core::residency::Mode;
 use serde_json::json;
 use std::io::{Read, Write};
 use std::sync::mpsc::{self, Sender};
@@ -21,10 +23,18 @@ use std::{
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 
+mod probe;
+
 pub const IDLE: i32 = 42;
 const FLAG: &str = "light-menu-v1";
-const NOT_READY: &str = "轻遥 · 工作区未就绪。请先解锁重试，或用 --single 启动。";
-const DEFAULT: &str = "轻遥 · 轻量常驻";
+const NOT_READY: &str = "轻遥 · 请解锁后重试。用 --single 启动前请先完全退出轻遥。";
+fn tooltip(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Light => "轻遥 · 轻量常驻",
+        Mode::Regular => "轻遥 · 普通常驻",
+        Mode::Single => "轻遥 · 本机",
+    }
+}
 
 const OCCUPIED: &str = "工作区正被占用，请切回原窗口或从菜单栏、托盘打开轻遥";
 
@@ -65,6 +75,19 @@ pub(super) fn startup_notice(issue: &'static str) {
         let input = json!({"type":"startupNotice","issue":issue});
         let _ = moteshift_platform::guarded(&input.to_string(), || true);
     }
+}
+
+pub(super) fn single_prompt(preview: bool) -> Result<serde_json::Value> {
+    // This thread already owns the native callback. The check applies only
+    // to displaying this fixed prompt, never to a restart by itself.
+    let kind = if preview {
+        "startupNoticePreview"
+    } else {
+        "startupNotice"
+    };
+    let raw =
+        moteshift_platform::guarded(&json!({"type":kind,"issue":"single"}).to_string(), || true)?;
+    serde_json::from_str(&raw).map_err(|_| "未确认单进程启动")
 }
 
 pub fn guard(dir: &Path, name: &str) -> Result<Exclusive> {
@@ -130,10 +153,59 @@ pub fn page(id: &str) -> bool {
     )
 }
 
+#[derive(Clone, Copy)]
+enum Worker {
+    Window(Mode),
+    VerifyClose,
+    SplitTrial,
+    RegularTrial(u8),
+    VerifyRegular,
+}
+
+impl Worker {
+    fn command(self, cmd: &mut Command, destination: &str) {
+        match self {
+            Self::Window(Mode::Regular) => cmd.args(["--regular-window", destination]),
+            Self::Window(_) => cmd.args(["--window", destination]),
+            Self::VerifyClose => cmd.args(["--window-test", "--verify-close"]),
+            Self::SplitTrial => cmd.arg("--window-test"),
+            Self::RegularTrial(_) => cmd.arg("--regular-window-test"),
+            Self::VerifyRegular => cmd.args(["--regular-window-test", "--verify-close"]),
+        };
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Supervisor {
+    Grant,
+    NextTestWindow,
+    Pause,
+    Lost,
+}
+
+impl Supervisor {
+    fn after_grant(byte: u8, test: bool, repeating: bool) -> Option<Self> {
+        match (byte, test, repeating) {
+            (b'L', false, false) => Some(Self::Pause),
+            (b'N', true, true) => Some(Self::NextTestWindow),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Exit {
+    code: Option<i32>,
+    usage: Option<Usage>,
+    handled: u8,
+}
+
 enum Notice {
-    Prepared(Sender<bool>),
+    Prepared(Sender<bool>, Option<Sender<()>>),
     Choose(String),
-    Finished(Option<i32>),
+    Opened(Usage),
+    Closed(Usage, Option<Sender<()>>),
+    Finished(Exit),
     Safety,
 }
 
@@ -170,27 +242,35 @@ impl Binary {
         let digest = fingerprint(&path)?;
         Ok(Self { path, digest })
     }
-    fn run(
-        &self,
-        destination: &str,
-        test: bool,
-        proxy: &EventLoopProxy<Notice>,
-    ) -> Result<Option<i32>> {
-        if !page(destination)
-            || self.path.is_symlink()
-            || fingerprint(&self.path)?.as_ref() != self.digest.as_ref()
+    fn unchanged(&self) -> bool {
+        !self.path.is_symlink()
+            && fingerprint(&self.path).is_ok_and(|d| d.as_ref() == self.digest.as_ref())
+    }
+
+    // Only after a direct user choice, with no approved worker or locks
+    // remaining. The new foreground host must pass its own startup checks.
+    fn offer_single(&self) {
+        if single_prompt(false).is_ok_and(|r| r == json!({"single":true}))
+            && self.unchanged()
+            && Command::new(&self.path)
+                .arg("--single")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
         {
+            std::process::exit(0);
+        }
+    }
+
+    fn run(&self, destination: &str, role: Worker, proxy: &EventLoopProxy<Notice>) -> Result<Exit> {
+        if !page(destination) || !self.unchanged() {
             return Err("程序或入口已变化，请先退出轻遥再重新启动");
         }
         let mut cmd = Command::new(&self.path);
-        if test {
-            cmd.arg("--window-test");
-            if std::env::args().nth(1).as_deref() == Some("--resident-test") {
-                cmd.arg("--verify-close");
-            }
-        } else {
-            cmd.args(["--window", destination]);
-        }
+        role.command(&mut cmd, destination);
+        let test = !matches!(role, Worker::Window(_));
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -201,7 +281,8 @@ impl Binary {
             })
             .spawn()
             .map_err(|_| "工作区启动失败")?;
-        let approval = (|| -> Result<std::process::ChildStdin> {
+        let (relay, pauses) = mpsc::channel();
+        let approval = (|| -> Result<(std::process::ChildStdin, std::process::ChildStdout)> {
             let mut reader = child.stdout.take().ok_or("缺少启动回执")?;
             let mut writer = child.stdin.take().ok_or("缺少启动通道")?;
             let (ready, read) = mpsc::channel();
@@ -209,37 +290,73 @@ impl Binary {
                 .name("window-ready".into())
                 .spawn(move || {
                     let mut byte = [0];
-                    let _ = ready.send(reader.read_exact(&mut byte).is_ok() && byte == *b"R");
+                    if reader.read_exact(&mut byte).is_ok() && byte == *b"R" {
+                        let _ = ready.send(reader);
+                    }
                 })
                 .map_err(|_| "无法检查工作区")?;
-            if read.recv_timeout(Duration::from_secs(25)) != Ok(true) {
-                return Err("工作区未就绪");
-            }
+            let reader = read
+                .recv_timeout(Duration::from_secs(25))
+                .map_err(|_| "工作区未就绪")?;
             let (tx, rx) = mpsc::channel();
             proxy
-                .send_event(Notice::Prepared(tx))
+                .send_event(Notice::Prepared(tx, (!test).then_some(relay)))
                 .map_err(|_| "托盘已停止")?;
             if rx.recv_timeout(Duration::from_secs(8)) != Ok(true) {
                 return Err("启动已停止");
             }
             writer.write_all(b"G").map_err(|_| "无法唤起工作区")?;
-            Ok(writer)
+            Ok((writer, reader))
         })();
-        let Ok(permit) = approval else {
+        let Ok((mut permit, mut reader)) = approval else {
             // No approval has been granted, so there can be no user work to lose.
             let _ = child.kill();
             let _ = child.wait();
             return Err("工作区未通过启动核对");
         };
-        let result = child.wait().map_err(|_| "无法读取工作区状态")?;
-        drop(permit);
-        Ok(result.code())
+        if test {
+            return probe::finish(child, permit, reader, role, proxy);
+        }
+        // Separate from the UI and the process waiter. These requests can
+        // only lock the worker. Losing the stream also locks the worker.
+        let _ = std::thread::Builder::new()
+            .name("window-pause".into())
+            .spawn(move || {
+                for () in pauses {
+                    if permit.write_all(b"L").is_err() {
+                        break;
+                    }
+                }
+            });
+        let code = child.wait().map_err(|_| "无法读取工作区状态")?.code();
+        let mut handled = [0];
+        if code == Some(IDLE) && reader.read_exact(&mut handled).is_err() {
+            return Err("工作区未确认交还");
+        }
+        Ok(Exit {
+            code,
+            usage: None,
+            handled: handled[0],
+        })
     }
 }
 
-/// Tell the coordinator our listeners are ready. No blocking reads on the UI
-/// thread. EOF during ownership is a lock request, never permission to quit.
-pub fn ready(notify: impl Fn(bool) + Send + 'static) -> Result<()> {
+/// Send only the number of coordinator locks processed by this worker.
+pub fn acknowledge_idle(handled: u8) -> Result<()> {
+    let mut output = std::io::stdout().lock();
+    output
+        .write_all(&[handled])
+        .and_then(|_| output.flush())
+        .map_err(|_| "不能确认交还工作区")
+}
+
+/// No blocking reads on the UI thread. EOF during ownership is a lock
+/// request, never permission to quit.
+pub fn ready(
+    test: bool,
+    repeating_test: bool,
+    notify: impl Fn(Supervisor) + Send + 'static,
+) -> Result<()> {
     std::thread::Builder::new()
         .name("window-owner".into())
         .spawn(move || {
@@ -252,12 +369,17 @@ pub fn ready(notify: impl Fn(bool) + Send + 'static) -> Result<()> {
                 || input.read_exact(&mut data).is_err()
                 || data != *b"G"
             {
-                notify(false);
+                notify(Supervisor::Lost);
                 return;
             }
-            notify(true);
-            let _ = input.read_exact(&mut data);
-            notify(false);
+            notify(Supervisor::Grant);
+            while input.read_exact(&mut data).is_ok() {
+                let Some(event) = Supervisor::after_grant(data[0], test, repeating_test) else {
+                    break;
+                };
+                notify(event);
+            }
+            notify(Supervisor::Lost);
         })
         .map(|_| ())
         .map_err(|_| "无法核对启动许可")
@@ -266,14 +388,14 @@ pub fn ready(notify: impl Fn(bool) + Send + 'static) -> Result<()> {
 fn spawn(
     binary: Arc<Binary>,
     selection: String,
-    test: bool,
+    role: Worker,
     proxy: Arc<EventLoopProxy<Notice>>,
 ) -> Result<()> {
     std::thread::Builder::new()
         .name("window-exit".into())
         .spawn(move || {
-            let status = binary.run(&selection, test, &proxy).unwrap_or(None);
-            let _ = proxy.send_event(Notice::Finished(status));
+            let exit = binary.run(&selection, role, &proxy).unwrap_or_default();
+            let _ = proxy.send_event(Notice::Finished(exit));
         })
         .map_err(|_| "无法启动工作区")?;
     Ok(())
@@ -285,13 +407,19 @@ struct Policy {
     granted: bool,
     cancelled: bool,
     locked: bool,
+    relay: Option<Sender<()>>,
+    pauses: u8,
 }
 impl Policy {
+    fn may_offer_single(&self, first_foreground: bool) -> bool {
+        first_foreground && !self.locked && !self.granted && !self.cancelled
+    }
     fn start(&mut self, destination: &str) -> bool {
         if self.active || self.locked || !page(destination) {
             return false;
         }
         self.active = true;
+        self.pauses = 0;
         self.cancelled = false;
         self.granted = false;
         true
@@ -302,25 +430,45 @@ impl Policy {
             self.cancelled = true;
         }
     }
-    fn grant(&mut self) -> bool {
-        if !self.active || self.locked || self.cancelled || self.granted {
+    // A pause belongs to this worker only. A missing acknowledgement,
+    // count overflow or another pause during handover keeps the menu locked.
+    fn pause(&mut self) {
+        self.interrupt();
+        if self.granted && self.pauses < u8::MAX {
+            self.pauses = if self.relay.as_ref().is_some_and(|tx| tx.send(()).is_ok()) {
+                self.pauses + 1
+            } else {
+                u8::MAX
+            };
+        }
+    }
+    fn grant(&mut self, handoff: impl FnOnce() -> bool) -> bool {
+        if !self.active || self.locked || self.cancelled || self.granted || !handoff() {
             return false;
         }
         self.granted = true;
         true
     }
-    fn finish(&mut self, result: Option<i32>) -> bool {
+    fn finish(&mut self, result: Option<i32>, handled: u8) -> bool {
         if !self.active {
             return false;
         }
         self.active = false;
+        self.relay.take();
         let granted = std::mem::take(&mut self.granted);
         if !granted {
             self.locked = true;
             return false;
         }
         match result {
-            Some(IDLE) => false,
+            Some(IDLE) => {
+                if self.pauses != 0 && self.pauses != u8::MAX && handled == self.pauses {
+                    self.locked = false;
+                } else if handled != 0 || self.pauses != 0 {
+                    self.locked = true;
+                }
+                false
+            }
             Some(0) => true,
             _ => {
                 self.locked = true;
@@ -333,12 +481,17 @@ impl Policy {
 /// Hidden test paths never create a tray item or register power notifications.
 /// An exited worker must return IDLE to enable another launch. A clean quit
 /// ends both processes. A crash requires a local unlock, never auto-relaunch.
-pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
-    let mut trial = if mode == Some("--split-cycle-test") {
+pub fn run(lock: Option<Exclusive>, mode: Option<&str>, profile: Mode) -> Result<()> {
+    let mut trial = if matches!(mode, Some("--cycle-test" | "--split-cycle-test")) {
         Some(Trial::new(std::env::args().skip(2))?)
     } else {
         None
     };
+    let mut warm_test = mode == Some("--cycle-test");
+    if warm_test && let Some(t) = &mut trial {
+        t.include_workspace();
+    }
+    let mut next_window: Option<Sender<()>> = None;
     let testing = trial.is_some() || mode == Some("--resident-test");
     let deadline = trial.as_ref().map_or_else(
         || Instant::now() + std::time::Duration::from_secs(60),
@@ -372,6 +525,8 @@ pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
     let mut outcome = 1;
     let mut monitored = false;
     let tray_only = matches!(mode, Some("--light-tray" | "--tray"));
+    let mut first_foreground = mode.is_none() && profile == Mode::Regular;
+    let mut offer_single = false;
     event_loop.run(move |event, _, flow| {
         *flow = if testing {
             ControlFlow::WaitUntil(trial.as_ref().and_then(Trial::next).unwrap_or(deadline))
@@ -387,6 +542,9 @@ pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
             if testing {
                 std::process::exit(outcome);
             }
+            if offer_single {
+                binary.offer_single();
+            }
             return;
         }
         if testing && Instant::now() >= deadline {
@@ -394,22 +552,40 @@ pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
             return;
         }
         let mut open = None;
+        // An idle checkpoint is valid only after the workspace has actually
+        // exited. In particular, wait for the 31st worker acknowledgement too.
         if let Some(t) = trial.as_mut() {
-            match t.advance(Instant::now()) {
-                Ok(Step::Open) => open = Some("home".to_owned()),
-                Ok(Step::Wait) => {
-                    if let Some(tick) = t.next() {
-                        *flow = ControlFlow::WaitUntil(tick);
+            if warm_test && policy.active && t.closed_count() >= OPENINGS {
+                *flow = ControlFlow::WaitUntil(deadline);
+            } else {
+                match t.advance(Instant::now()) {
+                    Ok(Step::Open) if warm_test && t.closed_count() < OPENINGS => {
+                        let ok = policy.granted
+                            && next_window.take().is_some_and(|tx| tx.send(()).is_ok());
+                        *flow = if ok {
+                            ControlFlow::WaitUntil(deadline)
+                        } else {
+                            ControlFlow::ExitWithCode(1)
+                        };
+                        if !ok {
+                            return;
+                        }
                     }
-                }
-                Ok(Step::Done) => {
-                    outcome = 0;
-                    *flow = ControlFlow::Exit;
-                    return;
-                }
-                Err(_) => {
-                    *flow = ControlFlow::ExitWithCode(1);
-                    return;
+                    Ok(Step::Open) => open = Some("home".to_owned()),
+                    Ok(Step::Wait) => {
+                        if let Some(tick) = t.next() {
+                            *flow = ControlFlow::WaitUntil(tick);
+                        }
+                    }
+                    Ok(Step::Done) => {
+                        outcome = 0;
+                        *flow = ControlFlow::Exit;
+                        return;
+                    }
+                    Err(_) => {
+                        *flow = ControlFlow::ExitWithCode(1);
+                        return;
+                    }
                 }
             }
         }
@@ -421,12 +597,14 @@ pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
                         let _ = channel.send_event(Notice::Choose(id));
                     })
                     .ok();
-                    if tray.is_none() {
+                    monitored = tray.is_some()
+                        && native(json!({"type":"watchPower","on":true}))
+                            .is_ok_and(|r| r["ok"] == true);
+                    if tray.is_none() || (!monitored && first_foreground) {
+                        offer_single = policy.may_offer_single(first_foreground);
                         *flow = ControlFlow::ExitWithCode(1);
                         return;
                     }
-                    monitored = native(json!({"type":"watchPower","on":true}))
-                        .is_ok_and(|r| r["ok"] == true);
                 }
                 if let Some(t) = &trial
                     && t.sample("baseline").is_err()
@@ -438,21 +616,72 @@ pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
                     open = Some("home".into());
                 }
             }
-            Event::UserEvent(Notice::Prepared(reply)) => {
-                let allow = policy.grant()
-                    && tray
-                        .as_ref()
-                        .is_none_or(|icon| icon.set_visible(false).is_ok());
-                if !allow {
-                    policy.interrupt();
-                }
-                let _ = reply.send(allow);
+            #[cfg(target_os = "macos")]
+            Event::Reopen { .. } if !testing && !policy.active => {
+                open = Some("home".into());
             }
-            Event::UserEvent(Notice::Finished(code)) => {
+            Event::UserEvent(Notice::Prepared(reply, relay)) => {
+                // Failures before permission remain recoverable, but a
+                // power or user interruption must still block recovery.
+                let allow = policy.grant(|| {
+                    tray.as_ref()
+                        .is_none_or(|icon| icon.set_visible(false).is_ok())
+                });
+                if reply.send(allow).is_err() && allow {
+                    policy.granted = false;
+                } else if allow {
+                    policy.relay = relay;
+                }
+            }
+            Event::UserEvent(Notice::Opened(sample)) if warm_test => {
+                if !policy.granted
+                    || next_window.is_some()
+                    || trial
+                        .as_mut()
+                        .is_some_and(|t| t.observe(sample).and_then(|_| t.sample("open")).is_err())
+                {
+                    *flow = ControlFlow::ExitWithCode(1);
+                    return;
+                }
+            }
+            Event::UserEvent(Notice::Closed(sample, next)) if warm_test => {
+                if !policy.granted || next_window.is_some() {
+                    *flow = ControlFlow::ExitWithCode(1);
+                    return;
+                }
+                if let Some(t) = &mut trial {
+                    if t.observe(sample)
+                        .and_then(|_| t.close(Instant::now()))
+                        .is_err()
+                    {
+                        *flow = ControlFlow::ExitWithCode(1);
+                        return;
+                    }
+                    next_window = next;
+                    if t.closed_count() < OPENINGS {
+                        *flow = ControlFlow::WaitUntil(t.next().unwrap_or(deadline));
+                    }
+                } else if let Some(tx) = next
+                    && tx.send(()).is_err()
+                {
+                    *flow = ControlFlow::ExitWithCode(1);
+                }
+            }
+            Event::UserEvent(Notice::Finished(Exit {
+                code,
+                usage,
+                handled,
+            })) => {
                 if !policy.active {
                     return;
                 }
-                if policy.finish(code) {
+                if policy.may_offer_single(first_foreground) {
+                    offer_single = true;
+                    *flow = ControlFlow::ExitWithCode(1);
+                    return;
+                }
+                first_foreground = false;
+                if policy.finish(code, handled) {
                     *flow = if testing {
                         ControlFlow::ExitWithCode(1)
                     } else {
@@ -461,18 +690,25 @@ pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
                     return;
                 }
                 if testing {
-                    if code != Some(IDLE) {
+                    if code != Some(IDLE) || usage.is_some() != warm_test || next_window.is_some() {
                         *flow = ControlFlow::ExitWithCode(1);
                         return;
                     }
                     if let Some(t) = trial.as_mut() {
-                        if t.close(Instant::now()).is_err() {
+                        let recorded = match usage {
+                            Some(last) => t.exited(last),
+                            None => t.close(Instant::now()),
+                        };
+                        if recorded.is_err() {
                             *flow = ControlFlow::ExitWithCode(1);
                             return;
                         }
                         if let Some(tick) = t.next() {
                             *flow = ControlFlow::WaitUntil(tick);
                         }
+                    } else if !warm_test {
+                        warm_test = true;
+                        open = Some("home".to_owned());
                     } else {
                         println!("MoteShift resident self-test: isolated worker closed cleanly");
                         outcome = 0;
@@ -487,7 +723,11 @@ pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
                     if !monitored {
                         policy.locked = true;
                     }
-                    let _ = icon.set_tooltip(Some(if policy.locked { NOT_READY } else { DEFAULT }));
+                    let _ = icon.set_tooltip(Some(if policy.locked {
+                        NOT_READY
+                    } else {
+                        tooltip(profile)
+                    }));
                     if icon.set_visible(true).is_err() {
                         *flow = ControlFlow::ExitWithCode(1);
                         return;
@@ -495,7 +735,7 @@ pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
                 }
             }
             Event::UserEvent(Notice::Safety) => {
-                policy.interrupt();
+                policy.pause();
                 if let Some(icon) = &tray {
                     let _ = icon.set_tooltip(Some("轻遥 · 会话已锁定"));
                 }
@@ -515,7 +755,7 @@ pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
                     let _ = icon.set_tooltip(Some(if policy.locked {
                         "轻遥 · 请从托盘解除口袋锁"
                     } else {
-                        DEFAULT
+                        tooltip(profile)
                     }));
                 }
             }
@@ -523,9 +763,19 @@ pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
         }
         if let Some(destination) = open
             && policy.start(&destination)
-            && spawn(binary.clone(), destination, testing, proxy.clone()).is_err()
         {
-            let _ = proxy.send_event(Notice::Finished(None));
+            let role = match (testing, warm_test, &trial) {
+                (false, _, _) => Worker::Window(profile),
+                (true, false, None) => Worker::VerifyClose,
+                (true, false, Some(_)) => Worker::SplitTrial,
+                (true, true, None) => Worker::VerifyRegular,
+                (true, true, Some(t)) => {
+                    Worker::RegularTrial(if t.closed_count() == 0 { OPENINGS } else { 1 })
+                }
+            };
+            if spawn(binary.clone(), destination, role, proxy.clone()).is_err() {
+                let _ = proxy.send_event(Notice::Finished(Exit::default()));
+            }
         }
     })
 }
@@ -534,23 +784,92 @@ pub fn run(lock: Option<Exclusive>, mode: Option<&str>) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn post_approval_live_pipe_only_locks_and_synthetic_pipe_only_reopens() {
+        for (test, repeating, allowed) in [
+            (false, false, vec![(b'L', Supervisor::Pause)]),
+            (false, true, vec![]),
+            (true, false, vec![]),
+            (true, true, vec![(b'N', Supervisor::NextTestWindow)]),
+        ] {
+            let accepted = (0..=u8::MAX)
+                .filter_map(|byte| {
+                    Supervisor::after_grant(byte, test, repeating).map(|event| (byte, event))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(accepted, allowed);
+        }
+    }
+    #[test]
+    fn a_failed_tray_handoff_is_not_an_approval_or_a_session_lock() {
+        let mut p = Policy::default();
+        assert!(p.start("home"));
+        assert!(!p.grant(|| false));
+        assert!(!p.granted && !p.locked && p.may_offer_single(true));
+        p.pause();
+        assert!(!p.may_offer_single(true));
+        assert!(!p.grant(|| panic!("already interrupted")));
+        assert!(!p.finish(None, 0) && p.locked);
+    }
+
+    #[test]
+    fn recovery_is_only_an_option_before_first_foreground_approval() {
+        let mut p = Policy::default();
+        assert!(p.may_offer_single(true) && !p.may_offer_single(false));
+        assert!(p.start("home") && p.may_offer_single(true));
+        p.interrupt();
+        assert!(!p.may_offer_single(true));
+        p.locked = false;
+        assert!(!p.may_offer_single(true));
+        let mut active = Policy::default();
+        assert!(active.start("home") && active.grant(|| true) && !active.may_offer_single(true));
+    }
+
+    #[test]
+    fn an_unlocked_worker_cannot_clear_a_later_pause() -> Result<()> {
+        for (pauses, handled, allow) in [
+            (1, 1, true),
+            (2, 2, true),
+            (2, 1, false),
+            (1, 0, false),
+            (1, 2, false),
+            (255, 255, false),
+        ] {
+            let (relay, rx) = mpsc::channel();
+            let mut p = Policy::default();
+            assert!(p.start("home") && p.grant(|| true));
+            p.relay = Some(relay);
+            for _ in 0..pauses {
+                p.pause();
+                rx.try_recv().map_err(|_| "missing pause")?;
+                assert!(p.locked && !p.start("home"));
+            }
+            assert!(!p.finish(Some(IDLE), handled));
+            assert_eq!(p.start("home"), allow);
+        }
+        let mut p = Policy::default();
+        assert!(p.start("home") && p.grant(|| true));
+        p.pause();
+        assert!(!p.finish(Some(IDLE), 1) && !p.start("home"));
+        Ok(())
+    }
+    #[test]
     fn no_duplicate_worker_no_relaunch_on_crash_or_lock() {
         let mut p = Policy::default();
         assert!(!p.start("voice_start"));
         assert!(p.start("voice"));
         assert!(!p.start("agents"));
-        assert!(p.grant());
-        assert!(!p.grant());
-        assert!(!p.finish(None));
+        assert!(p.grant(|| true));
+        assert!(!p.grant(|| true));
+        assert!(!p.finish(None, 0));
         assert!(!p.start("home"));
         p.locked = false;
         assert!(p.start("home"));
         p.interrupt();
-        assert!(!p.grant());
-        assert!(!p.finish(Some(IDLE)));
+        assert!(!p.grant(|| true));
+        assert!(!p.finish(Some(IDLE), 0));
         assert!(!p.start("home"));
         p.locked = false;
-        assert!(p.start("compact") && p.grant() && p.finish(Some(0)));
+        assert!(p.start("compact") && p.grant(|| true) && p.finish(Some(0), 0));
     }
     #[test]
     fn failed_start_keeps_the_owner_and_releases_only_its_own_locks_before_notice() -> Result<()> {
@@ -582,6 +901,9 @@ mod tests {
                 "--resident-test",
                 "--cycle-test",
                 "--split-cycle-test",
+                "--single-cycle-test",
+                "--regular-window-test",
+                "--regular-window",
                 "--window-test",
                 "--window",
                 "--tray",

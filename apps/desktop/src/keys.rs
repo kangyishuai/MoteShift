@@ -204,6 +204,7 @@ pub struct Keys {
     open_code: Arc<AtomicU64>,
     press: Option<Press>,
     release_uncertain: bool,
+    shortcut_uncertain: bool,
     context: Option<Value>,
 }
 
@@ -296,7 +297,10 @@ impl Keys {
         self.observer.as_ref().is_some_and(|o| o.run == run)
     }
     pub fn in_use(&self) -> bool {
-        self.enabled.is_some() || self.release_uncertain || self.observer.is_some()
+        self.enabled.is_some()
+            || self.shortcut_uncertain
+            || self.release_uncertain
+            || self.observer.is_some()
     }
     pub fn deadline(&self) -> Option<Instant> {
         self.observer
@@ -360,7 +364,18 @@ impl Keys {
         }
     }
 
+    fn confirm_shortcuts(&mut self, released: bool) -> Result<()> {
+        // Practice and system hotkeys have unrelated registrations. An
+        // uncertain hotkey release can only be cleared by actually exiting.
+        self.shortcut_uncertain |= !released;
+        if self.shortcut_uncertain {
+            return Err("快捷键未确认释放，请退出轻遥");
+        }
+        Ok(())
+    }
+
     fn shortcuts(&mut self, s: &Session, letter: &str) -> Result<()> {
+        self.confirm_shortcuts(true)?;
         if letter == "off" {
             return self.disable();
         }
@@ -388,7 +403,7 @@ impl Keys {
         if manager.register(panic).is_err() {
             if manager.unregister(open).is_err() {
                 self.system = None;
-                return Err("快捷键未确认释放，请退出轻遥");
+                return self.confirm_shortcuts(false);
             }
             return Err("急停快捷键已占用，未启用本组快捷键");
         }
@@ -408,16 +423,14 @@ impl Keys {
         self.revision.store(0, Ordering::Release);
         self.open_code.store(0, Ordering::Release);
         self.press = None;
-        if let Some(binding) = self.enabled.take()
-            && let Some(manager) = self.system.take()
-        {
-            let open = manager.unregister(binding.open);
-            let panic = manager.unregister(binding.panic);
-            if open.is_err() || panic.is_err() {
-                return Err("未确认释放，请退出轻遥");
-            }
-        }
-        Ok(())
+        let released = self.enabled.take().is_none_or(|binding| {
+            self.system.take().is_some_and(|manager| {
+                let open = manager.unregister(binding.open);
+                let panic = manager.unregister(binding.panic);
+                open.is_ok() && panic.is_ok()
+            })
+        });
+        self.confirm_shortcuts(released)
     }
 
     pub fn purge_counts(&mut self) {
@@ -674,6 +687,7 @@ impl Keys {
         }
         let value = match kind {
             "key_profile" => self.profile(),
+            "shortcut_state" if self.shortcut_uncertain => json!({"value":"uncertain"}),
             "shortcut_state" => {
                 json!({"value":self.enabled.as_ref().map(|v|v.letter.as_str()).unwrap_or("off")})
             }
@@ -814,6 +828,19 @@ pub(crate) fn sample_report(s: &Session) -> Result<KeyReport> {
 mod tests {
     use super::*;
     use moteshift::storage::Store;
+    #[test]
+    fn uncertain_hotkeys_are_neither_a_fresh_start_nor_an_idle_workspace() {
+        let mut keys = Keys::default();
+        assert!(!keys.in_use() && keys.disable().is_ok());
+        assert!(keys.confirm_shortcuts(false).is_err());
+        for _ in 0..2 {
+            keys.purge_counts();
+            assert!(!keys.release_uncertain);
+            assert!(keys.in_use() && keys.disable().is_err());
+            assert!(keys.confirm_shortcuts(true).is_err());
+        }
+        assert!(keys.in_use());
+    }
     #[test]
     fn only_an_explicit_start_admits_practice_and_failure_text_is_fixed() {
         assert_eq!(practice_ready(Ok(json!({"ok":true}))), Ok(()));

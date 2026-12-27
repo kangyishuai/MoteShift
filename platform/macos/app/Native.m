@@ -396,17 +396,23 @@ static NSDictionary *dispatchMessage(NSDictionary *r,PermitCheck check) {
     NSString *cmd=r[@"type"];
     if([cmd isEqual:@"startupNotice"]||[cmd isEqual:@"startupNoticePreview"]){
         BOOL occupied=[r[@"issue"] isEqual:@"occupied"];
-        if(r.count!=2||(!occupied&&![r[@"issue"] isEqual:@"unavailable"]))return fail(@"启动提示无效");
-        NSString *message=occupied?
+        BOOL single=[r[@"issue"] isEqual:@"single"];
+        if(r.count!=2||(!single&&!occupied&&![r[@"issue"] isEqual:@"unavailable"]))return fail(@"启动提示无效");
+        NSString *message=single?@"常驻菜单或工作区未能就绪。可以只在本次用单进程打开，关窗后占用可能较高。若会话保护不可用，请手动锁定。启动偏好不会改变。":occupied?
             @"工作区正被占用。请切回已有窗口，或从菜单栏选择「打开轻遥」。在「设置 → 通用」核对当前版本。\n\n如需换版本，请先保存草稿，再选「设置 → 通用 → 退出轻遥」，然后打开需要的那一份。":
             @"无法打开本机工作区。请保留原文件，检查当前账户对工作区的读写权限。不要删除数据或锁文件。";
+        if((single||[cmd isEqual:@"startupNotice"])&&!check())return fail(@"启动提示已失效");
         if([cmd isEqual:@"startupNoticePreview"])return @{@"message":message};
-        if(!check())return fail(@"启动提示已失效");
         [NSApplication sharedApplication];
         NSAlert *alert=[NSAlert new];
         alert.alertStyle=NSAlertStyleInformational;
         alert.messageText=@"这份轻遥未能打开";
         alert.informativeText=message;
+        if(single){
+            [alert addButtonWithTitle:@"取消"];
+            [alert addButtonWithTitle:@"本次用单进程打开"];
+            return @{@"single":msFlag([alert runModal]==NSAlertSecondButtonReturn)};
+        }
         [alert addButtonWithTitle:@"知道了"];
         [alert runModal];
         return ok();

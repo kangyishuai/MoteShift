@@ -9,6 +9,8 @@ import sys
 
 FIELDS = frozenset({"stage", "metric", "host_only", "views_closed", "elapsed_ms",
                     "idle_ms", "cpu_us", "private_bytes", "resident_bytes"})
+WORKSPACE = frozenset({"workspace_run", "workspace_cpu_us", "workspace_private_bytes",
+                       "workspace_resident_bytes"})
 CHECKPOINTS = (5, 30, 60, 600, 3600, 28800, 86400)
 CYCLES = 30
 METRICS = ("physical-footprint", "private-commit")
@@ -40,8 +42,47 @@ def counter(n: object) -> bool:
     return type(n) is int and 0 <= n < 2**64
 
 
-def sample(row, stage, index, metric, previous_cpu, previous_ms):
-    if not isinstance(row, dict) or row.keys() != FIELDS or row["host_only"] is not True:
+def workspace_totals(rows: list[dict], light: bool) -> bool:
+    """For delayed release count both processes while live. Accept old single-host records."""
+    tracked = bool(rows) and isinstance(rows[0], dict) and "workspace_run" in rows[0]
+    if not tracked:
+        if any(isinstance(row, dict) and row.keys() & WORKSPACE for row in rows):
+            raise ValueError("missing initial workspace accounting")
+        return False
+    if light:
+        raise ValueError("unexpected ordinary workspace in immediate mode")
+    last_host = last_worker = 0
+    retired = False
+    for row in rows:
+        if (not isinstance(row, dict) or row.keys() != FIELDS | WORKSPACE
+                or any(not counter(row[key]) for key in WORKSPACE | {"cpu_us", "private_bytes",
+                                                                      "resident_bytes", "views_closed"})):
+            raise ValueError("incomplete foreground and resident counters")
+        stage, n = row["stage"], row["views_closed"]
+        # A complete run has one workspace throughout the burst and a
+        # different one only for the optional post-idle window.
+        expected = 0
+        if stage in ("open", "closed"):
+            expected = 1 if n + int(stage == "open") <= CYCLES else 2
+        if row["workspace_run"] != expected:
+            raise ValueError("wrong workspace lifetime")
+        for field in ("private_bytes", "resident_bytes"):
+            value = row["workspace_" + field]
+            if bool(expected) != bool(value) or value >= row[field]:
+                raise ValueError("missing or invalid workspace contribution")
+        worker = row["workspace_cpu_us"]
+        host = row["cpu_us"] - worker
+        if (host < last_host or worker < last_worker or stage == "baseline" and worker
+                or stage == "idle" and retired and worker != last_worker):
+            raise ValueError("inconsistent workspace CPU accounting")
+        last_host, last_worker = host, worker
+        retired |= stage == "idle"
+    return True
+
+
+def sample(row, stage, index, metric, previous_cpu, previous_ms, tracked):
+    expected = FIELDS | WORKSPACE if tracked else FIELDS
+    if not isinstance(row, dict) or row.keys() != expected or row["host_only"] is not True:
         raise ValueError("expected only host counters")
     if row["metric"] not in METRICS or metric is not None and row["metric"] != metric:
         raise ValueError("host memory measure changed")
@@ -69,13 +110,14 @@ def trial(rows: list[dict], *, light: bool, seconds: int) -> dict:
     phases.extend(("idle", CYCLES) for _ in required)
     if len(rows) != len(phases):
         raise ValueError("missing or extra host samples")
+    tracked = workspace_totals(rows, light)
     metric = None
     previous_cpu = previous_ms = 0
     last = None
     opened_ms = None
     samples = {}
     for row, (stage, index) in zip(rows, phases):
-        metric, cpu, ms, idle = sample(row, stage, index, metric, previous_cpu, previous_ms)
+        metric, cpu, ms, idle = sample(row, stage, index, metric, previous_cpu, previous_ms, tracked)
         previous_cpu, previous_ms = cpu, ms
         if stage in ("baseline", "open"):
             if stage == "open":
@@ -115,7 +157,7 @@ def trial(rows: list[dict], *, light: bool, seconds: int) -> dict:
             "observed_ms": idle, "private_mib": round(row["private_bytes"] / MIB, 4),
             "delta_mib": round((row["private_bytes"] - rows[0]["private_bytes"]) / MIB, 4),
             "single_core_pct": round((cpu - last["cpu_us"]) / (10 * wall), 5)}
-    return {"host_only": True, "metric": metric,
+    return {**({"workspace_runs": 1} if tracked else {}), "host_only": True, "metric": metric,
             "baseline_mib": round(rows[0]["private_bytes"] / MIB, 4),
             "closed": CYCLES, "last_close_ms": last["elapsed_ms"], "idle": samples}
 
@@ -133,10 +175,13 @@ def reopen_trial(rows: list[dict], *, light: bool, seconds: int) -> dict:
     extra = 2 if light else 3
     before, after = rows[:-extra], rows[-extra:]
     result = trial(before, light=light, seconds=seconds)
+    tracked = workspace_totals(rows[:-1], light)
+    if tracked:
+        result["workspace_runs"] = 2
     previous_ms, previous_cpu = before[-1]["elapsed_ms"], before[-1]["cpu_us"]
     extra_phases = [] if light else [("open", CYCLES)]
     for row, (stage, index) in zip(after, [*extra_phases, ("closed", CYCLES + 1)]):
-        _, previous_cpu, previous_ms, idle = sample(row, stage, index, result["metric"], previous_cpu, previous_ms)
+        _, previous_cpu, previous_ms, idle = sample(row, stage, index, result["metric"], previous_cpu, previous_ms, tracked)
         if stage == "open" and idle is not None:
             raise ValueError("extra open cannot be idle")
         if stage == "closed" and (not counter(idle) or idle > previous_ms):
