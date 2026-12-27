@@ -65,6 +65,9 @@ def metrics(rows: list[dict], mode: str, seconds: int) -> tuple[str, dict]:
         "open_median_mib": round(median(opened) / idle.MIB, 4),
         "open_sample_max_mib": round(max(opened) / idle.MIB, 4),
         "burst_median_ms": result["reopen"]["control_median_ms"],
+        "burst_p95_ms": result["reopen"]["control_p95_ms"],
+        "burst_max_ms": result["reopen"]["control_max_ms"],
+        "actual_idle_ms": result["reopen"]["actual_idle_ms"],
         "post_idle_ms": result["reopen"]["post_idle_cycle_ms"],
     }
     for tick, point in result["idle"].items():

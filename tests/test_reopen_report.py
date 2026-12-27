@@ -97,6 +97,30 @@ class ReopenReport(unittest.TestCase):
         self.assertAlmostEqual(after["30s_delta_mib"], 0.21095)
         self.assertAlmostEqual(before["30s_private_mib"] - after["30s_private_mib"], 18.5941)
 
+    def test_eight_hour_mac_pair_is_separate_and_has_a_complete_reopen(self):
+        root = Path(__file__).resolve().parents[1] / "docs/verification/regular-mac-3fff2c6ad822-long"
+        pair = ordinary_report.load(root, 28800, 1)
+        self.assertEqual(pair["metric"], "physical-footprint")
+        for mode, delta, duration in (("single", 13.6722, 901.056), ("regular", 0.5313, 1041.742)):
+            rows = report.load(root / f"01-{mode}.jsonl")
+            trial = report.reopen_trial(rows, light=False, seconds=28800)
+            self.assertEqual(list(trial["idle"]), ["5", "30", "60", "600", "3600", "28800"])
+            self.assertEqual(trial["reopen"]["total_closes"], 31)
+            self.assertEqual(trial["reopen"]["controls"], 29)
+            self.assertAlmostEqual(trial["idle"]["28800"]["delta_mib"], delta)
+            self.assertAlmostEqual(trial["reopen"]["post_idle_cycle_ms"], duration)
+            observed = pair["trials"][f"01-{mode}"]
+            self.assertEqual(observed["28800s_delta_mib"], delta)
+            expected = ((28800101.998, 832.057, 853.383) if mode == "single"
+                        else (28800001.417, 841.432, 845.198))
+            self.assertEqual((observed["actual_idle_ms"], observed["burst_p95_ms"],
+                              observed["burst_max_ms"]), expected)
+            # A missing 8-hour checkpoint cannot be replaced with the
+            # preceding 1-hour sample or inferred from a successful reopen.
+            shortened = rows[:-4] + rows[-3:]
+            self.assertRaises(ValueError, report.reopen_trial, shortened, light=False, seconds=28800)
+            self.assertRaises(ValueError, report.reopen_trial, shortened, light=False, seconds=3600)
+
     def test_fresh_windows_batch_keeps_the_negative_delta_and_all_valid_pairs(self):
         root = Path(__file__).resolve().parents[1] / "docs/verification/regular-windows-3fff2c6ad822"
         result = ordinary_report.load(root, 60, 4)
