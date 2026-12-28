@@ -10,7 +10,7 @@
 | 02 按键唯一归属 | 仅在五键范围内提前做了一次本机受控对照。前台成功，独占被拒 | 01 完整通过后再验其他应用和 UU。后台面板继续只读 |
 | 03 声音完整性 | 桌面客户端 Mac 一份、Windows 两份正常试音报告，两端各观察一次按住取消。[遥控器连回 Mac 后完成一次本机听写](../verification/m0.md#mac-重连与本机听写)，首尾词相符。Windows 有协商中断记录 | Windows 控制与解码时长差、首尾词、时延分布、撤权、掉线和不同固件 |
 | 04 草稿与助手 | 核心穷举、SQLite 重启和合成协议回放通过。[双机客户端](../verification/m0.md#双机客户端现场核对)保存并读回配对，双向各收件、采用和撤回一次。独立工具另验合成标记 | 断线、撤权、重启、原生窗口交错、真实会话与费用边界另验 |
-| 05 资源与恢复 | 有[真实常驻测量](../verification/tray.md)、[普通模式回收前后对照](../verification/regular-memory.md)、[早期两端开发包短测](../verification/idle.md#同版开发包关窗与重开)、[两版 Mac 开发包八小时静置与重开](../verification/idle.md#两版-mac-开发包静置八小时后重开)和[诊断摘要](diagnostics.md) | 首用菜单后 Windows 托盘资源、两端崩溃恢复及 T37 的两个独立空闲周期 |
+| 05 资源与恢复 | [两端托盘满一天及 Mac 重开](../verification/tray-day.md)、[真实常驻测量](../verification/tray.md)、[普通模式回收前后对照](../verification/regular-memory.md) | Windows 首用菜单后的资源超标、Mac 长期增长趋势、两端崩溃恢复、T37 首键和首句独立实测 |
 | 06 复审 | 记录 [ADR 0004](../decisions/0004-m0.md) | 保持里程碑开放，不冻结 UI 与音频实现 |
 
 ## M0 可行性验证
