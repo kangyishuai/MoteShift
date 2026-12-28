@@ -1,0 +1,13 @@
+{
+  "counts": {
+    "gpu": 1,
+    "network": 1,
+    "other": 3,
+    "renderer": 1,
+    "tray": 1,
+    "workspace": 1
+  },
+  "elapsed_ns": 86690227066459,
+  "footprint_bytes": 303617544,
+  "members": 8
+}
